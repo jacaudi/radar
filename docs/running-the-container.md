@@ -1,0 +1,143 @@
+# Running the radar container locally
+
+Verified on 2026-09-20 against the live NOAA buckets, image `radar:dev` (1.28 GB).
+
+## 0. Prerequisites
+
+The image targets **linux/amd64**: `arm-pyart==2.2.5` ships a `manylinux_x86_64`
+wheel and no `linux/aarch64` one, so an arm64 build falls back to compiling a
+67 MB sdist. On Apple Silicon, run the containers under Rosetta rather than
+QEMU:
+
+```bash
+colima start --vm-type vz --vz-rosetta --cpu 6 --memory 10 --disk 60
+```
+
+Memory matters: the service logs its own worst case at startup — 256 MB of
+cache plus 250 MB per render worker, ~1.25 GB at the defaults. Size any
+container limit above the number it prints.
+
+No AWS credentials are needed. `level2.py` and `level3.py` both use
+`signature_version=UNSIGNED` against the public NOAA buckets.
+
+## 1. Build
+
+```bash
+docker build --platform linux/amd64 -t radar:dev .
+```
+
+Roughly 60 seconds cold. The build context is the **repo root**, not
+`service/` — `service/pyproject.toml` force-includes `../sites.json` into the
+wheel, so the site table has to be inside the context.
+
+The build warms cartopy's Natural Earth cache and matplotlib's font list, then
+re-reads the cartopy cache as two different uids. A cache that is present but
+unreadable fails the build here instead of surfacing as a slow first render in
+production.
+
+## 2. Run
+
+```bash
+docker run -d --name radar-dev --platform linux/amd64 \
+  -p 8080:8080 --stop-timeout 60 radar:dev
+```
+
+`--stop-timeout 60` is not decoration. There is no lifespan handler in M1, and
+a full queue (12 admitted, 4 workers, 10–16 s each) needs ~48 s to drain —
+against Docker's and Kubernetes' 30 s default, SIGKILL can still cut renders
+short. The same applies to `terminationGracePeriodSeconds` when this goes to a
+cluster.
+
+## 3. Exercise it with curl
+
+**Health** — touches no dependency, answers in milliseconds:
+
+```bash
+curl -s http://localhost:8080/health
+# {"status":"ok","version":"development","uptime_seconds":3.583}
+```
+
+**A Level II PNG.** `-D -` prints the headers, and `X-Radar-Metadata` is the
+most informative thing on the response — site, product, scan time, bbox, how
+stale the data is, and whether the volume was complete:
+
+```bash
+curl -s --max-time 120 -D - -o katx.png \
+  "http://localhost:8080/v1/scan/KATX?source=l2&format=png"
+open katx.png
+```
+
+Expect a ~300 KB `image/png`, 1000×1188, and a header like:
+
+```
+content-type: image/png
+x-radar-metadata: {"site":"ATX","icao":"KATX","source":"l2","product":"base_reflectivity",
+  "format":"png","scan_time":"2026-09-20T23:05:22Z","elevation_deg":0.48,"vcp":35,
+  "bbox":[-125.77,44.92,-120.31,51.75],"data_age_seconds":42.6,"complete":false,
+  "service_version":"development"}
+```
+
+**Timing:** a PNG took ~40 s here. The 10–16 s figure is native; the rest is
+Rosetta translating x86 numpy and matplotlib. Hence `--max-time 120`.
+
+**A Level III GeoJSON** — much cheaper, ~2.5 s:
+
+```bash
+curl -s --max-time 60 -D - -o katx.geojson \
+  "http://localhost:8080/v1/scan/KATX?source=l3&format=geojson"
+jq '.type, (.features | length), .features[0].properties' katx.geojson
+```
+
+Expect a ~3 MB `application/geo+json` FeatureCollection, 7 isoband features,
+each carrying `dbz_min` / `dbz_max` and simplestyle fill colors.
+
+**Site identifiers** are interchangeable and case-insensitive — `ATX`, `KATX`
+and `katx` all resolve to the same site.
+
+**Error paths.** Every error body is `{"error": <code>, "detail": <text>}` with
+a code from a closed set of six:
+
+```bash
+curl -s "http://localhost:8080/v1/scan/ZZZ"
+# 400  {"error":"unknown_site","detail":"unknown radar site"}
+
+curl -s "http://localhost:8080/v1/scan/KATX?format=jpeg"
+# 400  {"error":"unsupported","detail":"format must be one of ['png', 'geojson']"}
+
+curl -s "http://localhost:8080/v1/scan/KATX?format=geojson&width=1000"
+# 400  {"error":"unsupported","detail":"['width'] are not supported for format 'geojson'"}
+```
+
+A 404 from an unknown *route* (`/v1/nope`) is a transport status from the
+router, not a service error; read the envelope's `error` field, which is always
+one of the six.
+
+**Don't fire parallel curls at one site.** There is no render coalescing in M1
+— concurrent misses for the same scan each render it independently.
+
+## 4. Confirm it fails fast on bad config
+
+Twelve-factor: a misconfigured service must not start. `Config.from_env()` runs
+before `uvicorn.run()`, and nothing wraps the entrypoint to retry or swallow
+the exit.
+
+```bash
+docker run --rm --platform linux/amd64 -e PORT=notanumber radar:dev; echo "exit=$?"
+# ValueError: PORT must be an integer, got 'notanumber'
+# exit=1
+```
+
+The same holds for a value that is set but blank — the shape a rendered-but-
+empty Helm value takes:
+
+```bash
+docker run --rm --platform linux/amd64 -e CACHE_MAX_BYTES= radar:dev; echo "exit=$?"
+# ValueError: CACHE_MAX_BYTES is set but empty; unset it to use the default
+# exit=1
+```
+
+## 5. Tear down
+
+```bash
+docker rm -f radar-dev
+```

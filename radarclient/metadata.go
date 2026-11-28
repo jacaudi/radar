@@ -1,0 +1,95 @@
+package radarclient
+
+import (
+	"encoding/json"
+	"fmt"
+	"time"
+)
+
+// Metadata mirrors model.py:152-170's to_dict() — thirteen fields, the same
+// shape on both formats and under both encodings.
+//
+// Product and RequestedProduct can differ and a caller must not assume
+// otherwise: Level III serves N0Q when N0B is absent (level3.py:74-76), and
+// the envelope then carries product "N0Q" with requested_product "N0B".
+// RequestedProduct echoes what was asked; Product is what was served.
+//
+// BBox describes the DATA, not the rendered view: WithCenter and WithRangeKM
+// change a PNG's framing and do not change BBox. It is null on a PNG when no
+// gate is finite (png.py:300-302 applies no dBZ floor), and null on GeoJSON
+// when the floor-masked set is empty (geojson.py:59-65) or decimation empties
+// it (geojson.py:71-75). Either way nil is a normal value, not a decode
+// failure.
+type Metadata struct {
+	Site             string
+	ICAO             string
+	Source           string
+	Product          string
+	RequestedProduct string
+	Format           string
+	ScanTime         time.Time
+	ElevationDeg     float64
+	VCP              int
+	BBox             []float64
+	DataAgeSeconds   float64
+	Complete         bool
+	ServiceVersion   string
+}
+
+// metadataWire is the JSON shape. It exists because scan_time crosses the
+// wire as an RFC3339 string and Metadata exposes a time.Time.
+//
+// No DisallowUnknownFields: a fourteenth field added to the envelope must
+// not break every deployed client.
+type metadataWire struct {
+	Site             string    `json:"site"`
+	ICAO             string    `json:"icao"`
+	Source           string    `json:"source"`
+	Product          string    `json:"product"`
+	RequestedProduct string    `json:"requested_product"`
+	Format           string    `json:"format"`
+	ScanTime         string    `json:"scan_time"`
+	ElevationDeg     float64   `json:"elevation_deg"`
+	VCP              int       `json:"vcp"`
+	BBox             []float64 `json:"bbox"`
+	DataAgeSeconds   float64   `json:"data_age_seconds"`
+	Complete         bool      `json:"complete"`
+	ServiceVersion   string    `json:"service_version"`
+}
+
+// decodeMetadata parses one metadata envelope. One decoder, two call sites:
+// the X-Radar-Metadata header on the raw path and the "metadata" member on
+// the base64 path, because app.py:273 serializes the same to_dict() into
+// both.
+//
+// A failure here is a CLIENT-SIDE fault and is returned as a plain wrapped
+// error, never mapped onto one of the six service codes — flattening it into
+// ErrInternal would tell a caller the service failed when it did not.
+func decodeMetadata(raw []byte) (Metadata, error) {
+	var w metadataWire
+	if err := json.Unmarshal(raw, &w); err != nil {
+		return Metadata{}, fmt.Errorf("decode metadata envelope: %w", err)
+	}
+	// iso_z (model.py:90-105) refuses a naive datetime and emits
+	// astimezone(UTC) with a Z suffix, so time.RFC3339 parses it and the
+	// result is already UTC.
+	scanTime, err := time.Parse(time.RFC3339, w.ScanTime)
+	if err != nil {
+		return Metadata{}, fmt.Errorf("parse scan_time %q: %w", w.ScanTime, err)
+	}
+	return Metadata{
+		Site:             w.Site,
+		ICAO:             w.ICAO,
+		Source:           w.Source,
+		Product:          w.Product,
+		RequestedProduct: w.RequestedProduct,
+		Format:           w.Format,
+		ScanTime:         scanTime.UTC(),
+		ElevationDeg:     w.ElevationDeg,
+		VCP:              w.VCP,
+		BBox:             w.BBox,
+		DataAgeSeconds:   w.DataAgeSeconds,
+		Complete:         w.Complete,
+		ServiceVersion:   w.ServiceVersion,
+	}, nil
+}

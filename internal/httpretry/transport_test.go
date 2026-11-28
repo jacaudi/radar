@@ -1,0 +1,486 @@
+package httpretry
+
+import (
+	"bytes"
+	"context"
+	"crypto/tls"
+	"errors"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+)
+
+// fakeTransport is a stub RoundTripper that returns a scripted sequence of
+// (resp, err) pairs.
+type fakeTransport struct {
+	calls    atomic.Int32
+	scripted []roundTripResult
+}
+
+type roundTripResult struct {
+	statusCode int
+	body       string
+	err        error
+}
+
+func (f *fakeTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	idx := int(f.calls.Add(1)) - 1
+	if idx >= len(f.scripted) {
+		// Out of script: fail loudly so the test sees the unexpected call.
+		return nil, errors.New("fakeTransport: more calls than scripted")
+	}
+	r := f.scripted[idx]
+	if r.err != nil {
+		return nil, r.err
+	}
+	return &http.Response{
+		StatusCode: r.statusCode,
+		Body:       io.NopCloser(strings.NewReader(r.body)),
+		Header:     make(http.Header),
+		Request:    req,
+	}, nil
+}
+
+func newRequest(ctx context.Context, t *testing.T) *http.Request {
+	t.Helper()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://example.test/x", http.NoBody)
+	if err != nil {
+		t.Fatalf("NewRequest: %v", err)
+	}
+	return req
+}
+
+// fast returns a Transport with test-speed backoff and no per-attempt
+// deadline. There is no MaxAttempts: the table is the only source of the
+// count.
+func fast(base http.RoundTripper) *Transport {
+	return &Transport{
+		Base:           base,
+		InitialBackoff: 1 * time.Millisecond,
+		MaxBackoff:     1 * time.Millisecond,
+	}
+}
+
+// Design §6.2's table, row by row, including the default row and 504.
+func TestAttemptsFor_EveryRowOfTheTable(t *testing.T) {
+	cases := []struct {
+		name   string
+		status int
+		err    error
+		want   int
+	}{
+		{"400 unknown_site/unsupported is deterministic", 400, nil, 1},
+		{"404 no_recent_scan is deterministic", 404, nil, 1},
+		{"502 decode_failed replays the same bytes within the discovery TTL", 502, nil, 1},
+		{"503 queue_full gets 2, not 4 — 4 defeats fail-fast", 503, nil, 2},
+		{"500 internal gets 4", 500, nil, 4},
+		{"408 is transient", 408, nil, 4},
+		{"429 is transient", 429, nil, 4},
+		{"504 is DROPPED from the stock retryable set", 504, nil, 1},
+		{"200 terminates", 200, nil, 1},
+		{"default row: 301", 301, nil, 1},
+		{"default row: 401", 401, nil, 1},
+		{"default row: 403", 403, nil, 1},
+		{"default row: 501", 501, nil, 1},
+		{"default row: 505", 505, nil, 1},
+		{"network error is transient", 0, errors.New("connection refused"), 4},
+		{"scheme mismatch is deterministic", 0, http.ErrSchemeMismatch, 1},
+		{"an HTTPS client answered in plain HTTP is deterministic", 0,
+			tls.RecordHeaderError{RecordHeader: [5]byte{'H', 'T', 'T', 'P', '/'}}, 1},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var resp *http.Response
+			if tc.err == nil {
+				resp = &http.Response{StatusCode: tc.status}
+			}
+			if got := attemptsFor(resp, tc.err); got != tc.want {
+				t.Errorf("attemptsFor(status=%d, err=%v) = %d, want %d", tc.status, tc.err, got, tc.want)
+			}
+		})
+	}
+	if got := attemptsFor(nil, nil); got != 1 {
+		t.Errorf("attemptsFor(nil, nil) = %d, want 1", got)
+	}
+}
+
+// Mixed sequences use the budget of the response that just arrived: after
+// attempt n with response r, retry iff n < attemptsFor(r). Design §6.2 rule 3.
+func TestRoundTrip_MixedSequencesUseTheBudgetOfTheLastResponse(t *testing.T) {
+	cases := []struct {
+		name     string
+		script   []int
+		wantCall int
+	}{
+		{"503 then 500s runs to four", []int{503, 500, 500, 500}, 4},
+		{"500 then 503 stops at two", []int{500, 503}, 2},
+		{"500,500,503 stops at three", []int{500, 500, 503}, 3},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			scripted := make([]roundTripResult, len(tc.script))
+			for i, s := range tc.script {
+				scripted[i] = roundTripResult{statusCode: s}
+			}
+			stub := &fakeTransport{scripted: scripted}
+			resp, err := fast(stub).RoundTrip(newRequest(t.Context(), t))
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			defer func() { _ = resp.Body.Close() }()
+			if got := stub.calls.Load(); int(got) != tc.wantCall {
+				t.Errorf("got %d calls, want %d", got, tc.wantCall)
+			}
+			if resp.StatusCode != tc.script[tc.wantCall-1] {
+				t.Errorf("surfaced status %d, want the last response %d", resp.StatusCode, tc.script[tc.wantCall-1])
+			}
+		})
+	}
+}
+
+func TestRoundTrip_SuccessOnFirstAttempt(t *testing.T) {
+	stub := &fakeTransport{scripted: []roundTripResult{
+		{statusCode: 200, body: "ok"},
+	}}
+	resp, err := fast(stub).RoundTrip(newRequest(t.Context(), t))
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != 200 {
+		t.Errorf("got status %d, want 200", resp.StatusCode)
+	}
+	if got := stub.calls.Load(); got != 1 {
+		t.Errorf("got %d calls, want 1", got)
+	}
+}
+
+// A 500 is retried within the table's budget. The script is all-500 on
+// purpose: [503, 502, 200] would stop at the 502, because a 502 is terminal
+// and a 503 allows only one retry.
+func TestRoundTrip_RetriesOn500ThenSucceeds(t *testing.T) {
+	stub := &fakeTransport{scripted: []roundTripResult{
+		{statusCode: 500, body: "internal"},
+		{statusCode: 500, body: "internal"},
+		{statusCode: 200, body: "ok"},
+	}}
+	resp, err := fast(stub).RoundTrip(newRequest(t.Context(), t))
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != 200 {
+		t.Errorf("got status %d, want 200", resp.StatusCode)
+	}
+	if got := stub.calls.Load(); got != 3 {
+		t.Errorf("got %d calls, want 3", got)
+	}
+}
+
+// The budget comes from the table, not from a field: 500 allows 4 attempts,
+// and the last response is what the caller sees.
+func TestRoundTrip_GivesUpAfterTheTableBudget(t *testing.T) {
+	stub := &fakeTransport{scripted: []roundTripResult{
+		{statusCode: 500}, {statusCode: 500}, {statusCode: 500}, {statusCode: 500},
+	}}
+	resp, err := fast(stub).RoundTrip(newRequest(t.Context(), t))
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != 500 {
+		t.Errorf("got status %d, want 500 (last response surfaced)", resp.StatusCode)
+	}
+	if got := stub.calls.Load(); got != 4 {
+		t.Errorf("got %d calls, want exactly 4 (capped by the table)", got)
+	}
+}
+
+func TestRoundTrip_RetriesOnNetworkErrorThenSucceeds(t *testing.T) {
+	netErr := errors.New("connection refused")
+	stub := &fakeTransport{scripted: []roundTripResult{
+		{err: netErr},
+		{err: netErr},
+		{statusCode: 200, body: "ok"},
+	}}
+	resp, err := fast(stub).RoundTrip(newRequest(t.Context(), t))
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != 200 {
+		t.Errorf("got status %d, want 200", resp.StatusCode)
+	}
+	if got := stub.calls.Load(); got != 3 {
+		t.Errorf("got %d calls, want 3", got)
+	}
+}
+
+func TestRoundTrip_DoesNotRetryOn4xx(t *testing.T) {
+	stub := &fakeTransport{scripted: []roundTripResult{
+		{statusCode: 404, body: "not found"},
+	}}
+	resp, err := fast(stub).RoundTrip(newRequest(t.Context(), t))
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != 404 {
+		t.Errorf("got status %d, want 404", resp.StatusCode)
+	}
+	if got := stub.calls.Load(); got != 1 {
+		t.Errorf("got %d calls, want 1 (4xx must not retry)", got)
+	}
+}
+
+func TestRoundTrip_HonorsContextCancellation(t *testing.T) {
+	stub := &fakeTransport{scripted: []roundTripResult{
+		{statusCode: 500}, {statusCode: 500}, {statusCode: 500}, {statusCode: 500},
+	}}
+	tr := &Transport{
+		Base:           stub,
+		InitialBackoff: 200 * time.Millisecond, // long enough to observe cancel
+		MaxBackoff:     200 * time.Millisecond,
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	go func() {
+		time.Sleep(20 * time.Millisecond)
+		cancel()
+	}()
+	resp, err := tr.RoundTrip(newRequest(ctx, t))
+	if resp != nil {
+		defer func() { _ = resp.Body.Close() }()
+	}
+	if !errors.Is(err, context.Canceled) {
+		t.Errorf("expected context.Canceled, got %v", err)
+	}
+	// Fewer than 4 calls, because ctx was canceled mid-backoff.
+	if got := stub.calls.Load(); got >= 4 {
+		t.Errorf("got %d calls, expected fewer (context cancellation should short-circuit)", got)
+	}
+}
+
+func TestRoundTrip_PerAttemptTimeoutRetriesAfterSlowAttempt(t *testing.T) {
+	// First attempt sleeps past the per-attempt timeout; second attempt
+	// returns immediately. The retry loop should give the second attempt
+	// its own clock and succeed.
+	var n atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if n.Add(1) == 1 {
+			select {
+			case <-r.Context().Done():
+				return
+			case <-time.After(500 * time.Millisecond):
+				return
+			}
+		}
+		_, _ = w.Write([]byte("ok"))
+	}))
+	defer srv.Close()
+
+	client := &http.Client{Transport: &Transport{
+		Base:              http.DefaultTransport,
+		InitialBackoff:    1 * time.Millisecond,
+		MaxBackoff:        5 * time.Millisecond,
+		PerAttemptTimeout: 50 * time.Millisecond,
+	}}
+	req, _ := http.NewRequestWithContext(t.Context(), http.MethodGet, srv.URL, http.NoBody)
+	start := time.Now()
+	resp, err := client.Do(req)
+	if err != nil {
+		t.Fatalf("Do: %v", err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	body, _ := io.ReadAll(resp.Body)
+	if string(body) != "ok" {
+		t.Errorf("body = %q, want ok", body)
+	}
+	if elapsed := time.Since(start); elapsed > 300*time.Millisecond {
+		t.Errorf("elapsed = %v, expected <300ms (per-attempt timeout failed to scope)", elapsed)
+	}
+	if got := n.Load(); got != 2 {
+		t.Errorf("server saw %d calls, want 2 (1 slow + 1 fast)", got)
+	}
+}
+
+// A per-attempt deadline surfaces as a network error, which the table gives
+// 4 attempts.
+func TestRoundTrip_PerAttemptTimeoutGivesUpAfterTheBudget(t *testing.T) {
+	var requests atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		requests.Add(1)
+		<-r.Context().Done()
+	}))
+	defer srv.Close()
+
+	client := &http.Client{Transport: &Transport{
+		Base:              http.DefaultTransport,
+		InitialBackoff:    1 * time.Millisecond,
+		MaxBackoff:        5 * time.Millisecond,
+		PerAttemptTimeout: 30 * time.Millisecond,
+	}}
+	// Backstop: the client has no Timeout by design, so a regression in the
+	// per-attempt deadline would hang until go test's own timeout. The
+	// backstop is WithCancel plus AfterFunc, NOT WithTimeout: a deadline here
+	// would surface as context.DeadlineExceeded and satisfy the assertion
+	// below, turning the regression into a false pass. Cancellation surfaces
+	// as context.Canceled, which fails it.
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	defer time.AfterFunc(20*time.Second, cancel).Stop()
+
+	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, srv.URL, http.NoBody)
+	resp, err := client.Do(req)
+	if resp != nil {
+		defer func() { _ = resp.Body.Close() }()
+	}
+	if err == nil {
+		t.Fatal("expected error after all attempts time out")
+	}
+	if !strings.Contains(err.Error(), "context deadline exceeded") &&
+		!errors.Is(err, context.DeadlineExceeded) {
+		t.Errorf("err = %v, want context.DeadlineExceeded", err)
+	}
+	if got := requests.Load(); got != 4 {
+		t.Errorf("server saw %d requests, want 4 (the table gives a network error four attempts)", got)
+	}
+}
+
+func TestRoundTrip_PerAttemptTimeoutBodyReadableAfterReturn(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		// Larger than any socket buffer: a body that fits in one is already
+		// in the client's memory when RoundTrip returns, so cancelling the
+		// per-attempt context early could not truncate it.
+		_, _ = w.Write(bytes.Repeat([]byte("x"), 1<<20))
+	}))
+	defer srv.Close()
+
+	tr := &Transport{
+		Base:              http.DefaultTransport,
+		InitialBackoff:    1 * time.Millisecond,
+		MaxBackoff:        5 * time.Millisecond,
+		PerAttemptTimeout: 1 * time.Second,
+	}
+	req, _ := http.NewRequestWithContext(t.Context(), http.MethodGet, srv.URL, http.NoBody)
+	resp, err := tr.RoundTrip(req)
+	if err != nil {
+		t.Fatalf("RoundTrip: %v", err)
+	}
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		t.Fatalf("ReadAll: %v", err)
+	}
+	if len(body) != 1<<20 {
+		t.Errorf("read %d bytes, want %d", len(body), 1<<20)
+	}
+	if err := resp.Body.Close(); err != nil {
+		t.Errorf("Close: %v", err)
+	}
+}
+
+func TestRoundTrip_ParentCancelStopsRetriesNotPerAttempt(t *testing.T) {
+	stub := &fakeTransport{scripted: []roundTripResult{
+		{statusCode: 500}, {statusCode: 500}, {statusCode: 500}, {statusCode: 500},
+	}}
+	tr := &Transport{
+		Base:              stub,
+		InitialBackoff:    200 * time.Millisecond,
+		MaxBackoff:        200 * time.Millisecond,
+		PerAttemptTimeout: 1 * time.Second,
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	go func() {
+		time.Sleep(20 * time.Millisecond)
+		cancel()
+	}()
+	resp, err := tr.RoundTrip(newRequest(ctx, t))
+	if resp != nil {
+		defer func() { _ = resp.Body.Close() }()
+	}
+	if !errors.Is(err, context.Canceled) {
+		t.Errorf("expected context.Canceled, got %v", err)
+	}
+}
+
+// End-to-end against a real httptest server: EOF, then 500, then success.
+func TestRoundTrip_EndToEndRecoversAlternatingFailures(t *testing.T) {
+	var n atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		switch n.Add(1) {
+		case 1:
+			// Simulate EOF mid-response: hijack the conn and close it.
+			hj, ok := w.(http.Hijacker)
+			if !ok {
+				t.Errorf("server: hijacker not available")
+				return
+			}
+			conn, _, err := hj.Hijack()
+			if err != nil {
+				t.Errorf("hijack: %v", err)
+				return
+			}
+			_ = conn.Close()
+		case 2:
+			http.Error(w, "internal", http.StatusInternalServerError)
+		default:
+			_, _ = w.Write([]byte("ok"))
+		}
+	}))
+	defer srv.Close()
+
+	client := &http.Client{
+		Transport: &Transport{
+			Base:           http.DefaultTransport,
+			InitialBackoff: 1 * time.Millisecond,
+			MaxBackoff:     5 * time.Millisecond,
+		},
+		Timeout: 2 * time.Second,
+	}
+	req, _ := http.NewRequestWithContext(t.Context(), http.MethodGet, srv.URL, http.NoBody)
+	resp, err := client.Do(req)
+	if err != nil {
+		t.Fatalf("Do: %v", err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	body, _ := io.ReadAll(resp.Body)
+	if string(body) != "ok" {
+		t.Errorf("got body %q, want %q", body, "ok")
+	}
+	if got := n.Load(); got != 3 {
+		t.Errorf("got %d server calls, want 3 (1 EOF + 1 500 + 1 success)", got)
+	}
+}
+
+// roundTripFunc adapts a function to http.RoundTripper.
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(req *http.Request) (*http.Response, error) { return f(req) }
+
+// http.NoBody must reach the base transport as http.NoBody. Buffering it
+// would hand net/http a non-nil body with no GetBody, which switches off the
+// standard library's transparent retry on a stale keep-alive connection and
+// spends one of this transport's attempts instead.
+func TestRoundTrip_NoBodyIsNotBuffered(t *testing.T) {
+	var seen io.ReadCloser
+	base := roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		seen = req.Body
+		return &http.Response{
+			StatusCode: http.StatusOK,
+			Body:       io.NopCloser(strings.NewReader("ok")),
+			Header:     make(http.Header),
+			Request:    req,
+		}, nil
+	})
+	resp, err := fast(base).RoundTrip(newRequest(t.Context(), t))
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if seen != http.NoBody {
+		t.Errorf("base transport saw body %T, want http.NoBody untouched", seen)
+	}
+}

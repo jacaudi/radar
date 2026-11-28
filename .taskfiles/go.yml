@@ -1,0 +1,92 @@
+# Go module — checks fail on drift, never fix it. From the github-actions-align template, with
+# two deliberate deviations: lint and fmt run through bin/custom-gcl (golangci-lint built with
+# the go-tricorder plugin, go-standards §8.5), and every command names its packages explicitly.
+version: '3'
+
+vars:
+  # Explicit, never ./... — task smoke runs npm install under tools/viewer/ and the Go tool
+  # would walk node_modules/ from the repository root.
+  #
+  # `go vet`/`go test` HARD-FAIL on a pattern whose directory does not exist
+  # ("lstat ./internal/: no such file or directory", exit 1) — unlike a directory that merely
+  # holds no .go files, which is a warning and exit 0. So this list names only directories
+  # that exist.
+  GO_PKGS: ". ./radarclient/... ./internal/..."
+  # The same set as files and directories, for the formatter. Widened alongside GO_PKGS.
+  GO_FMT_PATHS: "*.go radarclient internal"
+
+tasks:
+  ci:
+    desc: All Go checks
+    cmds:
+      - task: fmt:check
+      - task: tidy:check
+      - task: lint
+      - task: vuln
+      - task: test
+
+  gcl:build:
+    desc: Build bin/custom-gcl (golangci-lint + tricorder) when .custom-gcl.yml changes
+    sources:
+      - .custom-gcl.yml
+    generates:
+      - bin/custom-gcl
+    cmds:
+      # Clones golangci-lint over the network; sources/generates skip it when nothing changed.
+      # After pulling go-tricorder, delete bin/custom-gcl to force a rebuild.
+      - golangci-lint custom
+
+  lint:
+    desc: golangci-lint with the tricorder plugin
+    deps: [gcl:build]
+    cmds:
+      - bin/custom-gcl run {{.GO_PKGS}}
+
+  fmt:
+    desc: Format Go sources
+    deps: [gcl:build]
+    cmds:
+      - bin/custom-gcl fmt {{.GO_FMT_PATHS}}
+
+  fmt:check:
+    desc: Fail if sources are unformatted
+    deps: [gcl:build]
+    cmds:
+      - bin/custom-gcl fmt --diff {{.GO_FMT_PATHS}}
+
+  tidy:check:
+    desc: Fail if go.mod/go.sum are not tidy
+    cmds:
+      - go mod tidy -diff   # -diff exits non-zero; a bare `tidy` MUTATES go.mod in CI
+
+  vuln:
+    desc: Scan dependencies for known vulnerabilities
+    cmds:
+      - |
+        set -eu
+        command -v govulncheck >/dev/null \
+          || { echo "govulncheck not installed: go install golang.org/x/vuln/cmd/govulncheck@latest" >&2; exit 1; }
+        govulncheck {{.GO_PKGS}}
+
+  test:
+    desc: Run tests with the race detector
+    env:
+      CGO_ENABLED: '1'
+    cmds:
+      - go test -race {{.GO_PKGS}}
+
+  test-integration:
+    desc: Run the integration tests against the service at RADAR_BASE_URL
+    cmds:
+      # Reads RADAR_BASE_URL and RADAR_SITE from the environment; the test
+      # skips without them. -timeout bounds the whole LEG, and go test's 10m
+      # default is not enough: five subtests make five network calls between
+      # them, and a single pathological call is 4 attempts at the 180s
+      # per-attempt deadline plus backoff (~12 minutes). 15m is a backstop
+      # against a hung container, not a budget anyone should reach.
+      - go test -tags integration -count=1 -v -timeout 15m -run TestIntegration ./radarclient/...
+
+  sync:
+    desc: Download Go module dependencies
+    cmds:
+      - go mod download

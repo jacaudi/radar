@@ -9,20 +9,43 @@ vars:
   VIEWER_PORT: "8931"
   SITE: KSGF
 
+includes:
+  go:
+    taskfile: .taskfiles/go.yml
+
 tasks:
   default:
     cmds:
       - task --list-all
     silent: true
 
+  ci:
+    desc: Everything CI runs, both languages. Run this before merging.
+    cmds:
+      - task: py:lint
+      - task: py:test
+      - task: go:ci
+
   test:
+    desc: Run both test suites
+    cmds:
+      - task: py:test
+      - task: go:test
+
+  py:test:
     desc: Run the Python test suite
     dir: "{{.SERVICE_DIR}}"
     cmds:
       - uv run pytest -v
 
   lint:
-    desc: Lint and type-check
+    desc: Lint and type-check both languages
+    cmds:
+      - task: py:lint
+      - task: go:lint
+
+  py:lint:
+    desc: Lint and type-check the Python service
     dir: "{{.SERVICE_DIR}}"
     cmds:
       - uv run ruff check .
@@ -34,7 +57,13 @@ tasks:
       - uv run ruff format --check ../tools
 
   fmt:
-    desc: Format
+    desc: Format both languages
+    cmds:
+      - task: py:fmt
+      - task: go:fmt
+
+  py:fmt:
+    desc: Format the Python service
     dir: "{{.SERVICE_DIR}}"
     cmds:
       - uv run ruff format .
@@ -43,7 +72,13 @@ tasks:
       - uv run ruff check --fix ../tools
 
   sync:
-    desc: Install/refresh dependencies
+    desc: Install/refresh dependencies for both languages
+    cmds:
+      - task: py:sync
+      - task: go:sync
+
+  py:sync:
+    desc: Install/refresh Python dependencies
     dir: "{{.SERVICE_DIR}}"
     cmds:
       - uv sync
@@ -60,9 +95,11 @@ tasks:
     cmds:
       - defer: { task: smoke:down }
       - task: smoke:up
-      # Eight wire-level checks, then the viewer, which is the only one that
-      # can catch a response that is valid and still renders to a blank map.
+      # Eight wire-level checks, then the Go client against the same
+      # container, then the viewer — the only one that can catch a response
+      # that is valid and still renders to a blank map.
       - task: smoke:wire
+      - task: smoke:client
       - task: smoke:viewer
 
   smoke:up:
@@ -120,6 +157,24 @@ tasks:
         docker run --rm --platform linux/amd64 -e PORT=notanumber {{.IMAGE}} >/dev/null 2>&1 \
           && { echo "  FAIL bad config started"; exit 1; } \
           || echo "  ok  bad config exits non-zero"
+
+  smoke:client:
+    # NOT internal: the skip message in client_integration_test.go tells the reader
+    # to run `task smoke:client`, and an internal task refuses to run by
+    # name (exit 202). It needs the container `task smoke` starts; to run this
+    # leg alone, start one with the `docker run` line in smoke:up.
+    desc: Drive the Go client against a container already running on PORT
+    cmds:
+      - |
+        set -e
+        echo "== client =="
+        # Both variables are set INLINE, on the command. A task-level env:
+        # block loses to a variable exported in the caller's shell (measured),
+        # which would point this leg at a different server than the wire and
+        # viewer legs. SITE is owned by the vars block; never hardcode it in
+        # the Go test. And it is a shell call, not `- task:` — a task invoked
+        # that way does not inherit this task's environment.
+        RADAR_BASE_URL=http://localhost:{{.PORT}} RADAR_SITE={{.SITE}} task go:test-integration
 
   smoke:viewer:
     internal: true

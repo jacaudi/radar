@@ -1,0 +1,11 @@
+# Builds bin/custom-gcl: golangci-lint with the go-tricorder plugin (go-standards §8.5).
+# `path:` points at a local go-tricorder checkout because the module is not published yet;
+# replace that line with `version: v0.1.0` once it is (go-tricorder README, Quick Start).
+# Keep `version:` in step with go-tricorder's pins.
+version: v2.14.0
+name: custom-gcl
+destination: ./bin
+plugins:
+  - module: github.com/jacaudi/go-tricorder
+    import: github.com/jacaudi/go-tricorder/plugin
+    path: /Users/acaudill/Projects/github/go-tricorder

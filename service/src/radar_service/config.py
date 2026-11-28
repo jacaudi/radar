@@ -40,23 +40,24 @@ _DEFAULT_MAX_PAYLOAD_BYTES = 64 * 1024 * 1024
 _DEFAULT_CACHE_MAX_BYTES = 256 * 1024 * 1024
 _DEFAULT_CACHE_MAX_ENTRIES = 256
 _DEFAULT_GEOJSON_DECIMATE = 1
-_DEFAULT_GEOJSON_DBZ_LEVELS = (0, 80, 5)
+_DEFAULT_GEOJSON_DBZ_LEVELS = (15, 80, 5)
 _DEFAULT_RENDER_QUEUE_TIMEOUT = 10.0
 # 230 km is the NWS base-reflectivity range. Past it the 0.5-degree beam is
 # high enough that returns are mostly AP, clutter and biota; it is also where
 # most of a GeoJSON payload's gate count lives.
 _DEFAULT_RANGE_LIMIT_KM = 230.0
-# The GeoJSON DATA floor, deliberately below the PNG's clutter_min_dbz (15.0,
-# a display cut inherited from DRAS). 0-15 dBZ is drizzle, virga, and the
-# fringe of a shield: real returns a data consumer wants, and clutter the PNG
-# does not want on a map. What both formats share is the NON-METEOROLOGICAL
-# rejection -- the dual-pol rhohv test and despeckle -- not the dBZ threshold.
+# The GeoJSON DATA floor. It matches the PNG's clutter_min_dbz (15.0) by
+# default, but stays a SEPARATE knob: the PNG's is a display decision about
+# what belongs on a map, this one is a data decision about what belongs on the
+# wire, and an operator may legitimately want them to differ.
 #
-# 0, not the noise floor: RENDER_VMIN is 5.0 because that is what aligns
-# NWSRef's green band to 20-30 dBZ, so everything under 5 clamps to the
-# colormap's bottom colour (#00ecec). One band below vmin is legible; several
-# would all render identically and say nothing to a client colouring by fill.
-_DEFAULT_GEOJSON_MIN_DBZ = 0.0
+# 15, arrived at by looking: a 0 dBZ floor put the 0-5 and 5-10 dBZ bands over
+# more of the map than every band above 20 dBZ combined. Those returns are
+# real -- drizzle, virga, the fringe of a shield -- but at long range the beam
+# is wide enough that they smear across the display and bury the weather. 15
+# is also the NWS threshold the PNG has always used, so one scan now covers
+# the same extent in either format unless an operator says otherwise.
+_DEFAULT_GEOJSON_MIN_DBZ = 15.0
 # NEXRAD encodes reflectivity over roughly -32..+95 dBZ. A floor outside that
 # is either a no-op or silently empties every response.
 _MIN_ENCODABLE_DBZ = -32.0

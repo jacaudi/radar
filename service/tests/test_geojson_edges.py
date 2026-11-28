@@ -57,7 +57,7 @@ def test_nothing_below_the_geojson_floor_survives(l2_scan: DecodedScan) -> None:
     the non-meteorological rejection (rhohv, despeckle), not the dBZ cut.
     """
     config = Config()
-    assert config.geojson_min_dbz == 0.0
+    assert config.geojson_min_dbz == 15.0
 
     collection = json.loads(GeoJsonRenderer().render(l2_scan, RenderOptions(), config).payload)
 
@@ -67,19 +67,6 @@ def test_nothing_below_the_geojson_floor_survives(l2_scan: DecodedScan) -> None:
         if f["properties"]["dbz_max"] <= config.geojson_min_dbz
     ]
     assert below == [], f"bands under the GeoJSON floor survived: {below}"
-
-
-def test_light_precipitation_is_captured(l2_scan: DecodedScan) -> None:
-    """The 5-15 dBZ bands the PNG's display cut discards must reach GeoJSON."""
-    style = RenderStyle()
-    collection = json.loads(GeoJsonRenderer().render(l2_scan, RenderOptions(), Config()).payload)
-
-    light = [
-        f["properties"]["dbz_min"]
-        for f in collection["features"]
-        if f["properties"]["dbz_max"] <= style.clutter_min_dbz
-    ]
-    assert light, "no band under the PNG's 15 dBZ display cut -- light rain was dropped"
 
 
 def test_no_polygon_bridges_a_data_hole(l2_scan: DecodedScan) -> None:
@@ -150,13 +137,17 @@ def test_polygon_edges_respect_the_spacing_at_their_own_range(l2_scan: DecodedSc
     assert not violations, f"(range_km, edge_km) over budget: {sorted(violations)[:10]}"
 
 
-def test_the_weakest_returns_reach_the_output(l2_scan: DecodedScan) -> None:
-    """The floor sits at 0 dBZ, so a sub-5 dBZ band must be reachable.
+def test_the_two_formats_share_one_floor_by_default(l2_scan: DecodedScan) -> None:
+    """GEOJSON_MIN_DBZ and clutter_min_dbz agree out of the box, at 15 dBZ.
 
-    0-5 dBZ is the faintest returns a consumer can still use -- the leading
-    edge of a shield, virga, the fringe of a cell. The PNG's 15 dBZ display
-    cut discards them by design; a data product should not.
+    They remain SEPARATE knobs -- the GeoJSON floor is a data decision and the
+    PNG's is a display one -- but the shipped defaults are the same number, so
+    a scan renders the same extent in either format unless an operator says
+    otherwise. Changing one default without the other should be a decision,
+    not a surprise, which is what this test forces.
     """
+    assert Config().geojson_min_dbz == RenderStyle().clutter_min_dbz == 15.0
+
     collection = json.loads(GeoJsonRenderer().render(l2_scan, RenderOptions(), Config()).payload)
-    lowest = min(f["properties"]["dbz_min"] for f in collection["features"])
-    assert lowest < 5, f"weakest band starts at {lowest} dBZ; nothing under 5 was captured"
+    if collection["features"]:
+        assert min(f["properties"]["dbz_min"] for f in collection["features"]) >= 15

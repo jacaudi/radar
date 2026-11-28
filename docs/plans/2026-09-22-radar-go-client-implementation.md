@@ -2631,7 +2631,21 @@ func TestTransportError_UnwrapsToTheStdlibError(t *testing.T) {
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}
-	if _, err := c.PNG(t.Context(), "TLX"); !errors.Is(err, context.DeadlineExceeded) {
+	// The handler blocks until the request context is done, so the ONLY
+	// thing that can end this call is the per-attempt deadline. If that
+	// deadline is ever dropped, PNG never returns — http.Client.Timeout is
+	// zero by design — and `task test:go` hangs for go test's 10-minute
+	// default and then panics.
+	//
+	// The backstop is WithCancel plus AfterFunc, NOT WithTimeout: a
+	// deadline here would surface as context.DeadlineExceeded and satisfy
+	// the assertion below, turning the regression into a false pass.
+	// Cancellation surfaces as context.Canceled, which fails it.
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	defer time.AfterFunc(20*time.Second, cancel).Stop()
+
+	if _, err := c.PNG(ctx, "TLX"); !errors.Is(err, context.DeadlineExceeded) {
 		t.Errorf("err = %v, want it to unwrap to context.DeadlineExceeded", err)
 	}
 }

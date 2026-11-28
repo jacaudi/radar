@@ -5,6 +5,7 @@ from __future__ import annotations
 from radar_service.config import Config
 from radar_service.errors import ServiceError
 from radar_service.sources.base import Source
+from radar_service.sources.level2 import Level2Source
 from radar_service.sources.level3 import Level3Source
 
 SOURCE_NAMES: tuple[str, ...] = ("l2", "l3")
@@ -12,16 +13,9 @@ DEFAULT_SOURCE = "l2"
 
 
 def build_sources(config: Config) -> dict[str, Source]:
-    """Construct every source from configuration.
-
-    Task 6 adds the "l2" entry along with level2.py. Until then this builds
-    the sources that exist: a forward import of a module the next task
-    creates would make this function raise ImportError on every call, and
-    would need a type: ignore that someone has to remember to delete.
-    SOURCE_NAMES still advertises both, because it is the wire contract the
-    HTTP layer validates against and it does not change between tasks.
-    """
+    """Construct every source from configuration."""
     return {
+        "l2": Level2Source(bucket=config.s3_bucket_l2, region=config.aws_region),
         "l3": Level3Source(bucket=config.s3_bucket_l3, region=config.aws_region),
     }
 

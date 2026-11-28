@@ -42,14 +42,20 @@ class RenderQueue:
         if timeout <= 0:
             raise ValueError("timeout must be > 0")
 
-        self._workers = workers
-        self._depth = depth
+        # Only the derived capacity and the local `workers` are used below;
+        # storing workers/depth as fields invites a reader to trust
+        # self._depth as the depth bound, while the `depth` PROPERTY returns
+        # the admitted count. Keep exactly what is read.
         self._timeout = timeout
         # Total admitted work: in-flight plus waiting.
         self._capacity = workers + depth
 
         self._executor = ThreadPoolExecutor(max_workers=workers, thread_name_prefix="radar-render")
-        self._slots = threading.Semaphore(self._capacity)
+        # Bounded, not plain: a plain Semaphore silently GAINS capacity if a
+        # future edit ever releases more than it acquires -- the inverse of
+        # the leak this class is built around, and just as silent.
+        # BoundedSemaphore raises on over-release instead.
+        self._slots = threading.BoundedSemaphore(self._capacity)
         self._lock = threading.Lock()
         self._admitted = 0
         self._busy = 0
@@ -104,6 +110,12 @@ class RenderQueue:
             if not started.wait(timeout=self._timeout):
                 # Still queued behind other work. cancel() succeeds unless the
                 # worker picked it up in the race window since the wait expired.
+                # If it did, we fall through to future.result() and the caller
+                # waits out the full render rather than getting a 503 -- the
+                # work is genuinely running and genuinely holding the slot, so
+                # answering 503 here would orphan a result we are still paying
+                # for. A caller that loses this race by microseconds therefore
+                # exceeds its own worker-wait budget.
                 if future.cancel():
                     raise ServiceError("queue_full", "no render worker became available in time")
             return future.result()

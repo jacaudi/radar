@@ -32,7 +32,7 @@ Copied from the spec and from the repo's `.claude/CLAUDE.md`. Every task's requi
 1. **`go 1.25` is the module's target, and the ceiling for language and stdlib features.** `errors.AsType[T]` (1.26) and `new(val)` (1.26) are **not available** — use `errors.As` with a declared variable, and `x := v; &x` if a pointer to a value is ever needed. Everything up to and including 1.25 *is* expected: `any`, `errors.Is`/`errors.Join`, `min`/`max`, `slices`/`maps`/`cmp`, `sync.OnceValue`, `for i := range n`, `t.Context()` in tests, `b.Loop()` in benchmarks, `strings.SplitSeq` when iterating, `wg.Go`. Note that `go get` normalises the directive to `go 1.25.0` the first time it runs (Task 7); that is expected and must be committed as written.
 2. **`package radarclient` in directory `client/`.** Not `package client`. The root package is `package radar` in the repository root directory.
 3. **`sites.json` does not move.** `service/pyproject.toml:37-38` force-includes it from the repository root into the wheel. `//go:embed ../sites.json` does not compile (`invalid pattern syntax`); the embed lives in the root package.
-4. **The Go package list is always explicit: `. ./client/... ./internal/...`. Never `./...`.** `task smoke` runs `npm install` under `tools/viewer/`, and the Go tool walks `node_modules/` from the repository root.
+4. **The Go package list is always explicit, never `./...`.** `task smoke` runs `npm install` under `tools/viewer/`, and the Go tool walks `node_modules/` from the repository root. The list is **staged**, because `go vet`/`go test` hard-fail on a pattern whose directory does not exist: it is `. ./client/...` from Task 1, and Task 6 widens it to `. ./client/... ./internal/...` in the task that creates `internal/`. Never widen it earlier and never narrow it later.
 5. **`task test` and `task lint` are the merge gate across BOTH languages** and must be clean. Each splits into a `:py` leaf, a `:go` leaf and an aggregate; the Python leaves keep `dir: service/` and are byte-for-byte today's commands.
 6. **Pristine output on both sides.** `task test:py` passes with 0 warnings; do not widen `filterwarnings` in `service/pyproject.toml` and do not add `filterwarnings = ["error"]`. `task lint:go` runs `go vet` **and** `golangci-lint run` and both must report zero issues.
 7. **`.golangci.yml` is golangci-lint v2 format** (`version: "2"` at the top; the installed binary is 2.13.2 and rejects v1 config). Enabled: `errcheck`, `gocritic`, `gosec`, `govet`, `staticcheck`, `unused` — go-standards §8.5's minimum set. A `//nolint` is allowed only with a justifying comment on the same line.
@@ -60,6 +60,8 @@ Copied from the spec and from the repo's `.claude/CLAUDE.md`. Every task's requi
 | The contract fixture is **committed**, not generated at test time | `test:go` must not depend on `test:py` having run; the taskfile's aggregate does not order them for that purpose | A field renamed in `model.py` without regenerating the fixture fails the Python half — which is exactly the gate |
 | Transport errors keep their inner error, so a `*net.OpError` underneath may name `host:port`. Only the request URL is stripped | The design cites Stormglass's scrubber as precedent, but that scrubber **discards the inner error entirely** (`proxy.go:239-249` returns a fixed string). Stormglass is an app proxying to end users; this is a library, and destroying the chain would take `errors.Is(err, context.DeadlineExceeded)` and every other transport predicate away from both consumers. The thing the design actually asks to remove — the URL with its path and query — is removed | A consumer that logs client errors verbatim may record the sidecar's host and port. Neither consumer exposes those logs publicly, and Stormglass's own scrubber still runs on its side |
 | `defaultBaseTransport` sets `MaxIdleConnsPerHost = 10`, `MaxConnsPerHost = 25`, `DialContext` at 5s and `TLSHandshakeTimeout` at 5s, beyond design §6.3's `Clone()` + TLS 1.3 | §6.3 names the TLS floor and the pool-sharing problem but not the numbers; these are go-standards §15.1's. `ResponseHeaderTimeout` is the one §15.1 field that conflicts with a 10-16s render, and it alone is left at zero | `MaxConnsPerHost = 25` caps concurrency against one service. A consumer firing more than 25 concurrent scans would queue client-side — but the service has no render coalescing and `.claude/CLAUDE.md` already says not to fire parallel requests at one site |
+| `DefaultTimeout`'s application to a zero `Config.Timeout` is asserted as a **constant**, not behaviourally | The branch is `if perAttempt <= 0 { perAttempt = DefaultTimeout }`. Discriminating its outcome — a 60s per-attempt deadline — from the mutation that deletes it — `PerAttemptTimeout: 0`, which `httpretry` reads as *no* deadline — requires a test that runs for 60 seconds. `TestTimeout_BoundsEachAttemptRatherThanTheCall` proves the value flows from `Config.Timeout` into `PerAttemptTimeout`; the constant assertion pins the number. Inventing a test that passes under both readings would be worse than admitting the gap | If the defaulting branch were deleted, a caller leaving `Timeout` zero would get no per-attempt deadline at all, and one hung connection would hang the call until the caller's own context fired |
+| `New` also rejects a BaseURL with no host (`http:///`), a fourth failure mode beyond design §3.1's three | §3.1 lists empty, unparseable and wrong-scheme. `http:///` parses cleanly, passes the scheme check, and then builds requests to nowhere — the error it produces without this check is a transport failure at call time rather than a message at wiring time, which is the whole reason §3.1 has `New` return an error instead of panicking | A `BaseURL` form the design did not enumerate is rejected. No caller can want it |
 | `maxErrorBodyBytes = 64 KiB` caps the error-body read and the connection-reuse drain; the **payload** read stays unbounded | An ingress can answer with an arbitrarily large HTML page, and the drain exists only to return the connection to the pool. The payload's size is the service's own `MAX_PAYLOAD_BYTES` contract, and a second limit here would be that constant copied across a network boundary — the thing Global Constraint 11 forbids | A hostile or broken server can make the client allocate the whole payload. That is the same trust the caller already places in it by asking for a render |
 
 ## Failure and rollback behaviour
@@ -71,7 +73,7 @@ Applies to every task; no task repeats it.
 - **A step's `Expected:` does not match and the step has no stated branch for that outcome:** stop and report `BLOCKED` with the actual output. Do not improvise.
 - **`go mod tidy` cannot reach the module proxy** (Task 7): report `BLOCKED`. Do not vendor, do not hand-write `go.sum`, do not drop `otelhttp` and ship an un-instrumented transport.
 - **Docker is unreachable** (Task 11 only): `docker info` fails → commit the task's code and report `PAUSED — Docker unavailable`. Never install or start a daemon, and never mark Task 11 complete without `task smoke` having run: it is the only thing that proves the client works against real data.
-- **The DRAS source repository is missing or changed** (Task 6 only): report `BLOCKED`. Do not write the retry transport from scratch — the port's value is that it stays diffable against the original.
+- **The DRAS source repository is missing or changed** (Task 6 only): run `git checkout -- taskfile.yml` to undo Step 1's `GO_PKGS` widening, then report `BLOCKED`. Do not write the retry transport from scratch — the port's value is that it stays diffable against the original.
 - **`task smoke` exceeds a foreground command's limit** (Task 11): run it detached and poll its log, as that step specifies. A timed-out foreground call is not a smoke-test failure.
 - **Task 1's taskfile split breaks the Python leg:** `git checkout HEAD -- taskfile.yml` restores it; nothing else in that task touches an existing file except `.dockerignore`.
 - **Every task ends in a commit.** A task that cannot reach its commit leaves the worktree dirty.
@@ -419,7 +421,14 @@ Then replace the whole `test:`, `lint:`, `fmt:` and `sync:` task blocks (they cu
 - [ ] **Step 10: Verify the Python leg is unchanged and the Go leg runs**
 
 Run: `task test:go`
-Expected: exit 0, `ok  	github.com/jacaudi/radar`, plus `go: warning: "./client/..." matched no packages` — `client/doc.go` declares a package with no tests, which is a warning and not an error. If instead you see `lstat ./client/: no such file or directory`, Step 8 was skipped.
+Expected: exit 0, two lines:
+
+```
+ok  	github.com/jacaudi/radar	0.2s
+?   	github.com/jacaudi/radar/client	[no test files]
+```
+
+`client/doc.go` is a real `.go` file, so `./client/...` matches a package that simply has no tests — `[no test files]`, not a "matched no packages" warning. If instead you see `lstat ./client/: no such file or directory`, Step 8 was skipped.
 
 Run: `task test:py`
 Expected: `370 passed` with 0 warnings.
@@ -684,10 +693,10 @@ func IsValidSite(code string) bool {
 Run: `go test -v .`
 Expected: PASS, 7 tests: `TestLoadSites_Has163Entries`, `TestLoadSites_IndexesBothIdentifierForms`, `TestNearestSite_KnownCoordinates`, `TestNearestIn_TieBreaksOnTableOrder`, `TestSitesJSON_HasNoDuplicateLongitudes`, `TestIsValidSite_BothFormsCasingAndWhitespace`, `TestIsValidSite_NonKICAOsRoundTrip`. No skips.
 
-- [ ] **Step 5: Verify lint is now fully clean**
+- [ ] **Step 5: Verify lint**
 
 Run: `task lint:go`
-Expected: exit 0, no findings. The two `unused` findings from Task 1 Step 10 are gone, because `NearestSite` and `IsValidSite` are their first callers.
+Expected: exit 0, no findings. `earthRadiusKM`, `haversineKM` and `NormalizeSite` arrived in this task together with their first callers, so `unused` has nothing to report at any commit.
 
 - [ ] **Step 6: Commit**
 
@@ -707,8 +716,8 @@ git commit -m "feat(client): NearestSite and IsValidSite over the embedded table
 - Test: `client/errors_test.go`
 
 **Interfaces:**
-- Consumes: nothing.
-- Produces: `package radarclient`, and in it the six sentinels `ErrUnknownSite`, `ErrNoRecentScan`, `ErrDecodeFailed`, `ErrUnsupported`, `ErrQueueFull`, `ErrInternal`; `type APIError struct{ Code string; Detail string; Status int }` with `Error() string` and `Unwrap() error` on the pointer receiver; and the unexported `sentinelForCode map[string]error`. Task 7 constructs `*APIError` on every non-2xx and on the local unknown-site guard.
+- Consumes: `package radarclient`, created by Task 1's `client/doc.go`, which carries the package comment. Do not add a second package comment here.
+- Produces: the six sentinels `ErrUnknownSite`, `ErrNoRecentScan`, `ErrDecodeFailed`, `ErrUnsupported`, `ErrQueueFull`, `ErrInternal`; `type APIError struct{ Code string; Detail string; Status int }` with `Error() string` and `Unwrap() error` on the pointer receiver; and the unexported `sentinelForCode map[string]error`. Task 7 constructs `*APIError` on every non-2xx and on the local unknown-site guard.
 
 - [ ] **Step 1: Write the failing tests**
 
@@ -893,7 +902,7 @@ git commit -m "feat(client): the six sentinels and the structured APIError"
 - Test: `client/metadata_test.go`
 
 **Interfaces:**
-- Consumes: `package radarclient` from Task 3.
+- Consumes: `package radarclient` (declared by Task 1's `client/doc.go`).
 - Produces: `type Metadata` with the thirteen exported fields listed below, and `func decodeMetadata(raw []byte) (Metadata, error)`. Task 7 calls `decodeMetadata` twice — once on the `X-Radar-Metadata` header's bytes, once on the base64 envelope's `metadata` member. Task 10's contract test calls it on the committed fixture.
 
 - [ ] **Step 1: Write the failing tests**
@@ -1172,7 +1181,7 @@ git commit -m "feat(client): the X-Radar-Metadata decoder, shared by both encodi
 - Test: `client/options_test.go`
 
 **Interfaces:**
-- Consumes: `package radarclient` from Task 3.
+- Consumes: `package radarclient` (declared by Task 1's `client/doc.go`).
 - Produces: `type Source string` (`SourceL2`, `SourceL3`) and `type Encoding string` (`EncodingRaw`, `EncodingBase64`), both with `String()`; the three interfaces `PNGOption{applyPNG(url.Values)}`, `GeoJSONOption{applyGeoJSON(url.Values)}` and `Option{PNGOption; GeoJSONOption}`; and **eight** constructors covering **nine** wire parameters, because `WithCenter` writes two — `WithSource(Source) Option`, `WithProduct(string) Option`, `WithEncoding(Encoding) Option`, `WithWidth(int) PNGOption`, `WithHeight(int) PNGOption`, `WithRangeKM(float64) PNGOption`, `WithCenter(lat, lon float64) PNGOption`, `WithMinDBZ(float64) GeoJSONOption`. Task 7 calls `applyPNG` / `applyGeoJSON` over a fresh `url.Values`. Task 9's `badopts` package relies on `WithRangeKM` NOT satisfying `GeoJSONOption`.
 
 - [ ] **Step 1: Write the failing tests**
@@ -1472,7 +1481,7 @@ git commit -m "feat(client): functional options that write straight into url.Val
 **Kind:** rewrite — `internal/httpretry/transport.go` and `transport_test.go` are copied from `/Users/acaudill/Projects/github/dras/dras/internal/httpretry/` and then restructured. Both files are listed under `Files: Modify:` for the A/B comparison, with the DRAS originals as the comparator.
 
 **Files: Modify:** `internal/httpretry/transport.go` (copied from `dras/dras/internal/httpretry/transport.go`, 271 lines, then restructured) and `internal/httpretry/transport_test.go` (copied from the DRAS 380-line test file, then rewritten). Both are listed here rather than under Create because the A/B comparison treats the DRAS originals as the comparator.
-- Modify: `taskfile.yml` (widen `GO_PKGS` and `fmt:go` — Step 2 below)
+- Modify: `taskfile.yml` (widen `GO_PKGS` and `fmt:go` — Step 1 below)
 
 **Interfaces:**
 - Consumes: nothing from earlier tasks.
@@ -1513,7 +1522,7 @@ First confirm the source is present and is the revision this task was written ag
 Run: `wc -l /Users/acaudill/Projects/github/dras/dras/internal/httpretry/*.go`
 Expected: `271` for `transport.go` and `380` for `transport_test.go`.
 
-**If that path does not exist, or is unreadable, or the line counts differ:** do NOT improvise a substitute and do NOT write the transport from scratch. Report `BLOCKED — the DRAS httpretry source is not at the expected path or has changed`, quoting what you found. The port's whole value is that it stays diffable against the original.
+**If that path does not exist, or is unreadable, or the line counts differ:** do NOT improvise a substitute and do NOT write the transport from scratch. First run `git checkout -- taskfile.yml` to undo Step 1's widening — leaving `GO_PKGS` naming an `internal/` that was never created hard-fails `task test:go` and `task lint:go` repo-wide, for this task and for any retry of it. Then report `BLOCKED — the DRAS httpretry source is not at the expected path or has changed`, quoting what you found. The port's whole value is that it stays diffable against the original.
 
 Then:
 
@@ -2116,7 +2125,7 @@ Expected: PASS. 13 top-level tests: `TestAttemptsFor_EveryRowOfTheTable` (16 sub
 - [ ] **Step 7: Confirm the removed surface is really gone**
 
 Run: `grep -n 'MaxAttempts\|maxAttempts\|shouldRetry\|slog\|DefaultTransport()' internal/httpretry/transport.go`
-Expected: **no matches at all**, including inside comments — step 4(a)'s replacement package doc deliberately says "a single global attempt cap" rather than naming the removed field, so this grep stays a clean signal. (`http.DefaultTransport` inside `RoundTrip`'s base defaulting has no parentheses and does not match `DefaultTransport()`.)
+Expected: **no matches at all**, including inside comments — step 5(a)'s replacement package doc deliberately says "a single global attempt cap" rather than naming the removed field, so this grep stays a clean signal. (`http.DefaultTransport` inside `RoundTrip`'s base defaulting has no parentheses and does not match `DefaultTransport()`.)
 
 - [ ] **Step 8: Verify lint and the whole suite**
 
@@ -2285,7 +2294,7 @@ func TestNew_RejectsANonHTTPScheme(t *testing.T) {
 	}
 }
 
-func TestNew_TrimsATrailingSlashAndDefaultsTheTimeout(t *testing.T) {
+func TestNew_TrimsATrailingSlashAndLeavesClientTimeoutZero(t *testing.T) {
 	c, err := New(Config{BaseURL: "http://radar:8080/"})
 	if err != nil {
 		t.Fatalf("New: %v", err)
@@ -2715,13 +2724,13 @@ Create `client/client.go`:
 package radarclient
 
 import (
+	"cmp"
 	"context"
 	"crypto/tls"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"cmp"
 	"io"
 	"net"
 	"net/http"
@@ -3034,6 +3043,8 @@ Expected: `go.mod` now carries `go 1.25.0`, one direct `require` for `otelhttp v
 Run: `go test -v ./client/...`
 Expected: PASS. 30 top-level tests in the `client` package (14 from Tasks 3-5, 16 from this one). `TestErrors_EveryShapeOnANon2xx` runs 10 subtests and `TestTransportFaults_AreNotMappedOntoTheSixCodes` runs 5.
 
+**The package now takes about 10 seconds, and that is correct.** Three tests deliberately exhaust the retry budget against `New`'s hardcoded 1s/2s/4s jittered backoff, with no `Retry-After` to shorten it: `TestTransportError_UnwrapsToTheStdlibError` (~5s), `TestTimeout_BoundsEachAttemptRatherThanTheCall` (~4.5s) and `TestTransportError_DoesNotLeakTheRequestURL` (~1.5s). The jitter ceiling puts the worst case across the three at about 21s. Every other test in the package is under 10ms.
+
 If `TestConfigTransport_IsWrappedByRetryNotBypassedByIt` takes more than ~1 second, the `Retry-After: 0` header is not reaching `backoffFor` — check that `countingTransport` sets it on every response, not only the failures.
 
 - [ ] **Step 8: Verify the whole gate**
@@ -3217,7 +3228,7 @@ Expected: no output from `git diff --stat` — the file is back to its committed
 - [ ] **Step 3: Run the test to verify it passes**
 
 Run: `go test -v ./client/ -run TestRetryTable`
-Expected: PASS, 17 subtests. Total wall time under 2 seconds; if a row takes seconds, `Retry-After: 0` is not reaching `backoffFor`.
+Expected: PASS, 17 subtests. Wall time for **this test** under 2 seconds; if a row takes seconds, `Retry-After: 0` is not reaching `backoffFor`. That bound is specific to `-run TestRetryTable` — the `client` package as a whole takes ~10s because of the three backoff-exhausting tests named in Task 7 Step 7, which is expected and not a failure of this check.
 
 - [ ] **Step 4: Verify the gate**
 
@@ -3735,10 +3746,10 @@ Expected: exit 0.
 A test that skips is not a test. Point it at a port with nothing listening and confirm it FAILS rather than skipping or passing:
 
 Run: `RADAR_BASE_URL=http://127.0.0.1:9 RADAR_SITE=KSGF go test -tags integration -count=1 -timeout 2m -run TestIntegration ./client/...`
-Expected: FAIL — the first subtest reports a dial failure (`radar GET /v1/scan/KSGF: dial tcp 127.0.0.1:9: connect: connection refused`, after the 4 attempts a network error is given). This is the red-first state for this task. Port 9 is `discard`, reserved and never listening.
+Expected: FAIL in roughly 15 seconds. **Four of the five subtests fail**, each reporting a dial failure such as `PNG: radar GET /v1/scan/KSGF: dial tcp 127.0.0.1:9: connect: connection refused` (a network error gets 4 attempts, hence the ~15s). The fifth, `the local allowlist guard still fires`, **passes** — correctly, because it never leaves the process. A mixed result is the right red state here, not a wrong one. Port 9 is `discard`: reserved, and never listening.
 
-Run: `go test -tags integration -count=1 -run TestIntegration ./client/...`
-Expected: `ok`, with the test SKIPPED — `RADAR_BASE_URL is unset; run via task smoke:client`. This confirms the skip guard works, and is why Step 4's negative case had to be run first.
+Run: `go test -tags integration -count=1 -v -run TestIntegration ./client/...`
+Expected: `ok`, with `--- SKIP` and `RADAR_BASE_URL is unset; run via task smoke:client`. The `-v` is required — without it the skip is invisible and the bare `ok` is indistinguishable from a pass. This confirms the guard works, and is why the negative case above had to run first.
 
 - [ ] **Step 5: Add the taskfile leg**
 
@@ -3789,10 +3800,18 @@ First confirm Docker is reachable. `task smoke` has `deps: [build]`, which runs 
 Run: `docker info >/dev/null 2>&1 && echo DOCKER_OK || echo DOCKER_UNAVAILABLE`
 Expected: `DOCKER_OK`. **If it prints `DOCKER_UNAVAILABLE`:** commit Steps 1-5's work with the message below, then report `PAUSED — Docker unavailable, task smoke not run`, naming this step. Do not install Docker, do not start it, and do not mark the task complete — Step 6 is the only thing that proves the client works against real data.
 
-Then run the smoke test **detached**, because it takes 15-25 minutes on this machine (amd64 under Rosetta) and a foreground command is capped at 10 minutes:
+Then run the smoke test **detached**, because it takes 15-25 minutes on this machine (amd64 under Rosetta) and a foreground command is capped at 10 minutes. The exit status must travel **in the log**, not through `wait`: Global Constraint 14 says the shell does not persist between commands, so the background job is not a child of any later shell and `wait` would return immediately having waited for nothing.
 
-Run: `task smoke > /tmp/radar-smoke.log 2>&1 &` — then poll `tail -5 /tmp/radar-smoke.log` until the process exits, and finally `echo "exit=$?"` from a `wait`, or re-run `task smoke` in the background and check `grep -c FAIL /tmp/radar-smoke.log`.
-Expected: the log ends with no `FAIL` lines, and the `== client ==` section shows `TestIntegration_PNGGeoJSONEncodingsAndAnErrorPath` passing with all **five** subtests: `png returns bytes and a decodable envelope`, `geojson parses as a FeatureCollection`, `base64 yields byte-identical data`, `a real server-side error returns a code from the closed set`, `the local allowlist guard still fires`.
+Run: `( task smoke; echo "SMOKE_EXIT=$?" ) > /tmp/radar-smoke.log 2>&1 &`
+Expected: returns immediately.
+
+Then poll until the sentinel appears. Do **not** start a second `task smoke` — that pays the 15-25 minutes twice:
+
+Run: `tail -3 /tmp/radar-smoke.log`
+Expected: repeat every couple of minutes. While it runs, the tail shows build or check progress; when it finishes, the last line is `SMOKE_EXIT=<n>`.
+
+Run: `grep SMOKE_EXIT /tmp/radar-smoke.log`
+Expected: `SMOKE_EXIT=0`. Any other value is a smoke-test failure — read the log for which check failed. The `== client ==` section must show `TestIntegration_PNGGeoJSONEncodingsAndAnErrorPath` passing with all **five** subtests: `png returns bytes and a decodable envelope`, `geojson parses as a FeatureCollection`, `base64 yields byte-identical data`, `a real server-side error returns a code from the closed set`, `the local allowlist guard still fires`.
 
 If `smoke:client` fails while `smoke:wire` passed, the defect is in the client, not the service — read the failure message and fix forward. If `smoke:wire` itself fails, the taskfile edit broke the existing legs: `git diff taskfile.yml` and restore.
 
@@ -3823,6 +3842,6 @@ git commit -m "test(client): an integration leg on task smoke, against the real 
 
 ## Self-review notes
 
-**Spec coverage.** §2 layout → Tasks 1, 3-7; §2.1 embed → Task 1; §2.2's `.dockerignore` → Task 1 Step 11 (the module-zip size and the shared-tag policy stay follow-ups, as §11 says); §3 surface → Task 7; §3.1 validation → Task 7; §3.2 the 60s default → Task 7; §3.3 the three departures → Task 7 (`Scan.Data` as `[]byte`, `Transport` not `HTTPClient`, no `MediaType` field); §4 options → Task 5; §4.1 mechanism → Task 5; §4.2 no client-side ranges → Global Constraint 11; §4.3 `center` in / `view` out → Task 5 and Global Constraint 12; §5 errors → Tasks 3 and 7; §5.2 decode order → Task 7; §5.3 transport faults → Task 7; §5.4 the local guard → Task 7; §6.1 the port → Task 6; §6.2 the table → Tasks 6 and 8; §6.3 the stack → Task 7; §7 metadata → Task 4; §8 sites → Tasks 1 and 2; §9.1-§9.8 → Tasks 4-11 in order; §10 repository integration → Tasks 1 and 11.
+**Spec coverage.** §2 layout → Tasks 1, 3-7; §2.1 embed → Task 1; §2.2's `.dockerignore` → Task 1 Step 12 (the module-zip size and the shared-tag policy stay follow-ups, as §11 says); §3 surface → Task 7; §3.1 validation → Task 7; §3.2 the 60s default → Task 7; §3.3 the three departures → Task 7 (`Scan.Data` as `[]byte`, `Transport` not `HTTPClient`, no `MediaType` field); §4 options → Task 5; §4.1 mechanism → Task 5; §4.2 no client-side ranges → Global Constraint 11; §4.3 `center` in / `view` out → Task 5 and Global Constraint 12; §5 errors → Tasks 3 and 7; §5.2 decode order → Task 7; §5.3 transport faults → Task 7; §5.4 the local guard → Task 7; §6.1 the port → Task 6; §6.2 the table → Tasks 6 and 8; §6.3 the stack → Task 7; §7 metadata → Task 4; §8 sites → Tasks 1 and 2; §9.1-§9.8 → Tasks 4-11 in order; §10 repository integration → Tasks 1 and 11.
 
 **Not built here, and why.** The Go client's *consumers* — the DRAS and Stormglass adapters, and the `replace` / `go.work` wiring that lets them compile against this module — are §10 migration work in two other repositories, outside this branch. §11's follow-ups (module-zip size, the shared `vX.Y.Z` tag policy, Stormglass's `package radar` import-alias collision) are recorded there and unchanged by this plan.

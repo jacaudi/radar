@@ -1,6 +1,6 @@
-// Package badopts must NOT compile. It is the subject of
-// radarclient/vet_test.go's TestPNGOptionOnGeoJSONIsACompileError, which drives
-// go vet at this directory and asserts the failure message.
+// Package badopts must NOT compile. It is a subject of
+// radarclient/vet_test.go's TestMixingOptionFamiliesIsACompileError, which
+// drives go vet at this directory and asserts the failure message.
 //
 // It lives under testdata/ so that no wildcard build, test, vet or lint
 // pattern picks it up. Do not "fix" it.

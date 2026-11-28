@@ -87,7 +87,7 @@ class RenderOptions:
     view: str | None = None
 
 
-def _iso_z(value: datetime) -> str:
+def iso_z(value: datetime) -> str:
     """RFC3339 with a Z suffix rather than +00:00.
 
     The Z is an ASSERTION that the value is UTC, so this is the one place
@@ -157,7 +157,7 @@ class Metadata:
             "product": self.product,
             "requested_product": self.requested_product,
             "format": self.fmt,
-            "scan_time": _iso_z(self.scan_time),
+            "scan_time": iso_z(self.scan_time),
             "elevation_deg": self.elevation_deg,
             "vcp": self.vcp,
             # A copy: bbox is the one mutable field on a frozen dataclass,

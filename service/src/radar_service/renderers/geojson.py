@@ -25,7 +25,7 @@ import numpy as np
 
 from radar_service.config import Config
 from radar_service.errors import ServiceError
-from radar_service.model import DecodedScan, RenderOptions, _iso_z
+from radar_service.model import DecodedScan, RenderOptions, iso_z
 from radar_service.renderers.base import RenderResult
 
 
@@ -96,7 +96,7 @@ def _embedded_metadata(scan: DecodedScan, bbox: list[float] | None) -> dict[str,
     Every key here must appear in Metadata.to_dict() with an identical value;
     a contract test asserts exactly that.
 
-    scan_time goes through model._iso_z rather than a local strftime call:
+    scan_time goes through model.iso_z rather than a local strftime call:
     that function is the single funnel every datetime in the envelope passes
     through, and it raises on a naive datetime instead of silently emitting
     an ambiguous timestamp. Bypassing it here would reopen exactly the
@@ -107,7 +107,7 @@ def _embedded_metadata(scan: DecodedScan, bbox: list[float] | None) -> dict[str,
         "icao": scan.site.icao,
         "source": scan.source,
         "product": scan.product,
-        "scan_time": _iso_z(scan.scan_time),
+        "scan_time": iso_z(scan.scan_time),
         "bbox": bbox,
     }
 

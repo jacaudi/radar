@@ -10,20 +10,19 @@ DEFAULT_RENDERER = "png"
 
 
 def get_renderer(name: str) -> Renderer:
+    """Construct a renderer by name.
+
+    Task 9 adds the "png" branch along with png.py. Until then this builds the
+    renderers that exist: a branch importing a module the next task creates is
+    analysed by mypy --strict regardless of runtime reachability, so it needs
+    two narrow ignores that someone has to remember to delete. RENDERER_NAMES
+    still advertises both, because it is the wire contract the HTTP layer
+    validates against and it does not change between tasks.
+    """
     if name == "geojson":
         from radar_service.renderers.geojson import GeoJsonRenderer
 
         return GeoJsonRenderer()
-    if name == "png":
-        # png.py does not exist until Task 9. mypy --strict analyzes this
-        # branch statically regardless of runtime reachability, so it needs
-        # the same two narrow, coded ignores as any unresolved import: one at
-        # the import line, one at the call site that returns its Any result.
-        # Both become genuinely unused once Task 9 adds a typed module, at
-        # which point mypy's --warn-unused-ignores will flag and remove them.
-        from radar_service.renderers.png import PngRenderer  # type: ignore[import-untyped]
-
-        return PngRenderer()  # type: ignore[no-any-return]
     raise ServiceError("unsupported", f"format must be one of {list(RENDERER_NAMES)}")
 
 

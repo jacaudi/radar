@@ -6,6 +6,7 @@ from pathlib import Path
 import pytest
 
 from radar_service.config import Config
+from radar_service.errors import ServiceError
 from radar_service.model import DecodedScan, Metadata, RenderOptions, ScanRef
 from radar_service.sites import resolve
 
@@ -149,6 +150,20 @@ def test_empty_field_yields_an_empty_collection_not_an_error(
     assert doc["features"] == []
     assert doc["metadata"]["site"] == "TLX"
     assert result.bbox is None
+
+
+def test_get_renderer_builds_only_what_exists() -> None:
+    """Fails in Task 9, which is the point.
+
+    Task 9 adds the "png" branch to get_renderer. This asserts today's shape so
+    that omission cannot pass silently; the Task 9 builder updates it.
+    """
+    from radar_service import renderers
+
+    assert renderers.get_renderer("geojson").name == "geojson"
+    with pytest.raises(ServiceError) as caught:
+        renderers.get_renderer("png")
+    assert caught.value.code == "unsupported"
 
 
 def test_registry_lists_both_renderers() -> None:

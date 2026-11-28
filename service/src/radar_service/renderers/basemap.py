@@ -17,7 +17,6 @@ import cartopy.feature as cfeature  # type: ignore[import-untyped]
 import cartopy.io.shapereader as shapereader  # type: ignore[import-untyped]
 from adjustText import adjust_text  # type: ignore[import-untyped]
 from cartopy.feature import NaturalEarthFeature, ShapelyFeature
-from matplotlib.patches import Rectangle
 from matplotlib.patheffects import withStroke
 from shapely.geometry import box as _shapely_box  # type: ignore[import-untyped]
 from shapely.geometry.base import BaseGeometry  # type: ignore[import-untyped]
@@ -32,29 +31,23 @@ INTERSTATE_COLOR = "#b04a3a"
 SECONDARY_ROAD_COLOR = "#888888"
 
 
-def add_land_water_fill(ax: Any, extent: tuple[float, float, float, float]) -> None:
-    """Paint the entire extent with WATER_COLOR, then overlay land polygons.
+def add_land_water_fill(ax: Any) -> None:
+    """Paint the whole map WATER_COLOR, then overlay land polygons.
 
-    The ocean fill is a Rectangle in PlateCarree coords sized to ``extent``
-    and drawn at zorder=0 — Cartopy's OCEAN feature is unreliable for
-    inland waterways like Puget Sound (the Sound is technically tidal but
-    NE classifies it inconsistently across resolutions).
+    The water is the axes' own background, so it reaches every edge of the
+    view. It was once a rectangle in latitude and longitude sized to the
+    extent, and that stopped short: the view is a rectangle in PROJECTED
+    metres, whose bottom edge lies south of the extent's southern parallel
+    at the corners, and open water there was left white.
 
-    The land overlay then masks the ocean wherever there's land. This is
+    A fill rather than Cartopy's OCEAN feature because that is unreliable
+    for inland waterways like Puget Sound (the Sound is technically tidal
+    but NE classifies it inconsistently across resolutions).
+
+    The land overlay then masks the water wherever there's land. This is
     the same trick the NWS RIDGE basemap uses.
     """
-    west, east, south, north = extent
-    ax.add_patch(
-        Rectangle(
-            (west, south),
-            east - west,
-            north - south,
-            facecolor=WATER_COLOR,
-            edgecolor="none",
-            transform=ccrs.PlateCarree(),
-            zorder=0,
-        )
-    )
+    ax.set_facecolor(WATER_COLOR)
     ax.add_feature(
         cfeature.LAND.with_scale("10m"),
         facecolor=LAND_COLOR,

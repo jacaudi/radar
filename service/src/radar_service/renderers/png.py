@@ -34,7 +34,9 @@ def render_base_reflectivity(
 ) -> bytes:
     """Render the lowest-tilt base reflectivity as a PPI on a Cartopy basemap.
 
-    Returns PNG bytes sized exactly to ``(opts.width, opts.height)``.
+    Returns PNG bytes exactly ``opts.width`` wide. ``opts.height`` is the
+    height of the MAP: the colour bar and the footer each add a strip beneath
+    it when switched on (``_strip_heights``).
 
     When ``data_age_seconds`` is provided, the axes title is overridden to
     show both the volume start time (``scan.scan_time``) and the freshest
@@ -52,6 +54,21 @@ def render_base_reflectivity(
         return buf.getvalue()
     finally:
         plt.close(fig)
+
+
+# The footer strip, as a fraction of the requested (map) height.
+_FOOTER_HEIGHT_FRAC = 0.08
+
+
+def _strip_heights(opts: RenderOptions, style: RenderStyle) -> tuple[int, int]:
+    """Pixel heights of the (colour bar, footer) strips under the map.
+
+    The requested height is the map's. Each strip that is switched on adds
+    its own height beneath it, so the two are independent: either can be off.
+    """
+    colorbar_px = round(furniture.COLORBAR_STRIP_IN * style.dpi) if style.show_colorbar else 0
+    footer_px = round(opts.height * _FOOTER_HEIGHT_FRAC) if style.show_footer else 0
+    return colorbar_px, footer_px
 
 
 def _render_figure(
@@ -78,22 +95,23 @@ def _render_figure(
         central_longitude=center_lon,
     )
 
-    footer_height_frac = 0.08 if style.show_footer else 0.0
-    footer_px = round(opts.height * footer_height_frac)
-    total_height_px = opts.height + footer_px
+    colorbar_px, footer_px = _strip_heights(opts, style)
+    total_height_px = opts.height + colorbar_px + footer_px
 
     fig = plt.figure(
         figsize=(opts.width / style.dpi, total_height_px / style.dpi),
         dpi=style.dpi,
     )
     try:
-        # Carve the figure into [radar plot on top, footer strip below].
+        # Carve the figure, top to bottom, into [radar plot, colour bar strip,
+        # footer strip]. Nothing is drawn over the map.
         # ax is a Cartopy GeoAxes (since projection= is passed) — typed as Any
         # because mpl stubs return plain Axes from add_axes, which lacks the
         # GeoAxes-specific set_extent/add_feature methods we need below.
         # ``border_px`` insets the radar axes on all four sides so the basemap
         # is framed by white margin instead of bleeding to the figure edge.
         radar_top_frac = opts.height / total_height_px
+        footer_frac = footer_px / total_height_px
         inset_x = style.border_px / opts.width
         inset_y = style.border_px / total_height_px
         ax: Any = fig.add_axes(
@@ -105,7 +123,7 @@ def _render_figure(
             ),
             projection=projection,
         )
-        footer_ax = fig.add_axes((0, 0, 1, 1 - radar_top_frac)) if style.show_footer else None
+        footer_ax = fig.add_axes((0, 0, 1, footer_frac)) if style.show_footer else None
 
         # 1° lat ≈ 111 km everywhere; 1° lon ≈ 111 cos(lat) km. Without the
         # cos(lat) correction the east-west extent stretches by 33% at KATX
@@ -147,7 +165,7 @@ def _render_figure(
         ax.set_xlim(-range_m_x, range_m_x)
         ax.set_ylim(-range_m_y, range_m_y)
 
-        basemap.add_land_water_fill(ax, extent)
+        basemap.add_land_water_fill(ax)
 
         if style.show_counties:
             basemap.add_counties(ax)
@@ -166,7 +184,7 @@ def _render_figure(
             # ``lakes_north_america`` carries metro-scale lakes (Lake
             # Washington, Lake Tahoe, Lake Pontchartrain) that the global
             # layer drops at every resolution. Both fill with WATER_COLOR
-            # since the 10m LAND polygon covers the bottom water rectangle
+            # since the 10m LAND polygon covers the water background
             # wherever it touches a lake bed — a hollow outline alone leaves
             # cream-on-cream and the lake disappears.
             ax.add_feature(
@@ -232,7 +250,13 @@ def _render_figure(
             furniture.add_radar_marker(ax, radar_lat, radar_lon, scan.site.code)
 
         if style.show_colorbar:
-            furniture.add_colorbar(ax, style)
+            # Directly above the footer strip, and exactly as wide as the map
+            # frame: the same left edge and the same right edge.
+            furniture.add_colorbar(
+                fig,
+                style,
+                (inset_x, footer_frac, 1 - 2 * inset_x, colorbar_px / total_height_px),
+            )
 
         if style.show_scale_bar:
             furniture.add_scale_bar(ax)

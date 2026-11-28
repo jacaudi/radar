@@ -11,62 +11,78 @@ import math
 from typing import TYPE_CHECKING, Any
 
 import cartopy.crs as ccrs  # type: ignore[import-untyped]
-import matplotlib.pyplot as plt
 from matplotlib.cm import ScalarMappable
 from matplotlib.colors import Normalize
-from mpl_toolkits.axes_grid1.inset_locator import inset_axes  # type: ignore[import-untyped]
 
 if TYPE_CHECKING:
+    from matplotlib.figure import Figure
+
     from radar_service.model import DecodedScan
     from radar_service.renderers.style import RenderStyle
 
+# The colour bar's strip under the map. In inches, not pixels and not a
+# fraction of the image: its text is set in points, so the room that text needs
+# follows the dpi and nothing else. From the top: a gap, the bar, then the
+# tick labels with the unit at their right.
+COLORBAR_STRIP_IN = 0.50
+_COLORBAR_GAP_IN = 0.02
+_COLORBAR_BAR_IN = 0.26
+# The right end of the tick row belongs to the unit label.
+_COLORBAR_UNIT_IN = 0.45
+_COLORBAR_TICK_STEP = 10
 
-def add_colorbar(ax: Any, opts: RenderStyle) -> None:
-    """Inset horizontal reflectivity colorbar in the lower-left corner.
 
-    Uses the same ``NWSRef`` cmap and (vmin, vmax) the radar plot
-    is rendered with so the inset is exactly the active scale.
+def colorbar_ticks(vmin: float, vmax: float, bar_width_in: float) -> list[int]:
+    """Every tenth dBZ on the scale, short of the bar's right end.
 
-    Sized for legibility: thicker bar, integer ticks every 10 dBZ, a
-    thin black border, and an explicit "dBZ" unit label.
+    A tick whose label would land in the last ``_COLORBAR_UNIT_IN`` of the bar
+    is left out, because that is where the unit is drawn. On the default scale
+    and width nothing is dropped; a scale that ends on a multiple of ten, or a
+    narrow image, loses its last tick or two rather than printing them under
+    the unit.
     """
-    cax = inset_axes(
-        ax,
-        width="34%",
-        height="4.5%",
-        loc="lower left",
-        bbox_to_anchor=(0.02, 0.025, 1, 1),
-        bbox_transform=ax.transAxes,
-        borderpad=0,
-    )
-    cax.set_facecolor((1, 1, 1, 0.9))
-    sm = ScalarMappable(norm=Normalize(vmin=opts.vmin, vmax=opts.vmax), cmap="NWSRef")
-    cb = plt.colorbar(sm, cax=cax, orientation="horizontal")
-    # Ticks every 20 dBZ — 11 ticks at 10-dBZ spacing crowd into the
-    # 340 px bar and the appended upper bound (e.g. 75) glues onto the
-    # last decade tick (70). Even spacing reads cleanly at this size.
-    lo = int(math.ceil(opts.vmin / 20.0) * 20)
-    hi = int(math.floor(opts.vmax / 20.0) * 20)
-    ticks = list(range(lo, hi + 1, 20))
-    cb.set_ticks(ticks)
+    lo = math.ceil(vmin / _COLORBAR_TICK_STEP) * _COLORBAR_TICK_STEP
+    hi = math.floor(vmax / _COLORBAR_TICK_STEP) * _COLORBAR_TICK_STEP
+    last = vmax - (vmax - vmin) * _COLORBAR_UNIT_IN / bar_width_in
+    return [tick for tick in range(lo, hi + 1, _COLORBAR_TICK_STEP) if tick <= last]
+
+
+def add_colorbar(fig: Figure, style: RenderStyle, strip: tuple[float, float, float, float]) -> None:
+    """Draw the reflectivity colour bar in the strip under the map.
+
+    ``strip`` is that strip as (left, bottom, width, height) in figure
+    fractions. The caller makes it exactly as wide as the map frame, and
+    ``COLORBAR_STRIP_IN`` tall. The bar hangs from the strip's top.
+
+    Uses the cmap and (vmin, vmax) the radar plot is rendered with, so the
+    bar is exactly the active scale.
+    """
+    left, bottom, width, height = strip
+    fig_width_in, fig_height_in = fig.get_size_inches()
+    bar_height = _COLORBAR_BAR_IN / fig_height_in
+    gap = _COLORBAR_GAP_IN / fig_height_in
+    cax = fig.add_axes((left, bottom + height - gap - bar_height, width, bar_height))
+    sm = ScalarMappable(norm=Normalize(vmin=style.vmin, vmax=style.vmax), cmap=style.cmap)
+    cb = fig.colorbar(sm, cax=cax, orientation="horizontal")
+    cb.set_ticks(colorbar_ticks(style.vmin, style.vmax, width * fig_width_in))
     cb.ax.tick_params(labelsize=9, length=3, pad=2)
     cb.outline.set_edgecolor("black")
     cb.outline.set_linewidth(0.8)
-    # Inline "dBZ" label to the right of the bar (instead of a centered
-    # label below) so the bar + ticks + unit fit in a single horizontal
-    # band without flowing past the radar axes bottom.
-    bar_box = cax.get_position()
-    ax.text(
-        bar_box.x1 + 0.005,
-        (bar_box.y0 + bar_box.y1) / 2,
+    # The unit goes on the tick-label row, flush with the bar's right end,
+    # and is anchored in the bar's OWN coordinates. Anchoring it from the
+    # bar's position in the figure is what once put it at the edge of the
+    # map: an axes placed by a locator has no position until it is drawn.
+    cax.annotate(
         "dBZ",
-        transform=ax.figure.transFigure,
-        ha="left",
-        va="center",
+        xy=(1, 0),
+        xycoords="axes fraction",
+        xytext=(0, -5),  # the tick length plus the tick pad, in points
+        textcoords="offset points",
+        ha="right",
+        va="top",
         fontsize=9,
         fontweight="bold",
         color="black",
-        zorder=11,
     )
 
 

@@ -209,3 +209,71 @@ def test_geojson_min_dbz_rejects_above_the_encodable_ceiling(
     monkeypatch.setenv("GEOJSON_MIN_DBZ", "120")
     with pytest.raises(ValueError, match="GEOJSON_MIN_DBZ must be <= 95"):
         Config.from_env()
+
+
+def test_ready_defaults() -> None:
+    cfg = Config.from_env()
+    assert cfg.ready_require_sources == frozenset({"l2", "l3"})
+    assert cfg.ready_cache_seconds == 30
+    assert cfg.ready_fail_on_queue_full is True
+    assert cfg.ready_queue_saturated_seconds == 15.0
+
+
+def test_valid_sources_matches_the_source_registry() -> None:
+    """config.py cannot import the registry -- sources/__init__.py imports
+    Config, so it would be a cycle. A test module has no such problem, and
+    without this guard adding a third source and forgetting config.py makes
+    READY_REQUIRE_SOURCES=<new> a startup failure with nothing to catch it."""
+    from radar_service.config import _VALID_SOURCES
+    from radar_service.sources import SOURCE_NAMES
+
+    assert _VALID_SOURCES == frozenset(SOURCE_NAMES)
+
+
+def test_ready_require_sources_parses_a_subset(monkeypatch: pytest.MonkeyPatch) -> None:
+    """DRAS uses only Level II; a Level III outage must not take it out of rotation."""
+    monkeypatch.setenv("READY_REQUIRE_SOURCES", "l2")
+    assert Config.from_env().ready_require_sources == frozenset({"l2"})
+
+
+def test_ready_require_sources_tolerates_spacing(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("READY_REQUIRE_SOURCES", " l3 , l2 ")
+    assert Config.from_env().ready_require_sources == frozenset({"l2", "l3"})
+
+
+def test_ready_require_sources_rejects_an_unknown_source(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("READY_REQUIRE_SOURCES", "l2,l4")
+    with pytest.raises(ValueError, match="READY_REQUIRE_SOURCES"):
+        Config.from_env()
+
+
+def test_ready_require_sources_rejects_empty_selection(monkeypatch: pytest.MonkeyPatch) -> None:
+    """An empty required set would make /ready green with both buckets down."""
+    monkeypatch.setenv("READY_REQUIRE_SOURCES", ",")
+    with pytest.raises(ValueError, match="READY_REQUIRE_SOURCES"):
+        Config.from_env()
+
+
+def test_ready_require_sources_rejects_blank(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("READY_REQUIRE_SOURCES", "")
+    with pytest.raises(ValueError, match="READY_REQUIRE_SOURCES is set but empty"):
+        Config.from_env()
+
+
+def test_ready_fail_on_queue_full_can_be_disabled(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Single-replica deploys have no sibling to shed to."""
+    monkeypatch.setenv("READY_FAIL_ON_QUEUE_FULL", "false")
+    assert Config.from_env().ready_fail_on_queue_full is False
+
+
+def test_ready_cache_seconds_rejects_zero(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A zero TTL would make the refresher spin."""
+    monkeypatch.setenv("READY_CACHE_SECONDS", "0")
+    with pytest.raises(ValueError, match="READY_CACHE_SECONDS must be >= 1"):
+        Config.from_env()
+
+
+def test_ready_queue_saturated_seconds_allows_zero(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Zero is a legitimate choice: flip with no hysteresis."""
+    monkeypatch.setenv("READY_QUEUE_SATURATED_SECONDS", "0")
+    assert Config.from_env().ready_queue_saturated_seconds == 0.0

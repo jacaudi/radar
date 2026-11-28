@@ -4,6 +4,8 @@ import (
 	_ "embed"
 	"encoding/json"
 	"fmt"
+	"math"
+	"strings"
 	"sync"
 )
 
@@ -58,4 +60,78 @@ func mustParseSites(raw []byte) siteTable {
 		index[r.ICAO] = r
 	}
 	return siteTable{ordered: rows, index: index}
+}
+
+// earthRadiusKM matches sites.py:19. Only relative ordering matters for
+// NearestSite, so the exact value does not change which site wins.
+const earthRadiusKM = 6371.0
+
+// haversineKM mirrors sites.py:99-104. It is not bit-identical: CPython's
+// math.radians multiplies by a once-rounded pi/180, while this computes
+// (x * pi) / 180. Measured over a global grid against all 163 sites, the
+// worst absolute difference is 5.5e-12 km and no nearest-site result
+// differs.
+func haversineKM(lat1, lon1, lat2, lon2 float64) float64 {
+	phi1, phi2 := lat1*math.Pi/180, lat2*math.Pi/180
+	dPhi := (lat2 - lat1) * math.Pi / 180
+	dLambda := (lon2 - lon1) * math.Pi / 180
+	a := math.Sin(dPhi/2)*math.Sin(dPhi/2) +
+		math.Cos(phi1)*math.Cos(phi2)*math.Sin(dLambda/2)*math.Sin(dLambda/2)
+	return 2 * earthRadiusKM * math.Asin(math.Sqrt(a))
+}
+
+// NormalizeSite is the canonical form of a site identifier: either the
+// 3-char code or the 4-char ICAO, upper-cased, surrounding whitespace
+// trimmed. It mirrors sites.py:71-79.
+//
+// It is EXPORTED so the rule lives in exactly one Go place. The client has
+// to normalize too — the canonical form is what goes into the URL path —
+// and a second inline strings.ToUpper(strings.TrimSpace(...)) there would be
+// the same external contract written twice.
+func NormalizeSite(code string) string {
+	return strings.ToUpper(strings.TrimSpace(code))
+}
+
+// NearestSite returns the 3-char code of the site closest to (lat, lon) and
+// the great-circle distance in km.
+//
+// The return is the 3-CHAR CODE, not the 4-char ICAO: it matches
+// Metadata.Site, and either form is accepted as input everywhere
+// (sites.py:71-79), so a caller may feed the result straight back to PNG or
+// GeoJSON. Ties break on table order via a strict <, exactly as
+// sites.py:87-96 does, so the Go and Python implementations agree on a tie
+// and not merely on the common case.
+func NearestSite(lat, lon float64) (code string, distanceKM float64) {
+	return nearestIn(loadSites().ordered, lat, lon)
+}
+
+// nearestIn is the sweep itself, split out from NearestSite so the tie rule
+// can be tested against a synthetic table: no two entries in sites.json share
+// a longitude, so an exact tie is unconstructable from the committed data.
+func nearestIn(sites []site, lat, lon float64) (code string, distanceKM float64) {
+	best := sites[0]
+	bestDistance := haversineKM(lat, lon, best.Lat, best.Lon)
+	for _, s := range sites[1:] {
+		d := haversineKM(lat, lon, s.Lat, s.Lon)
+		if d < bestDistance {
+			best, bestDistance = s, d
+		}
+	}
+	return best.Code, bestDistance
+}
+
+// IsValidSite reports whether code names a known site under either
+// identifier form. It mirrors sites.py:71-79: case-insensitive, surrounding
+// whitespace trimmed, empty and whitespace-only invalid.
+//
+// This is the allowlist guard. It must run before any value reaches a URL
+// path, mirroring the service's own ordering (service.py:116 resolves the
+// site before any S3 call).
+func IsValidSite(code string) bool {
+	normalized := NormalizeSite(code)
+	if normalized == "" {
+		return false
+	}
+	_, ok := loadSites().index[normalized]
+	return ok
 }

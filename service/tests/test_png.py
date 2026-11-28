@@ -214,6 +214,21 @@ def test_no_latitude_longitude_grid_is_drawn(l3_scan: DecodedScan) -> None:
         plt.close(fig)
 
 
+def test_the_scale_bar_label_has_a_white_halo(default_figure: tuple[Figure, Any]) -> None:
+    """City and peak labels survive over reflectivity on a white stroke. The
+    "20 km" label had none, and on KSGF it sat over echoes, hard to read."""
+    from matplotlib.patheffects import Stroke
+
+    _fig, ax = default_figure
+    label = next(text for text in ax.texts if text.get_text() == "20 km")
+    halos = [
+        effect
+        for effect in label.get_path_effects()
+        if isinstance(effect, Stroke) and effect._gc.get("foreground") == "white"
+    ]
+    assert halos, label.get_path_effects()
+
+
 def test_water_reaches_the_bottom_edge_of_the_map(default_figure: tuple[Figure, Any]) -> None:
     """KATX's default view has open Pacific in its bottom-left corner. The
     water fill used to stop short of the frame there and leave it white."""

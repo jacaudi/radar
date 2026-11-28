@@ -13,6 +13,7 @@ from typing import TYPE_CHECKING, Any
 import cartopy.crs as ccrs  # type: ignore[import-untyped]
 from matplotlib.cm import ScalarMappable
 from matplotlib.colors import Normalize
+from matplotlib.patheffects import withStroke
 
 if TYPE_CHECKING:
     from matplotlib.figure import Figure
@@ -124,6 +125,9 @@ def add_scale_bar(ax: Any, length_km: float = 20.0) -> None:
         va="bottom",
         transform=ccrs.PlateCarree(),
         zorder=10,
+        # The same white halo as the city and peak labels: the bar sits over
+        # whatever echo is in the lower-right corner.
+        path_effects=[withStroke(linewidth=2, foreground="white")],
     )
 
 

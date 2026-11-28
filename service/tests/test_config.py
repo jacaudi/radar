@@ -1,0 +1,88 @@
+import pytest
+
+from radar_service.config import Config
+
+
+def test_defaults(monkeypatch: pytest.MonkeyPatch) -> None:
+    for key in list(Config.ENV_KEYS):
+        monkeypatch.delenv(key, raising=False)
+    cfg = Config.from_env()
+    assert cfg.port == 8080
+    assert cfg.log_level == "INFO"
+    assert cfg.s3_bucket_l2 == "unidata-nexrad-level2-chunks"
+    assert cfg.s3_bucket_l3 == "unidata-nexrad-level3"
+    assert cfg.aws_region == "us-east-1"
+    assert cfg.discovery_ttl_seconds == 30
+    assert cfg.max_payload_bytes == 67108864
+    assert cfg.cache_max_bytes == 268435456
+    assert cfg.cache_max_entries == 256
+    assert cfg.geojson_decimate == 1
+    assert cfg.geojson_dbz_levels == (5, 80, 5)
+    assert cfg.render_workers >= 1
+    assert cfg.render_queue_depth == 2 * cfg.render_workers
+    assert cfg.render_queue_timeout == 10.0
+
+
+def test_env_overrides(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("PORT", "9000")
+    monkeypatch.setenv("LOG_LEVEL", "debug")
+    monkeypatch.setenv("CACHE_MAX_BYTES", "1024")
+    monkeypatch.setenv("GEOJSON_DECIMATE", "4")
+    monkeypatch.setenv("GEOJSON_DBZ_LEVELS", "10:60:10")
+    monkeypatch.setenv("RENDER_WORKERS", "2")
+    cfg = Config.from_env()
+    assert cfg.port == 9000
+    assert cfg.log_level == "DEBUG"
+    assert cfg.cache_max_bytes == 1024
+    assert cfg.geojson_decimate == 4
+    assert cfg.geojson_dbz_levels == (10, 60, 10)
+    assert cfg.render_workers == 2
+    assert cfg.render_queue_depth == 4
+
+
+def test_explicit_queue_depth_wins(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("RENDER_WORKERS", "2")
+    monkeypatch.setenv("RENDER_QUEUE_DEPTH", "7")
+    assert Config.from_env().render_queue_depth == 7
+
+
+@pytest.mark.parametrize(
+    ("key", "value", "message"),
+    [
+        ("PORT", "0", "PORT"),
+        ("PORT", "70000", "PORT"),
+        ("PORT", "not-a-number", "PORT"),
+        ("LOG_LEVEL", "LOUD", "LOG_LEVEL"),
+        ("CACHE_MAX_BYTES", "-1", "CACHE_MAX_BYTES"),
+        ("CACHE_MAX_ENTRIES", "0", "CACHE_MAX_ENTRIES"),
+        ("MAX_PAYLOAD_BYTES", "0", "MAX_PAYLOAD_BYTES"),
+        ("GEOJSON_DECIMATE", "0", "GEOJSON_DECIMATE"),
+        ("GEOJSON_DBZ_LEVELS", "5:80", "GEOJSON_DBZ_LEVELS"),
+        ("GEOJSON_DBZ_LEVELS", "80:5:5", "GEOJSON_DBZ_LEVELS"),
+        ("GEOJSON_DBZ_LEVELS", "5:80:0", "GEOJSON_DBZ_LEVELS"),
+        ("RENDER_WORKERS", "0", "RENDER_WORKERS"),
+        ("RENDER_QUEUE_DEPTH", "0", "RENDER_QUEUE_DEPTH"),
+        ("RENDER_QUEUE_TIMEOUT", "0", "RENDER_QUEUE_TIMEOUT"),
+        ("DISCOVERY_TTL_SECONDS", "-1", "DISCOVERY_TTL_SECONDS"),
+    ],
+)
+def test_invalid_config_refuses_to_start(
+    monkeypatch: pytest.MonkeyPatch, key: str, value: str, message: str
+) -> None:
+    monkeypatch.setenv(key, value)
+    with pytest.raises(ValueError, match=message):
+        Config.from_env()
+
+
+def test_dbz_levels_are_exclusive_of_stop(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("GEOJSON_DBZ_LEVELS", raising=False)
+    cfg = Config.from_env()
+    assert cfg.dbz_level_values() == [5, 10, 15, 20, 25, 30, 35, 40, 45, 50, 55, 60, 65, 70, 75]
+    assert 80 not in cfg.dbz_level_values()
+
+
+def test_render_workers_respects_cgroup_quota(monkeypatch: pytest.MonkeyPatch) -> None:
+    # A 2-core quota must not yield 4 workers even on a many-core host.
+    monkeypatch.setattr("radar_service.config._cpu_quota", lambda: 2)
+    monkeypatch.delenv("RENDER_WORKERS", raising=False)
+    assert Config.from_env().render_workers == 2

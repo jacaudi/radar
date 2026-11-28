@@ -26,12 +26,12 @@ def test_defaults() -> None:
     assert cfg.cache_max_bytes == 268435456
     assert cfg.cache_max_entries == 256
     assert cfg.geojson_decimate == 1
-    assert cfg.geojson_dbz_levels == (5, 80, 5)
+    assert cfg.geojson_dbz_levels == (0, 80, 5)
     assert cfg.render_workers >= 1
     assert cfg.render_queue_depth == 2 * cfg.render_workers
     assert cfg.render_queue_timeout == 10.0
     assert cfg.range_limit_km == 230.0
-    assert cfg.geojson_min_dbz == 5.0
+    assert cfg.geojson_min_dbz == 0.0
 
 
 def test_env_overrides(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -100,7 +100,7 @@ def test_invalid_config_refuses_to_start(
 def test_dbz_levels_are_exclusive_of_stop(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("GEOJSON_DBZ_LEVELS", raising=False)
     cfg = Config.from_env()
-    assert cfg.dbz_level_values() == [5, 10, 15, 20, 25, 30, 35, 40, 45, 50, 55, 60, 65, 70, 75]
+    assert cfg.dbz_level_values() == [0, 5, 10, 15, 20, 25, 30, 35, 40, 45, 50, 55, 60, 65, 70, 75]
     assert 80 not in cfg.dbz_level_values()
 
 

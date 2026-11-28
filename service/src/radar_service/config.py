@@ -40,18 +40,23 @@ _DEFAULT_MAX_PAYLOAD_BYTES = 64 * 1024 * 1024
 _DEFAULT_CACHE_MAX_BYTES = 256 * 1024 * 1024
 _DEFAULT_CACHE_MAX_ENTRIES = 256
 _DEFAULT_GEOJSON_DECIMATE = 1
-_DEFAULT_GEOJSON_DBZ_LEVELS = (5, 80, 5)
+_DEFAULT_GEOJSON_DBZ_LEVELS = (0, 80, 5)
 _DEFAULT_RENDER_QUEUE_TIMEOUT = 10.0
 # 230 km is the NWS base-reflectivity range. Past it the 0.5-degree beam is
 # high enough that returns are mostly AP, clutter and biota; it is also where
 # most of a GeoJSON payload's gate count lives.
 _DEFAULT_RANGE_LIMIT_KM = 230.0
 # The GeoJSON DATA floor, deliberately below the PNG's clutter_min_dbz (15.0,
-# a display cut inherited from DRAS). 5-15 dBZ is drizzle and light rain: real
-# precipitation a data consumer wants, and clutter the PNG does not want on a
-# map. What both formats share is the NON-METEOROLOGICAL rejection -- the
-# dual-pol rhohv test and despeckle -- not the dBZ threshold.
-_DEFAULT_GEOJSON_MIN_DBZ = 5.0
+# a display cut inherited from DRAS). 0-15 dBZ is drizzle, virga, and the
+# fringe of a shield: real returns a data consumer wants, and clutter the PNG
+# does not want on a map. What both formats share is the NON-METEOROLOGICAL
+# rejection -- the dual-pol rhohv test and despeckle -- not the dBZ threshold.
+#
+# 0, not the noise floor: RENDER_VMIN is 5.0 because that is what aligns
+# NWSRef's green band to 20-30 dBZ, so everything under 5 clamps to the
+# colormap's bottom colour (#00ecec). One band below vmin is legible; several
+# would all render identically and say nothing to a client colouring by fill.
+_DEFAULT_GEOJSON_MIN_DBZ = 0.0
 # NEXRAD encodes reflectivity over roughly -32..+95 dBZ. A floor outside that
 # is either a no-op or silently empties every response.
 _MIN_ENCODABLE_DBZ = -32.0

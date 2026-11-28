@@ -57,7 +57,7 @@ def test_nothing_below_the_geojson_floor_survives(l2_scan: DecodedScan) -> None:
     the non-meteorological rejection (rhohv, despeckle), not the dBZ cut.
     """
     config = Config()
-    assert config.geojson_min_dbz == 5.0
+    assert config.geojson_min_dbz == 0.0
 
     collection = json.loads(GeoJsonRenderer().render(l2_scan, RenderOptions(), config).payload)
 
@@ -148,3 +148,15 @@ def test_polygon_edges_respect_the_spacing_at_their_own_range(l2_scan: DecodedSc
                         violations.append((round(mid_range_km), round(edge_km, 1)))
 
     assert not violations, f"(range_km, edge_km) over budget: {sorted(violations)[:10]}"
+
+
+def test_the_weakest_returns_reach_the_output(l2_scan: DecodedScan) -> None:
+    """The floor sits at 0 dBZ, so a sub-5 dBZ band must be reachable.
+
+    0-5 dBZ is the faintest returns a consumer can still use -- the leading
+    edge of a shield, virga, the fringe of a cell. The PNG's 15 dBZ display
+    cut discards them by design; a data product should not.
+    """
+    collection = json.loads(GeoJsonRenderer().render(l2_scan, RenderOptions(), Config()).payload)
+    lowest = min(f["properties"]["dbz_min"] for f in collection["features"])
+    assert lowest < 5, f"weakest band starts at {lowest} dBZ; nothing under 5 was captured"

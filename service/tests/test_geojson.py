@@ -99,7 +99,10 @@ def test_features_carry_dbz_band_bounds(l3_scan: DecodedScan) -> None:
 def test_default_levels_top_out_at_75_not_80(l3_scan: DecodedScan) -> None:
     doc = json.loads(_render(l3_scan).payload)
     assert max(f["properties"]["dbz_max"] for f in doc["features"]) <= 80
-    assert min(f["properties"]["dbz_min"] for f in doc["features"]) >= 5
+    # The floor is GEOJSON_MIN_DBZ (0.0), not the old 5: sub-5 dBZ returns are
+    # the fringe of a shield and virga, which a data product keeps even though
+    # the PNG's 15 dBZ display cut discards them.
+    assert min(f["properties"]["dbz_min"] for f in doc["features"]) >= 0
 
 
 def test_bbox_is_lon_lat_ordered(l3_scan: DecodedScan) -> None:

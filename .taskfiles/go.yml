@@ -34,7 +34,11 @@ tasks:
     cmds:
       # Clones golangci-lint over the network; sources/generates skip it when nothing changed.
       # After pulling go-tricorder, delete bin/custom-gcl to force a rebuild.
-      - golangci-lint custom
+      - |
+        set -eu
+        command -v golangci-lint >/dev/null \
+          || { echo "golangci-lint not installed: it builds bin/custom-gcl. See https://golangci-lint.run/docs/welcome/install/" >&2; exit 1; }
+        golangci-lint custom
 
   lint:
     desc: golangci-lint with the tricorder plugin
@@ -70,10 +74,12 @@ tasks:
 
   test:
     desc: Run tests with the race detector
-    env:
-      CGO_ENABLED: '1'
     cmds:
-      - go test -race {{.GO_PKGS}}
+      # -race needs cgo on linux (go-standards §9.3). CGO_ENABLED is set INLINE,
+      # on the command: a task-level env: block loses to a value exported in the
+      # caller's shell (measured), so an exported CGO_ENABLED=0 would reach go
+      # test and fail it with "-race requires cgo".
+      - CGO_ENABLED=1 go test -race {{.GO_PKGS}}
 
   test-integration:
     desc: Run the integration tests against the service at RADAR_BASE_URL
@@ -84,7 +90,7 @@ tasks:
       # them, and a single pathological call is 4 attempts at the 180s
       # per-attempt deadline plus backoff (~12 minutes). 15m is a backstop
       # against a hung container, not a budget anyone should reach.
-      - go test -tags integration -count=1 -v -timeout 15m -run TestIntegration ./radarclient/...
+      - go test -tags integration -count=1 -v -timeout 15m -run TestIntegration {{.GO_PKGS}}
 
   sync:
     desc: Download Go module dependencies

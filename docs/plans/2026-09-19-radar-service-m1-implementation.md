@@ -1,0 +1,4865 @@
+# radar M1 — Walking Skeleton Implementation Plan
+
+> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
+
+**Goal:** A running `radar` service that serves real NEXRAD scans across the full 2×2 matrix (Level II and Level III sources × PNG and GeoJSON outputs) over the v1 wire contract, with the byte-budgeted cache and the bounded render queue in place.
+
+**Architecture:** One FastAPI service. Two protocols with two implementors each — `Source` (`level2`, `level3`) owns where bytes come from, `Renderer` (`png`, `geojson`) owns what goes on the wire — joined by a source-agnostic `DecodedScan`. A request flows: validate → `source.latest()` (TTL-cached discovery) → cache lookup → bounded render queue → download → decode → render. Adding a third source or renderer is a new file plus a registry entry, never an edit to an existing sibling.
+
+**Tech Stack:** Python 3.12, FastAPI, uvicorn, Py-ART 2.2.5, matplotlib (Agg), cartopy, geojsoncontour, boto3 (anonymous), cachetools, pydantic v2. Managed with `uv` + hatchling, `src/` layout. Tests: pytest + moto[s3]. Task runner: go-task (`taskfile.yml`).
+
+**Spec:** `docs/designs/2026-09-18-radar-service-design.md`
+
+**Milestone scope.** This plan is M1 of three. **In scope:** everything above plus `/health` (liveness only). **Explicitly out of scope, do not build:** the raw archive (§2.6), `/ready` and its seven dependency checks (§7), `/metrics` and all observability (§8), the Go client (§4), the Dockerfile, CI, and deployment manifests (§11), and the parent-repo migrations (§10 Phases 2–4). A task that seems to need one of these is wrong; build the smallest thing that satisfies its own `Expected:` values.
+
+**Run contract:**
+- Integration when the branch is done: **(a) merge locally into the base branch**, then remove the worktree.
+- Base branch: **`main`**.
+- Remote and forge: **none** — this repository has no `origin`. Option (b) push/PR is not available and must not be attempted.
+- Is this a repository the user owns: **N/A** — no remote exists. Creating one is out of scope for this run.
+- Direct push to the base branch: **never**. The base branch changes only through the local merge above.
+- Branch name: **`feat/radar-service-m1`**; worktree at `<repo>/.worktrees/feat/radar-service-m1`.
+- Sanctioned test command: **`task test`** (created by Task 1; before Task 1 completes there is no test command).
+- Sanctioned environment: **host toolchain** — there is no `.devcontainer/`. `task`, `uv`, `go`, `docker`, `gh` are installed.
+- New dependencies: allowed only with a present requirement, pinned to an exact version, and named in the builder's report.
+- Boundaries: 8 hours wall clock; dispatch cap `6 × tasks + 6`; pause after 2 hours with no task completing.
+- Worktree after the merge: **remove it**.
+
+---
+
+## Global Constraints
+
+Every task's requirements implicitly include this section. Values are copied verbatim from the spec.
+
+1. **Python 3.12**, pinned. Not 3.13, not 3.14. `requires-python = ">=3.12,<3.13"`.
+2. **Py-ART pinned to `arm-pyart==2.2.5`.** DRAS's renderer runs 1.19.5; every ported behavior must be re-verified against 2.2.5 rather than assumed.
+3. **`MPLBACKEND=Agg`** set before any matplotlib import, in process and in tests.
+4. **All S3 reads are anonymous** (`botocore.UNSIGNED`). No credentials are read or required anywhere in M1.
+5. **Error codes are exactly these six**, with these statuses: `unknown_site` 400, `unsupported` 400, `no_recent_scan` 404, `decode_failed` 502, `queue_full` 503, `internal` 500. Error bodies are always `{"error": "<code>", "detail": "<short human string>"}` and never contain S3 keys, bucket names, or tracebacks.
+6. **`vcp` is a non-null `int` on both source paths.** Level III exposes it at `NEXRADLevel3File.prod_descr["vcp"]`.
+7. **Never assume Py-ART sorts Level II sweeps by elevation.** It returns VCP order. Use the explicit selection rule in Task 6.
+8. **`{site}` accepts the 3-char code or the 4-char ICAO, case-insensitively.** Level II keys on ICAO, Level III on the 3-char code.
+9. **Config is environment-only, validated at startup.** A misconfigured service must fail to start, never start degraded.
+10. **Type checking is strict.** `mypy --strict` passes on `src/`. Third-party imports without stubs use `# type: ignore[import-untyped]` at the import line only.
+11. **Lint:** ruff with the rule set in Task 1. `task lint` passes.
+12. **TDD is mandatory.** Every task writes a failing test first and shows the failure output before implementing. A report without failing-test-first evidence is incomplete.
+13. **Commit at the end of every task**, with the task number in the message.
+
+---
+
+## File Structure
+
+```
+radar/
+  sites.json                          # Task 2 — 163 sites, code + icao + coords
+  taskfile.yml                        # Task 1 — test / lint / fmt
+  service/
+    pyproject.toml                    # Task 1 — deps, ruff, mypy, pytest config
+    src/radar_service/
+      __init__.py                     # Task 1
+      version.py                      # Task 1 — VERSION
+      errors.py                       # Task 3 — ServiceError + the six codes
+      config.py                       # Task 3 — env Config, startup validation
+      sites.py                        # Task 2 — load/normalize/validate/nearest
+      model.py                        # Task 4 — ScanRef, DecodedScan, RenderOptions, Metadata
+      cache.py                        # Task 10 — byte-budgeted LRU + metadata LRU
+      renderqueue.py                  # Task 11 — bounded executor + saturation marks
+      service.py                      # Task 12 — orchestration
+      app.py                          # Task 13 — FastAPI routes
+      main.py                         # Task 13 — process entry point
+      sources/
+        __init__.py                   # Task 5 — registry
+        base.py                       # Task 5 — Source protocol
+        level3.py                     # Task 5
+        level2.py                     # Task 6
+      renderers/
+        __init__.py                   # Task 7 — registry
+        base.py                       # Task 7 — Renderer protocol
+        geojson.py                    # Task 7
+        basemap.py                    # Task 8 — ported from DRAS
+        furniture.py                  # Task 8 — ported from DRAS
+        views.py                      # Task 8 — ported from DRAS station_views.py
+        style.py                      # Task 8 — deployment-wide PNG styling
+        png.py                        # Task 9 — ported from DRAS render.py
+    tests/
+      __init__.py                     # Task 1
+      fixtures/
+        __init__.py                   # Task 1
+        KATX_test.ar2v.gz             # Task 1 — copied from dras
+        TLX_N0B.nids                  # Task 1 — copied from stormglass
+        README.md                      # Task 1 — provenance for both
+      test_version.py                 # Task 1
+      test_sites.py                   # Task 2
+      test_errors.py test_config.py   # Task 3
+      test_model.py                   # Task 4
+      test_level3.py                  # Task 5
+      test_level2.py                  # Task 6
+      test_geojson.py                 # Task 7
+      test_basemap.py test_furniture.py test_views.py  # Task 8
+      test_png.py                     # Task 9
+      test_cache.py                   # Task 10
+      test_renderqueue.py             # Task 11
+      test_service.py                 # Task 12
+      test_app.py                     # Task 13 — routes, encodings, error mapping
+      test_matrix.py                  # Task 13 — the 2×2 matrix end to end
+```
+
+**Reference sources for the port tasks** (read-only; never modify these repos):
+- DRAS renderer: `/Users/acaudill/Projects/github/dras/renderer/src/dras_renderer/`
+- DRAS fixture: `/Users/acaudill/Projects/github/dras/renderer/tests/fixtures/KATX_test.ar2v.gz`
+- Stormglass sidecar: `/Users/acaudill/Projects/github/stormglass/radar/`
+- Stormglass fixture: `/Users/acaudill/Projects/github/stormglass/radar/tests/fixtures/TLX_N0B.nids`
+- Stormglass site table: `/Users/acaudill/Projects/github/stormglass/internal/radar/sites.go`
+
+---
+
+### Task 1: Project scaffolding, test harness, and fixtures
+
+**Files:**
+- Create: `service/pyproject.toml`
+- Create: `taskfile.yml`
+- Create: `service/src/radar_service/__init__.py`
+- Create: `service/src/radar_service/version.py`
+- Create: `service/tests/__init__.py`
+- Create: `service/tests/fixtures/__init__.py`
+- Create: `service/tests/fixtures/README.md`
+- Copy: `service/tests/fixtures/KATX_test.ar2v.gz`, `service/tests/fixtures/TLX_N0B.nids`
+- Test: `service/tests/test_version.py`
+
+**Interfaces:**
+- Consumes: nothing.
+- Produces: `radar_service.version.VERSION: str`. The `task test`, `task lint`, and `task fmt` commands every later task runs.
+
+- [ ] **Step 1: Create the package layout and `pyproject.toml`**
+
+Create `service/pyproject.toml` with exactly this content:
+
+```toml
+[project]
+name = "radar-service"
+version = "0.0.0"  # real version is injected at build time from the git tag
+requires-python = ">=3.12,<3.13"
+description = "Unified NEXRAD Level II / Level III rendering service"
+readme = "README.md"
+license = { text = "MIT" }
+dependencies = [
+    "fastapi==0.141.1",
+    "uvicorn[standard]==0.52.4",
+    "arm-pyart==2.2.5",
+    "boto3==1.43.46",
+    "botocore==1.43.46",
+    "geojsoncontour==0.5.1",
+    "matplotlib==3.11.1",
+    "cartopy==0.24.1",
+    "adjustText==1.3.0",
+    "numpy==2.1.3",
+    "cachetools==5.5.2",
+    "pydantic==2.11.9",
+]
+
+[project.scripts]
+radar-service = "radar_service.main:run"
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/radar_service"]
+
+[dependency-groups]
+dev = [
+    "pytest>=8.3",
+    "pytest-asyncio>=0.24",
+    "httpx>=0.27",
+    "moto[s3]>=5.0",
+    "ruff>=0.7",
+    "mypy>=1.13",
+    "types-cachetools>=5.5",
+    "pillow>=11",
+]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+asyncio_mode = "auto"
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["E", "W", "F", "I", "B", "C4", "UP", "S", "RUF"]
+ignore = ["E501"]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**" = ["S101", "S105", "S106"]
+
+[tool.ruff.format]
+quote-style = "double"
+indent-style = "space"
+
+[tool.mypy]
+strict = true
+python_version = "3.12"
+mypy_path = "src"
+```
+
+`MPLBACKEND` is set in `conftest.py` (Step 3) rather than via a pytest plugin, so no `env` entry appears above.
+
+- [ ] **Step 2: Create `README.md` and the package `__init__.py` files**
+
+Create `service/README.md`:
+
+```markdown
+# radar-service
+
+Unified NEXRAD Level II / Level III rendering service. See
+`../docs/designs/2026-09-18-radar-service-design.md`.
+```
+
+Create `service/src/radar_service/__init__.py` containing exactly one line:
+
+```python
+"""Unified NEXRAD Level II / Level III rendering service."""
+```
+
+Create empty files `service/tests/__init__.py` and `service/tests/fixtures/__init__.py` (zero bytes).
+
+- [ ] **Step 3: Create `service/tests/conftest.py`**
+
+```python
+"""Test-suite-wide setup.
+
+MPLBACKEND must be set before any matplotlib import anywhere in the process,
+so it is set here at import time rather than in a fixture.
+"""
+
+import os
+
+os.environ.setdefault("MPLBACKEND", "Agg")
+```
+
+- [ ] **Step 4: Write the failing test**
+
+Create `service/tests/test_version.py`:
+
+```python
+from radar_service.version import VERSION
+
+
+def test_version_defaults_to_development() -> None:
+    assert VERSION == "development"
+
+
+def test_version_is_a_string() -> None:
+    assert isinstance(VERSION, str)
+    assert VERSION
+```
+
+- [ ] **Step 5: Install dependencies and run the test to verify it fails**
+
+Run:
+```bash
+cd service && uv sync
+uv run pytest tests/test_version.py -v
+```
+Expected: FAIL — `ModuleNotFoundError: No module named 'radar_service.version'`.
+
+- [ ] **Step 6: Write the minimal implementation**
+
+Create `service/src/radar_service/version.py`:
+
+```python
+"""Service version, injected at build time."""
+
+import os
+
+VERSION: str = os.environ.get("RADAR_SERVICE_VERSION", "development")
+```
+
+- [ ] **Step 7: Run the test to verify it passes**
+
+Run: `cd service && uv run pytest tests/test_version.py -v`
+Expected: PASS — 2 passed.
+
+- [ ] **Step 8: Copy both fixtures and write their provenance**
+
+Run:
+```bash
+mkdir -p service/tests/fixtures
+cp /Users/acaudill/Projects/github/dras/renderer/tests/fixtures/KATX_test.ar2v.gz service/tests/fixtures/
+cp /Users/acaudill/Projects/github/stormglass/radar/tests/fixtures/TLX_N0B.nids service/tests/fixtures/
+ls -l service/tests/fixtures/
+```
+Expected: both files present; `KATX_test.ar2v.gz` is roughly 3–4 MB, `TLX_N0B.nids` is roughly 227 KB.
+
+Create `service/tests/fixtures/README.md`:
+
+```markdown
+# Test fixtures
+
+## KATX_test.ar2v.gz
+
+NEXRAD Level II archive volume, station KATX (Seattle/Everett, WA).
+Copied from `jacaudi/dras` at `renderer/tests/fixtures/KATX_test.ar2v.gz`.
+Decompresses to ~8.5 MB. VCP 35. A quiet scan: ~220,000 finite reflectivity
+gates in the lowest sweep.
+
+Note: this volume has four sweeps at the lowest elevation (0.48 deg), which is
+why the sweep-selection rule in `sources/level2.py` is explicit rather than
+`index 0`.
+
+## TLX_N0B.nids
+
+NEXRAD Level III N0B (Super Resolution Base Reflectivity, product code 153),
+site TLX (Oklahoma City, OK). Copied from `jacaudi/stormglass` at
+`radar/tests/fixtures/TLX_N0B.nids`, which records:
+
+    source: s3://unidata-nexrad-level3/TLX_N0B_2026_07_20_16_30_55
+    fetched: 2026-07-20T16:36:04Z
+
+VCP 35, product_code 153, elevation_num 1.
+```
+
+- [ ] **Step 9: Create `taskfile.yml` at the repository root**
+
+```yaml
+version: "3"
+
+vars:
+  SERVICE_DIR: service
+
+tasks:
+  default:
+    cmds:
+      - task --list-all
+    silent: true
+
+  test:
+    desc: Run the Python test suite
+    dir: "{{.SERVICE_DIR}}"
+    cmds:
+      - uv run pytest -v
+
+  lint:
+    desc: Lint and type-check
+    dir: "{{.SERVICE_DIR}}"
+    cmds:
+      - uv run ruff check .
+      - uv run ruff format --check .
+      - uv run mypy src
+
+  fmt:
+    desc: Format
+    dir: "{{.SERVICE_DIR}}"
+    cmds:
+      - uv run ruff format .
+      - uv run ruff check --fix .
+
+  sync:
+    desc: Install/refresh dependencies
+    dir: "{{.SERVICE_DIR}}"
+    cmds:
+      - uv sync
+```
+
+- [ ] **Step 10: Verify the sanctioned test and lint commands work from the repo root**
+
+Run:
+```bash
+task test
+```
+Expected: PASS — 2 passed. The command must be run from the repository root and must succeed; this is the sanctioned test command every later task uses.
+
+Run:
+```bash
+task lint
+```
+Expected: ruff check passes, ruff format check passes, `mypy src` reports `Success: no issues found`.
+
+If `ruff format --check` fails, run `task fmt` and re-run `task lint`.
+
+- [ ] **Step 11: Create `.gitignore`**
+
+```gitignore
+__pycache__/
+*.py[cod]
+.venv/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+*.egg-info/
+dist/
+build/
+```
+
+- [ ] **Step 12: Commit**
+
+```bash
+git add taskfile.yml .gitignore service/
+git commit -m "feat(task-1): project scaffolding, test harness, and fixtures"
+```
+
+---
+
+### Task 2: Site table — `sites.json` and `sites.py`
+
+The Level II chunks bucket is keyed on the 4-char ICAO (`KATX/…`) and Level III on the 3-char code (`TLX_N0B_…`). The 3-char form is lossy: most sites are `K` + code, but thirteen are not, and no rule derives them. `sites.json` therefore carries both columns explicitly.
+
+**Files:**
+- Create: `sites.json` (repository root)
+- Create: `service/scripts/build_sites.py`
+- Create: `service/src/radar_service/sites.py`
+- Test: `service/tests/test_sites.py`
+
+**Interfaces:**
+- Consumes: nothing.
+- Produces:
+  - `radar_service.sites.Site` — frozen dataclass with fields `code: str`, `icao: str`, `lat: float`, `lon: float`.
+  - `radar_service.sites.resolve(value: str) -> Site | None` — accepts either form, any case; returns `None` for unknown.
+  - `radar_service.sites.is_valid(value: str) -> bool`.
+  - `radar_service.sites.nearest(lat: float, lon: float) -> tuple[Site, float]` — returns the site and the great-circle distance in km.
+  - `radar_service.sites.all_sites() -> tuple[Site, ...]`.
+
+- [ ] **Step 1: Write the generator script**
+
+Create `service/scripts/build_sites.py`. It reads Go source and emits JSON; it fails loudly rather than guessing an ICAO.
+
+```python
+"""Generate sites.json from stormglass's internal/radar/sites.go.
+
+The Go table stores "the ICAO identifier with the leading character dropped",
+which is lossy: 150 sites are K + code, but thirteen have two-character ICAO
+prefixes and cannot be derived. Those are enumerated below. Any site not
+covered by the K rule and not in the exception table is a hard failure --
+emitting a wrong ICAO would silently break Level II for that site.
+
+Usage:
+    uv run python scripts/build_sites.py <path-to-sites.go> <output-json>
+"""
+
+from __future__ import annotations
+
+import json
+import re
+import sys
+from pathlib import Path
+
+# Sites whose ICAO is not "K" + code. Verified against the WSR-88D network:
+# PA** Alaska, PH** Hawaii, PGUA Guam, TJUA Puerto Rico.
+ICAO_EXCEPTIONS: dict[str, str] = {
+    "ABC": "PABC",
+    "ACG": "PACG",
+    "AEC": "PAEC",
+    "AHG": "PAHG",
+    "AIH": "PAIH",
+    "AKC": "PAKC",
+    "APD": "PAPD",
+    "GUA": "PGUA",
+    "HKI": "PHKI",
+    "HKM": "PHKM",
+    "HMO": "PHMO",
+    "HWA": "PHWA",
+    "JUA": "TJUA",
+}
+
+_ROW = re.compile(
+    r'^\s*\{"(?P<code>[A-Z]{3})",\s*(?P<lat>-?\d+(?:\.\d+)?),\s*(?P<lon>-?\d+(?:\.\d+)?)\s*\},?\s*$'
+)
+
+
+def icao_for(code: str) -> str:
+    """Return the 4-char ICAO for a 3-char site code."""
+    if code in ICAO_EXCEPTIONS:
+        return ICAO_EXCEPTIONS[code]
+    return "K" + code
+
+
+def parse(go_source: str) -> list[dict[str, object]]:
+    sites: list[dict[str, object]] = []
+    for line in go_source.splitlines():
+        m = _ROW.match(line)
+        if m is None:
+            continue
+        code = m.group("code")
+        sites.append(
+            {
+                "code": code,
+                "icao": icao_for(code),
+                "lat": float(m.group("lat")),
+                "lon": float(m.group("lon")),
+            }
+        )
+    return sites
+
+
+def main(argv: list[str]) -> int:
+    if len(argv) != 3:
+        print(__doc__, file=sys.stderr)
+        return 2
+    go_path, out_path = Path(argv[1]), Path(argv[2])
+    sites = parse(go_path.read_text(encoding="utf-8"))
+
+    if not sites:
+        raise SystemExit(f"no site rows parsed from {go_path}")
+    codes = [str(s["code"]) for s in sites]
+    if len(set(codes)) != len(codes):
+        raise SystemExit("duplicate site codes in source table")
+    for s in sites:
+        icao = str(s["icao"])
+        if len(icao) != 4:
+            raise SystemExit(f"site {s['code']}: derived ICAO {icao!r} is not 4 characters")
+
+    sites.sort(key=lambda s: str(s["code"]))
+    out_path.write_text(json.dumps(sites, indent=2) + "\n", encoding="utf-8")
+    print(f"wrote {out_path}: {len(sites)} sites, {len(ICAO_EXCEPTIONS)} non-K ICAOs")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main(sys.argv))
+```
+
+- [ ] **Step 2: Generate `sites.json`**
+
+Run:
+```bash
+cd service && uv run python scripts/build_sites.py \
+  /Users/acaudill/Projects/github/stormglass/internal/radar/sites.go \
+  ../sites.json
+```
+Expected: `wrote ../sites.json: 163 sites, 13 non-K ICAOs`
+
+If the count is not 163, stop: the regex did not match every row. Inspect `sites.go` for a row whose formatting differs and widen `_ROW` accordingly; do not hand-edit `sites.json`.
+
+- [ ] **Step 3: Spot-check the generated file**
+
+Run:
+```bash
+python3 -c "
+import json;d=json.load(open('sites.json'))
+print(len(d))
+print([s for s in d if s['code'] in ('ATX','TLX','JUA','GUA','HWA')])
+print(sum(1 for s in d if not s['icao'].startswith('K')))
+"
+```
+Expected: `163`; the five named sites show ICAOs `KATX`, `KTLX`, `TJUA`, `PGUA`, `PHWA`; the non-K count is `13`.
+
+- [ ] **Step 4: Write the failing test**
+
+Create `service/tests/test_sites.py`:
+
+```python
+import math
+
+import pytest
+
+from radar_service import sites
+
+
+def test_table_has_163_sites() -> None:
+    assert len(sites.all_sites()) == 163
+
+
+def test_every_site_has_a_four_char_icao() -> None:
+    for s in sites.all_sites():
+        assert len(s.icao) == 4, s
+        assert len(s.code) == 3, s
+
+
+def test_exactly_thirteen_sites_are_not_k_prefixed() -> None:
+    non_k = [s for s in sites.all_sites() if not s.icao.startswith("K")]
+    assert len(non_k) == 13
+    assert {s.icao for s in non_k} == {
+        "PABC", "PACG", "PAEC", "PAHG", "PAIH", "PAKC", "PAPD",
+        "PGUA", "PHKI", "PHKM", "PHMO", "PHWA", "TJUA",
+    }
+
+
+@pytest.mark.parametrize(
+    ("value", "expected_code", "expected_icao"),
+    [
+        ("TLX", "TLX", "KTLX"),
+        ("tlx", "TLX", "KTLX"),
+        ("KTLX", "TLX", "KTLX"),
+        ("ktlx", "TLX", "KTLX"),
+        ("ATX", "ATX", "KATX"),
+        ("KATX", "ATX", "KATX"),
+        ("JUA", "JUA", "TJUA"),
+        ("TJUA", "JUA", "TJUA"),
+        ("GUA", "GUA", "PGUA"),
+        ("PGUA", "GUA", "PGUA"),
+        ("HWA", "HWA", "PHWA"),
+        ("PHWA", "HWA", "PHWA"),
+    ],
+)
+def test_resolve_accepts_either_form_any_case(
+    value: str, expected_code: str, expected_icao: str
+) -> None:
+    site = sites.resolve(value)
+    assert site is not None
+    assert site.code == expected_code
+    assert site.icao == expected_icao
+
+
+@pytest.mark.parametrize("value", ["", "XX", "ZZZZ", "NOPE", "../etc/passwd", "TLX/../x"])
+def test_resolve_rejects_unknown(value: str) -> None:
+    assert sites.resolve(value) is None
+    assert sites.is_valid(value) is False
+
+
+def test_is_valid_accepts_both_forms() -> None:
+    assert sites.is_valid("TLX") is True
+    assert sites.is_valid("KTLX") is True
+
+
+def test_nearest_finds_the_obvious_site() -> None:
+    # Oklahoma City; KTLX is the local radar.
+    site, distance_km = sites.nearest(35.47, -97.52)
+    assert site.code == "TLX"
+    assert distance_km < 40.0
+
+
+def test_nearest_returns_zero_distance_at_a_site() -> None:
+    tlx = sites.resolve("TLX")
+    assert tlx is not None
+    site, distance_km = sites.nearest(tlx.lat, tlx.lon)
+    assert site.code == "TLX"
+    assert math.isclose(distance_km, 0.0, abs_tol=1e-6)
+```
+
+- [ ] **Step 5: Run the test to verify it fails**
+
+Run: `task test -- tests/test_sites.py`
+Expected: FAIL — `ModuleNotFoundError: No module named 'radar_service.sites'`.
+
+(If `task test -- <path>` does not forward arguments in your go-task version, run `cd service && uv run pytest tests/test_sites.py -v` instead. Both are acceptable for per-file runs; the full-suite gate is always `task test`.)
+
+- [ ] **Step 6: Write the implementation**
+
+Create `service/src/radar_service/sites.py`:
+
+```python
+"""WSR-88D site table: the single source of truth for site identity.
+
+Level II is keyed on the 4-char ICAO ("KATX/..."), Level III on the 3-char
+code ("TLX_N0B_..."), and the 3-char form is lossy -- thirteen sites have
+two-character ICAO prefixes. sites.json carries both columns, and every
+lookup here accepts either form.
+"""
+
+from __future__ import annotations
+
+import json
+import math
+from dataclasses import dataclass
+from functools import lru_cache
+from pathlib import Path
+
+# Earth radius in km, for the haversine distance. Only relative ordering
+# matters for nearest(), so the exact value does not affect which site wins.
+_EARTH_RADIUS_KM = 6371.0
+
+
+@dataclass(frozen=True)
+class Site:
+    """A WSR-88D radar site under both of its identifiers."""
+
+    code: str  # 3-char, e.g. "TLX"
+    icao: str  # 4-char, e.g. "KTLX"
+    lat: float
+    lon: float
+
+
+def _sites_json_path() -> Path:
+    """Locate sites.json.
+
+    It lives at the repository root, one level above the service package's
+    project directory, so it can be shared with a Go consumer via go:embed.
+    Resolution walks up from this module until a sites.json is found.
+    """
+    here = Path(__file__).resolve()
+    for parent in here.parents:
+        candidate = parent / "sites.json"
+        if candidate.is_file():
+            return candidate
+    raise FileNotFoundError("sites.json not found in any parent of " + str(here))
+
+
+@lru_cache(maxsize=1)
+def _load() -> tuple[tuple[Site, ...], dict[str, Site]]:
+    raw = json.loads(_sites_json_path().read_text(encoding="utf-8"))
+    sites = tuple(
+        Site(code=r["code"], icao=r["icao"], lat=float(r["lat"]), lon=float(r["lon"]))
+        for r in raw
+    )
+    if not sites:
+        raise ValueError("sites.json is empty")
+    index: dict[str, Site] = {}
+    for s in sites:
+        index[s.code] = s
+        index[s.icao] = s
+    return sites, index
+
+
+def all_sites() -> tuple[Site, ...]:
+    """Every known site, ordered by 3-char code."""
+    return _load()[0]
+
+
+def resolve(value: str) -> Site | None:
+    """Resolve either identifier form, case-insensitively.
+
+    Returns None for anything not in the table. This is the allowlist guard:
+    it must run before any value reaches an S3 key builder.
+    """
+    if not value:
+        return None
+    return _load()[1].get(value.strip().upper())
+
+
+def is_valid(value: str) -> bool:
+    """Whether value names a known site, in either form."""
+    return resolve(value) is not None
+
+
+def nearest(lat: float, lon: float) -> tuple[Site, float]:
+    """The site closest to (lat, lon), with the great-circle distance in km."""
+    sites = all_sites()
+    best = sites[0]
+    best_distance = _haversine_km(lat, lon, best.lat, best.lon)
+    for site in sites[1:]:
+        distance = _haversine_km(lat, lon, site.lat, site.lon)
+        if distance < best_distance:
+            best, best_distance = site, distance
+    return best, best_distance
+
+
+def _haversine_km(lat1: float, lon1: float, lat2: float, lon2: float) -> float:
+    phi1, phi2 = math.radians(lat1), math.radians(lat2)
+    d_phi = math.radians(lat2 - lat1)
+    d_lambda = math.radians(lon2 - lon1)
+    a = (
+        math.sin(d_phi / 2) ** 2
+        + math.cos(phi1) * math.cos(phi2) * math.sin(d_lambda / 2) ** 2
+    )
+    return 2 * _EARTH_RADIUS_KM * math.asin(math.sqrt(a))
+```
+
+- [ ] **Step 7: Run the test to verify it passes**
+
+Run: `task test`
+Expected: PASS — all tests in `test_version.py` and `test_sites.py` pass.
+
+- [ ] **Step 8: Lint and type-check**
+
+Run: `task lint`
+Expected: ruff clean, `mypy src` reports `Success: no issues found`.
+
+- [ ] **Step 9: Commit**
+
+```bash
+git add sites.json service/scripts/build_sites.py service/src/radar_service/sites.py service/tests/test_sites.py
+git commit -m "feat(task-2): site table with both ICAO and 3-char code forms"
+```
+
+---
+
+### Task 3: Errors and configuration
+
+**Files:**
+- Create: `service/src/radar_service/errors.py`
+- Create: `service/src/radar_service/config.py`
+- Test: `service/tests/test_errors.py`, `service/tests/test_config.py`
+
+**Interfaces:**
+- Consumes: nothing.
+- Produces:
+  - `radar_service.errors.ServiceError(code: str, detail: str)` with attributes `.code` and `.detail`.
+  - `radar_service.errors.STATUS_FOR_CODE: dict[str, int]` mapping all six codes to statuses.
+  - `radar_service.config.Config` — frozen dataclass; `Config.from_env() -> Config` raises `ValueError` on invalid input.
+
+- [ ] **Step 1: Write the failing test for errors**
+
+Create `service/tests/test_errors.py`:
+
+```python
+import pytest
+
+from radar_service.errors import STATUS_FOR_CODE, ServiceError
+
+
+def test_all_six_codes_have_statuses() -> None:
+    assert STATUS_FOR_CODE == {
+        "unknown_site": 400,
+        "unsupported": 400,
+        "no_recent_scan": 404,
+        "decode_failed": 502,
+        "queue_full": 503,
+        "internal": 500,
+    }
+
+
+def test_service_error_carries_code_and_detail() -> None:
+    err = ServiceError("no_recent_scan", "no Level II volume for KATX")
+    assert err.code == "no_recent_scan"
+    assert err.detail == "no Level II volume for KATX"
+
+
+def test_service_error_str_includes_both() -> None:
+    err = ServiceError("decode_failed", "bad bytes")
+    assert "decode_failed" in str(err)
+    assert "bad bytes" in str(err)
+
+
+def test_service_error_is_an_exception() -> None:
+    with pytest.raises(ServiceError):
+        raise ServiceError("internal", "boom")
+
+
+def test_unknown_code_is_rejected() -> None:
+    with pytest.raises(ValueError, match="unknown error code"):
+        ServiceError("not_a_real_code", "x")
+```
+
+- [ ] **Step 2: Run it to verify it fails**
+
+Run: `cd service && uv run pytest tests/test_errors.py -v`
+Expected: FAIL — `ModuleNotFoundError: No module named 'radar_service.errors'`.
+
+- [ ] **Step 3: Implement `errors.py`**
+
+```python
+"""Domain errors with stable codes, and their HTTP status mapping.
+
+The code set is closed: every failure the service reports is one of these six.
+Error bodies are always {"error": <code>, "detail": <short human string>} and
+never carry S3 keys, bucket names, or tracebacks -- the underlying exception is
+logged server-side instead.
+"""
+
+from __future__ import annotations
+
+# Closed set. Statuses are chosen so that a deterministic failure is never in
+# the Go client's retryable set: no_recent_scan is 404 rather than 503
+# precisely so a permanently-absent object is not retried four times.
+STATUS_FOR_CODE: dict[str, int] = {
+    "unknown_site": 400,
+    "unsupported": 400,
+    "no_recent_scan": 404,
+    "decode_failed": 502,
+    "queue_full": 503,
+    "internal": 500,
+}
+
+
+class ServiceError(Exception):
+    """A failure with a stable code the HTTP layer maps to a status."""
+
+    def __init__(self, code: str, detail: str) -> None:
+        if code not in STATUS_FOR_CODE:
+            raise ValueError(f"unknown error code: {code!r}")
+        super().__init__(f"{code}: {detail}")
+        self.code = code
+        self.detail = detail
+
+    @property
+    def status(self) -> int:
+        """The HTTP status for this error's code."""
+        return STATUS_FOR_CODE[self.code]
+```
+
+- [ ] **Step 4: Run it to verify it passes**
+
+Run: `cd service && uv run pytest tests/test_errors.py -v`
+Expected: PASS — 5 passed.
+
+- [ ] **Step 5: Write the failing test for config**
+
+Create `service/tests/test_config.py`:
+
+```python
+import pytest
+
+from radar_service.config import Config
+
+
+def test_defaults(monkeypatch: pytest.MonkeyPatch) -> None:
+    for key in list(Config.ENV_KEYS):
+        monkeypatch.delenv(key, raising=False)
+    cfg = Config.from_env()
+    assert cfg.port == 8080
+    assert cfg.log_level == "INFO"
+    assert cfg.s3_bucket_l2 == "unidata-nexrad-level2-chunks"
+    assert cfg.s3_bucket_l3 == "unidata-nexrad-level3"
+    assert cfg.aws_region == "us-east-1"
+    assert cfg.discovery_ttl_seconds == 30
+    assert cfg.max_payload_bytes == 67108864
+    assert cfg.cache_max_bytes == 268435456
+    assert cfg.cache_max_entries == 256
+    assert cfg.geojson_decimate == 1
+    assert cfg.geojson_dbz_levels == (5, 80, 5)
+    assert cfg.render_workers >= 1
+    assert cfg.render_queue_depth == 2 * cfg.render_workers
+    assert cfg.render_queue_timeout == 10.0
+
+
+def test_env_overrides(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("PORT", "9000")
+    monkeypatch.setenv("LOG_LEVEL", "debug")
+    monkeypatch.setenv("CACHE_MAX_BYTES", "1024")
+    monkeypatch.setenv("GEOJSON_DECIMATE", "4")
+    monkeypatch.setenv("GEOJSON_DBZ_LEVELS", "10:60:10")
+    monkeypatch.setenv("RENDER_WORKERS", "2")
+    cfg = Config.from_env()
+    assert cfg.port == 9000
+    assert cfg.log_level == "DEBUG"
+    assert cfg.cache_max_bytes == 1024
+    assert cfg.geojson_decimate == 4
+    assert cfg.geojson_dbz_levels == (10, 60, 10)
+    assert cfg.render_workers == 2
+    assert cfg.render_queue_depth == 4
+
+
+def test_explicit_queue_depth_wins(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("RENDER_WORKERS", "2")
+    monkeypatch.setenv("RENDER_QUEUE_DEPTH", "7")
+    assert Config.from_env().render_queue_depth == 7
+
+
+@pytest.mark.parametrize(
+    ("key", "value", "message"),
+    [
+        ("PORT", "0", "PORT"),
+        ("PORT", "70000", "PORT"),
+        ("PORT", "not-a-number", "PORT"),
+        ("LOG_LEVEL", "LOUD", "LOG_LEVEL"),
+        ("CACHE_MAX_BYTES", "-1", "CACHE_MAX_BYTES"),
+        ("CACHE_MAX_ENTRIES", "0", "CACHE_MAX_ENTRIES"),
+        ("MAX_PAYLOAD_BYTES", "0", "MAX_PAYLOAD_BYTES"),
+        ("GEOJSON_DECIMATE", "0", "GEOJSON_DECIMATE"),
+        ("GEOJSON_DBZ_LEVELS", "5:80", "GEOJSON_DBZ_LEVELS"),
+        ("GEOJSON_DBZ_LEVELS", "80:5:5", "GEOJSON_DBZ_LEVELS"),
+        ("GEOJSON_DBZ_LEVELS", "5:80:0", "GEOJSON_DBZ_LEVELS"),
+        ("RENDER_WORKERS", "0", "RENDER_WORKERS"),
+        ("RENDER_QUEUE_DEPTH", "0", "RENDER_QUEUE_DEPTH"),
+        ("RENDER_QUEUE_TIMEOUT", "0", "RENDER_QUEUE_TIMEOUT"),
+        ("DISCOVERY_TTL_SECONDS", "-1", "DISCOVERY_TTL_SECONDS"),
+    ],
+)
+def test_invalid_config_refuses_to_start(
+    monkeypatch: pytest.MonkeyPatch, key: str, value: str, message: str
+) -> None:
+    monkeypatch.setenv(key, value)
+    with pytest.raises(ValueError, match=message):
+        Config.from_env()
+
+
+def test_dbz_levels_are_exclusive_of_stop(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("GEOJSON_DBZ_LEVELS", raising=False)
+    cfg = Config.from_env()
+    assert cfg.dbz_level_values() == [5, 10, 15, 20, 25, 30, 35, 40, 45, 50, 55, 60, 65, 70, 75]
+    assert 80 not in cfg.dbz_level_values()
+
+
+def test_render_workers_respects_cgroup_quota(monkeypatch: pytest.MonkeyPatch) -> None:
+    # A 2-core quota must not yield 4 workers even on a many-core host.
+    monkeypatch.setattr("radar_service.config._cpu_quota", lambda: 2)
+    monkeypatch.delenv("RENDER_WORKERS", raising=False)
+    assert Config.from_env().render_workers == 2
+```
+
+- [ ] **Step 6: Run it to verify it fails**
+
+Run: `cd service && uv run pytest tests/test_config.py -v`
+Expected: FAIL — `ModuleNotFoundError: No module named 'radar_service.config'`.
+
+- [ ] **Step 7: Implement `config.py`**
+
+```python
+"""Runtime configuration, read from the environment and validated at startup.
+
+Twelve-factor: a misconfigured service must fail to start rather than start
+degraded. Every parser below raises ValueError naming the variable, and
+from_env() is called during application construction.
+"""
+
+from __future__ import annotations
+
+import os
+from dataclasses import dataclass
+
+_VALID_LOG_LEVELS = frozenset({"DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"})
+
+_DEFAULT_BUCKET_L2 = "unidata-nexrad-level2-chunks"
+_DEFAULT_BUCKET_L3 = "unidata-nexrad-level3"
+
+
+def _cpu_quota() -> int:
+    """Usable CPU count, honoring a cgroup v2 CFS quota.
+
+    os.cpu_count() reports the host's cores and ignores the container's quota,
+    so on a 64-core node with limits.cpu=2 it would start far too many render
+    threads and cause CPU throttling -- the same throttling that adds
+    event-loop jitter and trips the liveness probe. os.process_cpu_count()
+    would be ideal but is 3.13+, and this service pins 3.12.
+    """
+    try:
+        affinity = len(os.sched_getaffinity(0))
+    except AttributeError:  # pragma: no cover - non-Linux
+        affinity = os.cpu_count() or 1
+
+    try:
+        with open("/sys/fs/cgroup/cpu.max", encoding="utf-8") as fh:
+            quota_str, period_str = fh.read().split()
+        if quota_str != "max":
+            quota = max(1, int(float(quota_str) / float(period_str)))
+            return min(affinity, quota)
+    except (OSError, ValueError):
+        pass
+    return max(1, affinity)
+
+
+def _int_env(key: str, default: int, *, minimum: int) -> int:
+    raw = os.environ.get(key)
+    if raw is None or raw == "":
+        return default
+    try:
+        value = int(raw)
+    except ValueError as exc:
+        raise ValueError(f"{key} must be an integer, got {raw!r}") from exc
+    if value < minimum:
+        raise ValueError(f"{key} must be >= {minimum}, got {value}")
+    return value
+
+
+def _float_env(key: str, default: float, *, minimum: float) -> float:
+    raw = os.environ.get(key)
+    if raw is None or raw == "":
+        return default
+    try:
+        value = float(raw)
+    except ValueError as exc:
+        raise ValueError(f"{key} must be a number, got {raw!r}") from exc
+    if value < minimum:
+        raise ValueError(f"{key} must be >= {minimum}, got {value}")
+    return value
+
+
+def _levels_env(key: str, default: tuple[int, int, int]) -> tuple[int, int, int]:
+    raw = os.environ.get(key)
+    if raw is None or raw == "":
+        return default
+    parts = raw.split(":")
+    if len(parts) != 3:
+        raise ValueError(f"{key} must be start:stop:step, got {raw!r}")
+    try:
+        start, stop, step = (int(p) for p in parts)
+    except ValueError as exc:
+        raise ValueError(f"{key} components must be integers, got {raw!r}") from exc
+    if step <= 0:
+        raise ValueError(f"{key} step must be > 0, got {step}")
+    if stop <= start:
+        raise ValueError(f"{key} stop must be > start, got {raw!r}")
+    return start, stop, step
+
+
+@dataclass(frozen=True)
+class Config:
+    """Process configuration. Construct with Config.from_env()."""
+
+    port: int = 8080
+    log_level: str = "INFO"
+    s3_bucket_l2: str = _DEFAULT_BUCKET_L2
+    s3_bucket_l3: str = _DEFAULT_BUCKET_L3
+    aws_region: str = "us-east-1"
+    discovery_ttl_seconds: int = 30
+    max_payload_bytes: int = 64 * 1024 * 1024
+    cache_max_bytes: int = 256 * 1024 * 1024
+    cache_max_entries: int = 256
+    geojson_decimate: int = 1
+    # start:stop:step in dBZ. stop is EXCLUSIVE, matching range(), so the
+    # default's top band is 75, not 80.
+    geojson_dbz_levels: tuple[int, int, int] = (5, 80, 5)
+    render_workers: int = 4
+    render_queue_depth: int = 8
+    render_queue_timeout: float = 10.0
+
+    ENV_KEYS: tuple[str, ...] = (
+        "PORT",
+        "LOG_LEVEL",
+        "S3_BUCKET_L2",
+        "S3_BUCKET_L3",
+        "AWS_REGION",
+        "DISCOVERY_TTL_SECONDS",
+        "MAX_PAYLOAD_BYTES",
+        "CACHE_MAX_BYTES",
+        "CACHE_MAX_ENTRIES",
+        "GEOJSON_DECIMATE",
+        "GEOJSON_DBZ_LEVELS",
+        "RENDER_WORKERS",
+        "RENDER_QUEUE_DEPTH",
+        "RENDER_QUEUE_TIMEOUT",
+    )
+
+    @classmethod
+    def from_env(cls) -> Config:
+        port = _int_env("PORT", 8080, minimum=1)
+        if port > 65535:
+            raise ValueError(f"PORT must be <= 65535, got {port}")
+
+        log_level = os.environ.get("LOG_LEVEL", "INFO").upper()
+        if log_level not in _VALID_LOG_LEVELS:
+            raise ValueError(
+                f"LOG_LEVEL must be one of {sorted(_VALID_LOG_LEVELS)}, got {log_level!r}"
+            )
+
+        workers = _int_env("RENDER_WORKERS", min(4, _cpu_quota()), minimum=1)
+        queue_depth = _int_env("RENDER_QUEUE_DEPTH", 2 * workers, minimum=1)
+
+        return cls(
+            port=port,
+            log_level=log_level,
+            s3_bucket_l2=os.environ.get("S3_BUCKET_L2", _DEFAULT_BUCKET_L2),
+            s3_bucket_l3=os.environ.get("S3_BUCKET_L3", _DEFAULT_BUCKET_L3),
+            aws_region=os.environ.get("AWS_REGION", "us-east-1"),
+            discovery_ttl_seconds=_int_env("DISCOVERY_TTL_SECONDS", 30, minimum=0),
+            max_payload_bytes=_int_env("MAX_PAYLOAD_BYTES", 64 * 1024 * 1024, minimum=1),
+            cache_max_bytes=_int_env("CACHE_MAX_BYTES", 256 * 1024 * 1024, minimum=1),
+            cache_max_entries=_int_env("CACHE_MAX_ENTRIES", 256, minimum=1),
+            geojson_decimate=_int_env("GEOJSON_DECIMATE", 1, minimum=1),
+            geojson_dbz_levels=_levels_env("GEOJSON_DBZ_LEVELS", (5, 80, 5)),
+            render_workers=workers,
+            render_queue_depth=queue_depth,
+            render_queue_timeout=_float_env("RENDER_QUEUE_TIMEOUT", 10.0, minimum=0.1),
+        )
+
+    def dbz_level_values(self) -> list[int]:
+        """The contour levels, as a list. stop is exclusive."""
+        start, stop, step = self.geojson_dbz_levels
+        return list(range(start, stop, step))
+```
+
+- [ ] **Step 8: Run both test files to verify they pass**
+
+Run: `cd service && uv run pytest tests/test_errors.py tests/test_config.py -v`
+Expected: PASS — all tests pass.
+
+- [ ] **Step 9: Full suite, lint, and type-check**
+
+Run: `task test && task lint`
+Expected: all tests pass; ruff clean; `mypy src` reports `Success: no issues found`.
+
+`ENV_KEYS` as a `tuple` field on a frozen dataclass will be treated as a field with a default, which mypy accepts but `dataclasses` will include in `__init__`. If `mypy` or a test objects, move `ENV_KEYS` out of the dataclass body to a module-level constant and update `test_config.py`'s reference from `Config.ENV_KEYS` to `config.ENV_KEYS` (importing the module). Either shape is acceptable; pick one and make the test match.
+
+- [ ] **Step 10: Commit**
+
+```bash
+git add service/src/radar_service/errors.py service/src/radar_service/config.py service/tests/test_errors.py service/tests/test_config.py
+git commit -m "feat(task-3): error code set and environment configuration"
+```
+
+---
+
+### Task 4: Domain model
+
+The source-agnostic types every source produces and every renderer consumes. Getting `DecodedScan` genuinely source-agnostic is what makes the 2×2 matrix possible.
+
+**Files:**
+- Create: `service/src/radar_service/model.py`
+- Test: `service/tests/test_model.py`
+
+**Interfaces:**
+- Consumes: `radar_service.sites.Site`.
+- Produces:
+  - `ScanRef` — frozen dataclass: `source: str`, `site: Site`, `product: str`, `requested_product: str`, `identity: str`, `scan_time: datetime`, `uploaded_at: datetime`, `complete: bool`, `locator: tuple[str, ...]`.
+  - `DecodedScan` — frozen dataclass: `radar: Any`, `site: Site`, `source: str`, `product: str`, `requested_product: str`, `scan_time: datetime`, `elevation_deg: float`, `vcp: int`, `field_name: str`, `complete: bool`, `uploaded_at: datetime`.
+  - `RenderOptions` — frozen dataclass, defaults below.
+  - `Metadata` — frozen dataclass with `to_dict() -> dict[str, Any]` and `to_header() -> str`.
+  - `Metadata.from_scan(scan, fmt, bbox, data_age_seconds, service_version) -> Metadata`.
+
+- [ ] **Step 1: Write the failing test**
+
+Create `service/tests/test_model.py`:
+
+```python
+import json
+from datetime import UTC, datetime
+
+from radar_service.model import DecodedScan, Metadata, RenderOptions, ScanRef
+from radar_service.sites import resolve
+
+TLX = resolve("TLX")
+assert TLX is not None
+WHEN = datetime(2026, 9, 18, 14, 32, 7, tzinfo=UTC)
+
+
+def _scan() -> DecodedScan:
+    return DecodedScan(
+        radar=object(),
+        site=TLX,
+        source="l2",
+        product="base_reflectivity",
+        requested_product="base_reflectivity",
+        scan_time=WHEN,
+        elevation_deg=0.48,
+        vcp=35,
+        field_name="reflectivity",
+        complete=True,
+        uploaded_at=WHEN,
+    )
+
+
+def test_render_options_defaults() -> None:
+    opts = RenderOptions()
+    assert opts.width == 1000
+    assert opts.height == 1100
+    assert opts.range_km == 150.0
+    assert opts.center_lat is None
+    assert opts.center_lon is None
+
+
+def test_scan_ref_is_hashable_and_frozen() -> None:
+    ref = ScanRef(
+        source="l3",
+        site=TLX,
+        product="N0B",
+        requested_product="N0B",
+        identity="TLX_N0B_2026_09_18_14_32_07",
+        scan_time=WHEN,
+        uploaded_at=WHEN,
+        complete=True,
+        locator=("TLX_N0B_2026_09_18_14_32_07",),
+    )
+    assert hash(ref) is not None
+    assert ref.locator == ("TLX_N0B_2026_09_18_14_32_07",)
+
+
+def test_metadata_carries_both_site_forms() -> None:
+    meta = Metadata.from_scan(
+        _scan(), fmt="png", bbox=[-99.1, 34.3, -96.2, 36.5],
+        data_age_seconds=74.2, service_version="1.4.0",
+    )
+    d = meta.to_dict()
+    assert d["site"] == "TLX"
+    assert d["icao"] == "KTLX"
+
+
+def test_metadata_vcp_is_a_plain_int() -> None:
+    meta = Metadata.from_scan(
+        _scan(), fmt="png", bbox=None, data_age_seconds=0.0, service_version="x"
+    )
+    assert meta.to_dict()["vcp"] == 35
+    assert isinstance(meta.to_dict()["vcp"], int)
+
+
+def test_metadata_reports_the_served_product_and_the_requested_one() -> None:
+    scan = DecodedScan(
+        radar=object(), site=TLX, source="l3",
+        product="N0Q", requested_product="N0B",
+        scan_time=WHEN, elevation_deg=0.5, vcp=35,
+        field_name="reflectivity", complete=True, uploaded_at=WHEN,
+    )
+    d = Metadata.from_scan(
+        scan, fmt="geojson", bbox=None, data_age_seconds=1.0, service_version="x"
+    ).to_dict()
+    assert d["product"] == "N0Q"
+    assert d["requested_product"] == "N0B"
+
+
+def test_header_is_single_line_compact_json() -> None:
+    meta = Metadata.from_scan(
+        _scan(), fmt="png", bbox=[-99.1, 34.3, -96.2, 36.5],
+        data_age_seconds=74.25, service_version="1.4.0",
+    )
+    header = meta.to_header()
+    assert "\n" not in header
+    assert ", " not in header  # compact separators
+    parsed = json.loads(header)
+    assert parsed["scan_time"] == "2026-09-18T14:32:07Z"
+    assert parsed["format"] == "png"
+    assert parsed["data_age_seconds"] == 74.25
+    assert parsed["complete"] is True
+
+
+def test_scan_time_serializes_with_a_z_suffix_not_plus_00_00() -> None:
+    meta = Metadata.from_scan(
+        _scan(), fmt="png", bbox=None, data_age_seconds=0.0, service_version="x"
+    )
+    assert meta.to_dict()["scan_time"].endswith("Z")
+    assert "+00:00" not in meta.to_dict()["scan_time"]
+
+
+def test_bbox_is_omitted_when_absent() -> None:
+    d = Metadata.from_scan(
+        _scan(), fmt="png", bbox=None, data_age_seconds=0.0, service_version="x"
+    ).to_dict()
+    assert d["bbox"] is None
+```
+
+- [ ] **Step 2: Run it to verify it fails**
+
+Run: `cd service && uv run pytest tests/test_model.py -v`
+Expected: FAIL — `ModuleNotFoundError: No module named 'radar_service.model'`.
+
+- [ ] **Step 3: Implement `model.py`**
+
+```python
+"""Source-agnostic domain types.
+
+DecodedScan is the hinge of the 2x2 matrix: both sources produce it and both
+renderers consume it, so neither renderer needs to know which source it came
+from. Anything genuinely source-specific stays inside the source module.
+"""
+
+from __future__ import annotations
+
+import json
+from dataclasses import dataclass
+from datetime import datetime
+from typing import Any
+
+from radar_service.sites import Site
+
+# Render defaults, carried over from DRAS's renderer so PNG output is
+# unchanged for existing callers.
+DEFAULT_WIDTH = 1000
+DEFAULT_HEIGHT = 1100
+DEFAULT_RANGE_KM = 150.0
+DEFAULT_RANGE_MIN_KM = 10.0
+DEFAULT_RANGE_MAX_KM = 460.0
+
+
+@dataclass(frozen=True)
+class ScanRef:
+    """A pointer to one scan in object storage, before it is downloaded.
+
+    ``identity`` uniquely names the scan snapshot and is what the cache key
+    folds in: the volume start timestamp for Level II, the object key for
+    Level III. ``locator`` is what the source needs to fetch the bytes --
+    one key for Level III, every chunk key for Level II.
+    """
+
+    source: str
+    site: Site
+    product: str  # what will actually be served (post-fallback)
+    requested_product: str  # what the caller asked for
+    identity: str
+    scan_time: datetime
+    uploaded_at: datetime
+    complete: bool
+    locator: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class DecodedScan:
+    """A decoded scan plus the metadata the response envelope needs.
+
+    ``radar`` is a pyart.core.Radar, typed Any so callers do not pay the
+    heavy import. It is always reduced to a single sweep before it gets here.
+    """
+
+    radar: Any
+    site: Site
+    source: str
+    product: str
+    requested_product: str
+    scan_time: datetime
+    elevation_deg: float
+    vcp: int
+    field_name: str
+    complete: bool
+    uploaded_at: datetime
+
+
+@dataclass(frozen=True)
+class RenderOptions:
+    """Per-request render options. PNG-only; GeoJSON rejects all of these."""
+
+    width: int = DEFAULT_WIDTH
+    height: int = DEFAULT_HEIGHT
+    range_km: float = DEFAULT_RANGE_KM
+    center_lat: float | None = None
+    center_lon: float | None = None
+
+
+def _iso_z(value: datetime) -> str:
+    """RFC3339 with a Z suffix rather than +00:00.
+
+    Every datetime reaching here is tz-aware UTC; the sources guarantee it.
+    """
+    return value.strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+@dataclass(frozen=True)
+class Metadata:
+    """The X-Radar-Metadata envelope, shared by both formats."""
+
+    site: str
+    icao: str
+    source: str
+    product: str
+    requested_product: str
+    fmt: str
+    scan_time: datetime
+    elevation_deg: float
+    vcp: int
+    bbox: list[float] | None
+    data_age_seconds: float
+    complete: bool
+    service_version: str
+
+    @classmethod
+    def from_scan(
+        cls,
+        scan: DecodedScan,
+        *,
+        fmt: str,
+        bbox: list[float] | None,
+        data_age_seconds: float,
+        service_version: str,
+    ) -> Metadata:
+        return cls(
+            site=scan.site.code,
+            icao=scan.site.icao,
+            source=scan.source,
+            product=scan.product,
+            requested_product=scan.requested_product,
+            fmt=fmt,
+            scan_time=scan.scan_time,
+            elevation_deg=scan.elevation_deg,
+            vcp=scan.vcp,
+            bbox=bbox,
+            data_age_seconds=data_age_seconds,
+            complete=scan.complete,
+            service_version=service_version,
+        )
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "site": self.site,
+            "icao": self.icao,
+            "source": self.source,
+            "product": self.product,
+            "requested_product": self.requested_product,
+            "format": self.fmt,
+            "scan_time": _iso_z(self.scan_time),
+            "elevation_deg": self.elevation_deg,
+            "vcp": self.vcp,
+            "bbox": self.bbox,
+            "data_age_seconds": self.data_age_seconds,
+            "complete": self.complete,
+            "service_version": self.service_version,
+        }
+
+    def to_header(self) -> str:
+        """Compact single-line JSON for the X-Radar-Metadata header."""
+        return json.dumps(self.to_dict(), separators=(",", ":"))
+```
+
+- [ ] **Step 4: Run it to verify it passes**
+
+Run: `cd service && uv run pytest tests/test_model.py -v`
+Expected: PASS — 8 passed.
+
+- [ ] **Step 5: Full suite, lint, type-check**
+
+Run: `task test && task lint`
+Expected: all pass; mypy clean.
+
+- [ ] **Step 6: Commit**
+
+```bash
+git add service/src/radar_service/model.py service/tests/test_model.py
+git commit -m "feat(task-4): source-agnostic domain model"
+```
+
+---
+
+### Task 5: `Source` protocol and the Level III source
+
+Level III is the simpler source, so it defines the protocol both sources satisfy. Keys are flat and real-time only: `SSS_PPP_YYYY_MM_DD_HH_MM_SS`, with no reverse-listing API, so discovery scans today's UTC date prefix and falls back to yesterday's across the day boundary.
+
+**Files:**
+- Create: `service/src/radar_service/sources/__init__.py`
+- Create: `service/src/radar_service/sources/base.py`
+- Create: `service/src/radar_service/sources/level3.py`
+- Test: `service/tests/test_level3.py`
+
+**Interfaces:**
+- Consumes: `model.ScanRef`, `model.DecodedScan`, `sites.Site`, `errors.ServiceError`, `config.Config`.
+- Produces:
+  - `sources.base.Source` — Protocol with `name: str`, `products: frozenset[str]`, `default_product: str`, `latest(site, product) -> ScanRef | None`, `download(ref) -> bytes`, `decode(raw, ref) -> DecodedScan`.
+  - `sources.level3.Level3Source(bucket: str, region: str, client: Any | None = None)`.
+  - `sources.get_source(name: str) -> Source` and `sources.SOURCE_NAMES: tuple[str, ...]`.
+
+- [ ] **Step 1: Write the failing test**
+
+Create `service/tests/test_level3.py`:
+
+```python
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+
+import boto3
+import pytest
+from moto import mock_aws
+
+from radar_service.errors import ServiceError
+from radar_service.sites import resolve
+
+BUCKET = "unidata-nexrad-level3"
+FIXTURE = Path(__file__).parent / "fixtures" / "TLX_N0B.nids"
+TLX = resolve("TLX")
+assert TLX is not None
+
+
+def _key_for(product: str, when: datetime) -> str:
+    return f"TLX_{product}_{when:%Y_%m_%d_%H_%M_%S}"
+
+
+@pytest.fixture
+def s3_bucket():
+    with mock_aws():
+        client = boto3.client("s3", region_name="us-east-1")
+        client.create_bucket(Bucket=BUCKET)
+        yield client
+
+
+def _source(client):
+    from radar_service.sources.level3 import Level3Source
+
+    return Level3Source(bucket=BUCKET, region="us-east-1", client=client)
+
+
+def test_latest_returns_none_when_bucket_is_empty(s3_bucket) -> None:
+    assert _source(s3_bucket).latest(TLX, "N0B") is None
+
+
+def test_latest_picks_the_newest_key_for_today(s3_bucket) -> None:
+    now = datetime.now(UTC)
+    older = _key_for("N0B", now.replace(hour=1, minute=0, second=0))
+    newer = _key_for("N0B", now.replace(hour=1, minute=6, second=0))
+    for key in (older, newer):
+        s3_bucket.put_object(Bucket=BUCKET, Key=key, Body=b"x")
+    ref = _source(s3_bucket).latest(TLX, "N0B")
+    assert ref is not None
+    assert ref.locator == (newer,)
+    assert ref.identity == newer
+    assert ref.complete is True
+    assert ref.product == "N0B"
+
+
+def test_latest_falls_back_to_yesterday_across_the_utc_boundary(s3_bucket) -> None:
+    yesterday = datetime.now(UTC) - timedelta(days=1)
+    key = _key_for("N0B", yesterday.replace(hour=23, minute=58, second=0))
+    s3_bucket.put_object(Bucket=BUCKET, Key=key, Body=b"x")
+    ref = _source(s3_bucket).latest(TLX, "N0B")
+    assert ref is not None
+    assert ref.locator == (key,)
+
+
+def test_n0b_falls_back_to_n0q_and_reports_what_it_served(s3_bucket) -> None:
+    now = datetime.now(UTC)
+    key = _key_for("N0Q", now.replace(hour=2, minute=0, second=0))
+    s3_bucket.put_object(Bucket=BUCKET, Key=key, Body=b"x")
+    ref = _source(s3_bucket).latest(TLX, "N0B")
+    assert ref is not None
+    assert ref.product == "N0Q"
+    assert ref.requested_product == "N0B"
+    assert ref.locator == (key,)
+
+
+def test_n0q_never_falls_back_further(s3_bucket) -> None:
+    assert _source(s3_bucket).latest(TLX, "N0Q") is None
+
+
+def test_unsupported_product_raises(s3_bucket) -> None:
+    with pytest.raises(ServiceError) as exc:
+        _source(s3_bucket).latest(TLX, "NOPE")
+    assert exc.value.code == "unsupported"
+
+
+def test_download_returns_the_object_bytes(s3_bucket) -> None:
+    now = datetime.now(UTC)
+    key = _key_for("N0B", now.replace(hour=3, minute=0, second=0))
+    s3_bucket.put_object(Bucket=BUCKET, Key=key, Body=FIXTURE.read_bytes())
+    src = _source(s3_bucket)
+    ref = src.latest(TLX, "N0B")
+    assert ref is not None
+    assert src.download(ref) == FIXTURE.read_bytes()
+
+
+def test_decode_the_committed_fixture(s3_bucket) -> None:
+    now = datetime.now(UTC)
+    key = _key_for("N0B", now.replace(hour=4, minute=0, second=0))
+    s3_bucket.put_object(Bucket=BUCKET, Key=key, Body=FIXTURE.read_bytes())
+    src = _source(s3_bucket)
+    ref = src.latest(TLX, "N0B")
+    assert ref is not None
+    scan = src.decode(FIXTURE.read_bytes(), ref)
+
+    assert scan.site.code == "TLX"
+    assert scan.source == "l3"
+    assert scan.product == "N0B"
+    assert scan.field_name == "reflectivity"
+    assert scan.complete is True
+    # VCP is exposed on the Level III path via the Product Description Block.
+    assert scan.vcp == 35
+    assert scan.scan_time.tzinfo is not None
+    assert scan.elevation_deg >= 0.0
+    assert "reflectivity" in scan.radar.fields
+
+
+def test_decode_rejects_garbage(s3_bucket) -> None:
+    now = datetime.now(UTC)
+    key = _key_for("N0B", now.replace(hour=5, minute=0, second=0))
+    s3_bucket.put_object(Bucket=BUCKET, Key=key, Body=b"not a nids file")
+    src = _source(s3_bucket)
+    ref = src.latest(TLX, "N0B")
+    assert ref is not None
+    with pytest.raises(ServiceError) as exc:
+        src.decode(b"not a nids file", ref)
+    assert exc.value.code == "decode_failed"
+
+
+def test_registry_exposes_both_names() -> None:
+    from radar_service import sources
+
+    assert "l3" in sources.SOURCE_NAMES
+```
+
+- [ ] **Step 2: Run it to verify it fails**
+
+Run: `cd service && uv run pytest tests/test_level3.py -v`
+Expected: FAIL — `ModuleNotFoundError: No module named 'radar_service.sources'`.
+
+- [ ] **Step 3: Implement `sources/base.py`**
+
+```python
+"""The Source protocol: everything about where scan bytes come from.
+
+Two implementors exist on day one (level2, level3), which is what makes this
+abstraction earned rather than speculative. A third source is a new file plus
+a registry entry, never an edit to an existing sibling.
+"""
+
+from __future__ import annotations
+
+from typing import Protocol, runtime_checkable
+
+from radar_service.model import DecodedScan, ScanRef
+from radar_service.sites import Site
+
+
+@runtime_checkable
+class Source(Protocol):
+    """Discovery, download, and decode for one NEXRAD product level."""
+
+    name: str
+    products: frozenset[str]
+    default_product: str
+
+    def latest(self, site: Site, product: str) -> ScanRef | None:
+        """The freshest scan for site+product, or None if there is none.
+
+        Raises ServiceError("unsupported") for a product outside this
+        source's catalog, and ServiceError("internal") on an S3 failure.
+        """
+        ...
+
+    def download(self, ref: ScanRef) -> bytes:
+        """Fetch the raw bytes ref points at."""
+        ...
+
+    def decode(self, raw: bytes, ref: ScanRef) -> DecodedScan:
+        """Decode raw bytes into a single-sweep DecodedScan.
+
+        Raises ServiceError("decode_failed") if the bytes cannot be read.
+        """
+        ...
+```
+
+- [ ] **Step 4: Implement `sources/level3.py`**
+
+```python
+"""NEXRAD Level III (NIDS) source.
+
+Keys are flat and real-time only -- ``SSS_PPP_YYYY_MM_DD_HH_MM_SS`` with no
+reverse-listing API -- so discovery scans today's UTC date prefix and falls
+back to yesterday's rather than paginating the bucket's whole history.
+
+N0B -> N0Q fallback lives here, not in a client: it is a Level III
+product-selection rule. When it fires, the ScanRef reports N0Q as the served
+product and N0B as the requested one, so no caller is ever told it received
+N0B data that it did not.
+"""
+
+from __future__ import annotations
+
+import datetime as dt
+import os
+import tempfile
+from typing import Any
+
+os.environ.setdefault("MPLBACKEND", "Agg")
+
+import boto3  # type: ignore[import-untyped]  # noqa: E402
+import pyart  # type: ignore[import-untyped]  # noqa: E402
+from botocore import UNSIGNED  # type: ignore[import-untyped]  # noqa: E402
+from botocore.config import Config as BotocoreConfig  # type: ignore[import-untyped]  # noqa: E402
+from botocore.exceptions import ClientError  # type: ignore[import-untyped]  # noqa: E402
+from pyart.io.nexrad_level3 import NEXRADLevel3File  # type: ignore[import-untyped]  # noqa: E402
+
+from radar_service.errors import ServiceError  # noqa: E402
+from radar_service.model import DecodedScan, ScanRef  # noqa: E402
+from radar_service.sites import Site  # noqa: E402
+
+_PRODUCTS = frozenset({"N0B", "N0Q"})
+_DEFAULT_PRODUCT = "N0B"
+_FALLBACK_FROM = "N0B"
+_FALLBACK_TO = "N0Q"
+
+
+class Level3Source:
+    """Discovery, download, and decode for Level III NIDS products."""
+
+    name = "l3"
+    products = _PRODUCTS
+    default_product = _DEFAULT_PRODUCT
+
+    def __init__(self, *, bucket: str, region: str, client: Any | None = None) -> None:
+        self.bucket = bucket
+        self.region = region
+        self._client = client if client is not None else boto3.client(
+            "s3", region_name=region, config=BotocoreConfig(signature_version=UNSIGNED)
+        )
+
+    def latest(self, site: Site, product: str) -> ScanRef | None:
+        if product not in self.products:
+            raise ServiceError(
+                "unsupported", f"product {product!r} is not a Level III product"
+            )
+
+        ref = self._latest_for(site, product, requested=product)
+        if ref is None and product == _FALLBACK_FROM:
+            # Level III product-selection rule, not a client concern.
+            ref = self._latest_for(site, _FALLBACK_TO, requested=_FALLBACK_FROM)
+        return ref
+
+    def _latest_for(self, site: Site, product: str, *, requested: str) -> ScanRef | None:
+        now = dt.datetime.now(dt.UTC)
+        for day in (now, now - dt.timedelta(days=1)):
+            prefix = f"{site.code}_{product}_{day:%Y_%m_%d}"
+            entries = self._list(prefix)
+            if not entries:
+                continue
+            # Keys embed the scan timestamp, zero-padded, so lexical max is
+            # chronological max within a day prefix.
+            key, uploaded_at = max(entries, key=lambda kv: kv[0])
+            return ScanRef(
+                source=self.name,
+                site=site,
+                product=product,
+                requested_product=requested,
+                identity=key,
+                scan_time=_scan_time_from_key(key, fallback=uploaded_at),
+                uploaded_at=uploaded_at,
+                complete=True,  # a NIDS object is whole or absent
+                locator=(key,),
+            )
+        return None
+
+    def _list(self, prefix: str) -> list[tuple[str, dt.datetime]]:
+        entries: list[tuple[str, dt.datetime]] = []
+        try:
+            paginator = self._client.get_paginator("list_objects_v2")
+            for page in paginator.paginate(Bucket=self.bucket, Prefix=prefix):
+                for item in page.get("Contents", []):
+                    entries.append((item["Key"], item["LastModified"]))
+        except ClientError as exc:
+            raise ServiceError("internal", "object listing failed") from exc
+        return entries
+
+    def download(self, ref: ScanRef) -> bytes:
+        try:
+            body = self._client.get_object(Bucket=self.bucket, Key=ref.locator[0])["Body"]
+            data: bytes = body.read()
+            return data
+        except ClientError as exc:
+            raise ServiceError("internal", "object download failed") from exc
+
+    def decode(self, raw: bytes, ref: ScanRef) -> DecodedScan:
+        with tempfile.NamedTemporaryFile(suffix=".nids") as tmp:
+            tmp.write(raw)
+            tmp.flush()
+            try:
+                radar = pyart.io.read_nexrad_level3(tmp.name)
+            except Exception as exc:
+                raise ServiceError("decode_failed", "could not read NIDS bytes") from exc
+            try:
+                vcp = _read_vcp(tmp.name)
+            except Exception as exc:
+                raise ServiceError("decode_failed", "could not read NIDS header") from exc
+
+        try:
+            field_name = _reflectivity_field(radar)
+            scan_time = pyart.util.datetime_from_radar(radar).replace(tzinfo=dt.UTC)
+            elevation = float(radar.fixed_angle["data"][0])
+        except Exception as exc:
+            raise ServiceError("decode_failed", "NIDS scan is missing expected fields") from exc
+
+        return DecodedScan(
+            radar=radar,
+            site=ref.site,
+            source=self.name,
+            product=ref.product,
+            requested_product=ref.requested_product,
+            scan_time=scan_time,
+            elevation_deg=elevation,
+            vcp=vcp,
+            field_name=field_name,
+            complete=True,
+            uploaded_at=ref.uploaded_at,
+        )
+
+
+def _read_vcp(path: str) -> int:
+    """Read the VCP from the NIDS Product Description Block.
+
+    read_nexrad_level3 does not copy vcp into radar.metadata, but the value is
+    right there in prod_descr -- pyart/io/nexrad_level3.py declares
+    ("vcp", INT2) in the PDB layout. Opening the file directly is cheap and is
+    what the Level III path already did to read the site code.
+    """
+    nfile = NEXRADLevel3File(path)
+    try:
+        return int(nfile.prod_descr["vcp"])
+    finally:
+        nfile.close()
+
+
+def _reflectivity_field(radar: Any) -> str:
+    """The field both renderers read.
+
+    N0B (code 153) and N0Q (code 94) both map to "reflectivity" in Py-ART's
+    default config, the same name Level II uses, which is what lets one
+    renderer consume either source.
+    """
+    if "reflectivity" in radar.fields:
+        return "reflectivity"
+    return str(next(iter(radar.fields)))
+
+
+def _scan_time_from_key(key: str, *, fallback: dt.datetime) -> dt.datetime:
+    """Parse SSS_PPP_YYYY_MM_DD_HH_MM_SS; fall back to S3 LastModified."""
+    parts = key.rsplit("_", 6)
+    if len(parts) == 7:
+        try:
+            return dt.datetime.strptime("_".join(parts[1:]), "%Y_%m_%d_%H_%M_%S").replace(
+                tzinfo=dt.UTC
+            )
+        except ValueError:
+            pass
+    return fallback
+```
+
+- [ ] **Step 5: Implement the source registry**
+
+Create `service/src/radar_service/sources/__init__.py`:
+
+```python
+"""Source registry. A new source is a new module plus one entry here."""
+
+from __future__ import annotations
+
+from radar_service.config import Config
+from radar_service.errors import ServiceError
+from radar_service.sources.base import Source
+from radar_service.sources.level3 import Level3Source
+
+SOURCE_NAMES: tuple[str, ...] = ("l2", "l3")
+DEFAULT_SOURCE = "l2"
+
+
+def build_sources(config: Config) -> dict[str, Source]:
+    """Construct every source from configuration."""
+    from radar_service.sources.level2 import Level2Source
+
+    return {
+        "l2": Level2Source(bucket=config.s3_bucket_l2, region=config.aws_region),
+        "l3": Level3Source(bucket=config.s3_bucket_l3, region=config.aws_region),
+    }
+
+
+def validate_source_name(name: str) -> str:
+    if name not in SOURCE_NAMES:
+        raise ServiceError("unsupported", f"source must be one of {list(SOURCE_NAMES)}")
+    return name
+
+
+__all__ = [
+    "DEFAULT_SOURCE",
+    "SOURCE_NAMES",
+    "Source",
+    "build_sources",
+    "validate_source_name",
+]
+```
+
+**Note:** `build_sources` imports `Level2Source` lazily because Task 6 creates it. Until Task 6 lands, `build_sources` raises `ImportError` if called — no test in this task calls it, and `test_registry_exposes_both_names` only reads `SOURCE_NAMES`.
+
+- [ ] **Step 6: Run the test to verify it passes**
+
+Run: `cd service && uv run pytest tests/test_level3.py -v`
+Expected: PASS — 10 passed.
+
+If `test_decode_the_committed_fixture` fails on `scan.vcp == 35`, print `NEXRADLevel3File(path).prod_descr` and confirm the key name under Py-ART 2.2.5 before changing the assertion — the spec's measurement was taken on 1.19.5 and this is one of the version-sensitive behaviors Task 5 exists to verify.
+
+- [ ] **Step 7: Full suite, lint, type-check**
+
+Run: `task test && task lint`
+Expected: all pass; mypy clean.
+
+- [ ] **Step 8: Commit**
+
+```bash
+git add service/src/radar_service/sources/ service/tests/test_level3.py
+git commit -m "feat(task-5): Source protocol and the Level III source"
+```
+
+---
+
+### Task 6: The Level II source
+
+Keyed on the **4-char ICAO**, not the 3-char code. Volumes cycle through slot directories 0–999; the freshest is the slot whose newest chunk filename has the largest `YYYYMMDD-HHMMSS` prefix. Chunk keys are `{ICAO}/{slot}/{YYYYMMDD-HHMMSS}-{NNN}-{TYPE}` where `TYPE` is `S` (start), `I` (intermediate), or `E` (end).
+
+**Files:**
+- Create: `service/src/radar_service/sources/level2.py`
+- Test: `service/tests/test_level2.py`
+
+**Interfaces:**
+- Consumes: `model.ScanRef`, `model.DecodedScan`, `sites.Site`, `errors.ServiceError`.
+- Produces: `sources.level2.Level2Source(bucket: str, region: str, client: Any | None = None)` satisfying `Source`. Also `sources.level2.select_sweep(radar) -> int`, exported so its rule is independently testable.
+
+- [ ] **Step 1: Write the failing test**
+
+Create `service/tests/test_level2.py`:
+
+```python
+import gzip
+from datetime import UTC, datetime
+from pathlib import Path
+
+import boto3
+import pytest
+from moto import mock_aws
+
+from radar_service.errors import ServiceError
+from radar_service.sites import resolve
+
+BUCKET = "unidata-nexrad-level2-chunks"
+FIXTURE = Path(__file__).parent / "fixtures" / "KATX_test.ar2v.gz"
+ATX = resolve("ATX")
+assert ATX is not None
+
+
+@pytest.fixture
+def s3_bucket():
+    with mock_aws():
+        client = boto3.client("s3", region_name="us-east-1")
+        client.create_bucket(Bucket=BUCKET)
+        yield client
+
+
+def _source(client):
+    from radar_service.sources.level2 import Level2Source
+
+    return Level2Source(bucket=BUCKET, region="us-east-1", client=client)
+
+
+def _put_volume(client, *, slot: int, stamp: str, chunks: list[tuple[str, bytes]]) -> None:
+    """chunks is [(suffix, body)], suffix like '001-S' or '002-E'."""
+    for suffix, body in chunks:
+        client.put_object(Bucket=BUCKET, Key=f"KATX/{slot}/{stamp}-{suffix}", Body=body)
+
+
+def test_latest_returns_none_when_empty(s3_bucket) -> None:
+    assert _source(s3_bucket).latest(ATX, "base_reflectivity") is None
+
+
+def test_latest_keys_on_icao_not_the_three_char_code(s3_bucket) -> None:
+    _put_volume(s3_bucket, slot=1, stamp="20260918-143000", chunks=[("001-S", b"a")])
+    # Same data under the 3-char code must NOT be found.
+    s3_bucket.put_object(Bucket=BUCKET, Key="ATX/1/20260918-143000-001-S", Body=b"z")
+    ref = _source(s3_bucket).latest(ATX, "base_reflectivity")
+    assert ref is not None
+    assert all(k.startswith("KATX/") for k in ref.locator)
+
+
+def test_latest_picks_the_newest_volume_across_slots(s3_bucket) -> None:
+    _put_volume(s3_bucket, slot=5, stamp="20260918-140000", chunks=[("001-S", b"a")])
+    _put_volume(s3_bucket, slot=2, stamp="20260918-143000", chunks=[("001-S", b"b")])
+    ref = _source(s3_bucket).latest(ATX, "base_reflectivity")
+    assert ref is not None
+    assert ref.identity == "20260918-143000"
+    assert ref.scan_time == datetime(2026, 9, 18, 14, 30, 0, tzinfo=UTC)
+
+
+def test_chunks_are_ordered_and_concatenated(s3_bucket) -> None:
+    _put_volume(
+        s3_bucket, slot=3, stamp="20260918-150000",
+        chunks=[("002-I", b"second"), ("001-S", b"first"), ("003-E", b"third")],
+    )
+    src = _source(s3_bucket)
+    ref = src.latest(ATX, "base_reflectivity")
+    assert ref is not None
+    assert src.download(ref) == b"firstsecondthird"
+
+
+def test_complete_is_true_only_when_an_end_chunk_is_present(s3_bucket) -> None:
+    _put_volume(s3_bucket, slot=4, stamp="20260918-160000",
+                chunks=[("001-S", b"a"), ("002-I", b"b")])
+    ref = _source(s3_bucket).latest(ATX, "base_reflectivity")
+    assert ref is not None
+    assert ref.complete is False
+
+    _put_volume(s3_bucket, slot=4, stamp="20260918-160000", chunks=[("003-E", b"c")])
+    ref2 = _source(s3_bucket).latest(ATX, "base_reflectivity")
+    assert ref2 is not None
+    assert ref2.complete is True
+
+
+def test_a_slot_mid_overwrite_keeps_only_the_winning_volume(s3_bucket) -> None:
+    # Slots are reused; a slot can briefly hold two volumes' chunks.
+    _put_volume(s3_bucket, slot=7, stamp="20260918-120000", chunks=[("001-S", b"old")])
+    _put_volume(s3_bucket, slot=7, stamp="20260918-170000", chunks=[("001-S", b"new")])
+    src = _source(s3_bucket)
+    ref = src.latest(ATX, "base_reflectivity")
+    assert ref is not None
+    assert src.download(ref) == b"new"
+
+
+def test_unsupported_product_raises(s3_bucket) -> None:
+    with pytest.raises(ServiceError) as exc:
+        _source(s3_bucket).latest(ATX, "N0B")
+    assert exc.value.code == "unsupported"
+
+
+def test_decode_the_committed_fixture(s3_bucket) -> None:
+    from radar_service.model import ScanRef
+
+    raw = gzip.decompress(FIXTURE.read_bytes())
+    ref = ScanRef(
+        source="l2", site=ATX, product="base_reflectivity",
+        requested_product="base_reflectivity", identity="20260918-143000",
+        scan_time=datetime(2026, 9, 18, 14, 30, tzinfo=UTC),
+        uploaded_at=datetime(2026, 9, 18, 14, 31, tzinfo=UTC),
+        complete=True, locator=("KATX/1/20260918-143000-001-S",),
+    )
+    scan = _source(s3_bucket).decode(raw, ref)
+
+    assert scan.site.code == "ATX"
+    assert scan.source == "l2"
+    assert scan.field_name == "reflectivity"
+    assert scan.vcp == 35
+    assert scan.scan_time.tzinfo is not None
+    # The fixture's lowest tilt is 0.48 degrees, not 0.50.
+    assert 0.4 <= scan.elevation_deg <= 0.6
+    assert scan.radar.nsweeps == 1, "decode must reduce to a single sweep"
+
+
+def test_decode_rejects_garbage(s3_bucket) -> None:
+    from radar_service.model import ScanRef
+
+    ref = ScanRef(
+        source="l2", site=ATX, product="base_reflectivity",
+        requested_product="base_reflectivity", identity="x",
+        scan_time=datetime(2026, 9, 18, tzinfo=UTC),
+        uploaded_at=datetime(2026, 9, 18, tzinfo=UTC),
+        complete=True, locator=("KATX/1/x",),
+    )
+    with pytest.raises(ServiceError) as exc:
+        _source(s3_bucket).decode(b"not a volume", ref)
+    assert exc.value.code == "decode_failed"
+
+
+def test_select_sweep_takes_the_last_lowest_tilt_with_reflectivity() -> None:
+    import numpy as np
+    import pyart
+
+    from radar_service.sources.level2 import select_sweep
+
+    raw = gzip.decompress(FIXTURE.read_bytes())
+    import io
+
+    radar = pyart.io.read_nexrad_archive(io.BytesIO(raw))
+    angles = np.asarray(radar.fixed_angle["data"])
+
+    chosen = select_sweep(radar)
+    lowest = float(angles.min())
+    assert abs(float(angles[chosen]) - lowest) <= 0.15
+
+    # There are several sweeps at the lowest tilt; the rule must take a later
+    # one than index 0, because later means fresher.
+    candidates = [i for i, a in enumerate(angles) if abs(float(a) - lowest) <= 0.15]
+    assert len(candidates) > 1, "fixture should have multiple lowest-tilt sweeps"
+    assert chosen == max(
+        i for i in candidates
+        if int(np.ma.count(radar.get_field(i, "reflectivity"))) > 0
+    )
+
+
+def test_pyart_does_not_sort_sweeps_by_elevation() -> None:
+    """Guard against re-inheriting DRAS's incorrect assumption."""
+    import io
+
+    import numpy as np
+    import pyart
+
+    raw = gzip.decompress(FIXTURE.read_bytes())
+    radar = pyart.io.read_nexrad_archive(io.BytesIO(raw))
+    angles = [float(a) for a in np.asarray(radar.fixed_angle["data"])]
+    assert angles != sorted(angles), "fixture must exercise the unsorted case"
+```
+
+- [ ] **Step 2: Run it to verify it fails**
+
+Run: `cd service && uv run pytest tests/test_level2.py -v`
+Expected: FAIL — `ModuleNotFoundError: No module named 'radar_service.sources.level2'`.
+
+- [ ] **Step 3: Implement `sources/level2.py`**
+
+```python
+"""NEXRAD Level II source, reading the real-time chunks bucket.
+
+Keyed on the 4-char ICAO. Volumes cycle through slot directories 0-999, and
+the freshest volume is the slot whose newest chunk filename carries the
+largest YYYYMMDD-HHMMSS prefix. Discovery fans out one LIST per slot, which
+is what DRAS's renderer does today.
+
+Chunk keys are {ICAO}/{slot}/{YYYYMMDD-HHMMSS}-{NNN}-{TYPE} with TYPE in
+{S, I, E}. An in-progress volume (no E chunk) is still served -- rendering
+whatever chunks exist is correct -- but it is marked incomplete, which M2's
+archive uses to avoid permanently storing a truncated volume.
+"""
+
+from __future__ import annotations
+
+import datetime as dt
+import io
+import os
+from concurrent.futures import ThreadPoolExecutor
+from typing import Any
+
+os.environ.setdefault("MPLBACKEND", "Agg")
+
+import boto3  # type: ignore[import-untyped]  # noqa: E402
+import numpy as np  # noqa: E402
+import pyart  # type: ignore[import-untyped]  # noqa: E402
+from botocore import UNSIGNED  # type: ignore[import-untyped]  # noqa: E402
+from botocore.config import Config as BotocoreConfig  # type: ignore[import-untyped]  # noqa: E402
+from botocore.exceptions import ClientError  # type: ignore[import-untyped]  # noqa: E402
+
+from radar_service.errors import ServiceError  # noqa: E402
+from radar_service.model import DecodedScan, ScanRef  # noqa: E402
+from radar_service.sites import Site  # noqa: E402
+
+VOLUME_SLOTS = range(1000)
+_PRODUCTS = frozenset({"base_reflectivity"})
+_DEFAULT_PRODUCT = "base_reflectivity"
+_STAMP_LEN = 15  # len("YYYYMMDD-HHMMSS")
+
+# Tolerance when grouping sweeps by "lowest tilt". The fixture's lowest
+# elevation is 0.48 degrees, not 0.50, so exact matching fails.
+_ELEVATION_TOLERANCE_DEG = 0.15
+
+
+class Level2Source:
+    """Discovery, download, and decode for Level II volumes."""
+
+    name = "l2"
+    products = _PRODUCTS
+    default_product = _DEFAULT_PRODUCT
+
+    def __init__(
+        self,
+        *,
+        bucket: str,
+        region: str,
+        client: Any | None = None,
+        list_workers: int = 64,
+    ) -> None:
+        self.bucket = bucket
+        self.region = region
+        self.list_workers = list_workers
+        self._client = client if client is not None else boto3.client(
+            "s3",
+            region_name=region,
+            config=BotocoreConfig(signature_version=UNSIGNED, max_pool_connections=64),
+        )
+
+    def latest(self, site: Site, product: str) -> ScanRef | None:
+        if product not in self.products:
+            raise ServiceError(
+                "unsupported", f"product {product!r} is not a Level II product"
+            )
+
+        def chunks_for(slot: int) -> tuple[int, list[tuple[str, dt.datetime]]]:
+            return slot, self._list(f"{site.icao}/{slot}/")
+
+        with ThreadPoolExecutor(max_workers=self.list_workers) as pool:
+            results = list(pool.map(chunks_for, VOLUME_SLOTS))
+
+        non_empty = [
+            (slot, sorted(entries, key=lambda kv: kv[0]))
+            for slot, entries in results
+            if entries
+        ]
+        if not non_empty:
+            return None
+
+        def stamp_of(item: tuple[int, list[tuple[str, dt.datetime]]]) -> str:
+            return item[1][-1][0].rsplit("/", 1)[-1][:_STAMP_LEN]
+
+        _slot, entries = max(non_empty, key=stamp_of)
+        stamp = stamp_of((_slot, entries))
+
+        # A slot mid-overwrite can hold two volumes; keep only the winner's.
+        winning = [
+            (key, uploaded)
+            for key, uploaded in entries
+            if key.rsplit("/", 1)[-1].startswith(stamp)
+        ]
+        complete = any(key.rsplit("/", 1)[-1].endswith("-E") for key, _ in winning)
+
+        try:
+            scan_time = dt.datetime.strptime(stamp, "%Y%m%d-%H%M%S").replace(tzinfo=dt.UTC)
+        except ValueError as exc:
+            raise ServiceError("internal", "unparseable volume timestamp") from exc
+
+        return ScanRef(
+            source=self.name,
+            site=site,
+            product=product,
+            requested_product=product,
+            identity=stamp,
+            scan_time=scan_time,
+            uploaded_at=max(uploaded for _k, uploaded in winning),
+            complete=complete,
+            locator=tuple(key for key, _ in winning),
+        )
+
+    def _list(self, prefix: str) -> list[tuple[str, dt.datetime]]:
+        entries: list[tuple[str, dt.datetime]] = []
+        try:
+            paginator = self._client.get_paginator("list_objects_v2")
+            for page in paginator.paginate(Bucket=self.bucket, Prefix=prefix):
+                for item in page.get("Contents", []):
+                    entries.append((item["Key"], item["LastModified"]))
+        except ClientError as exc:
+            raise ServiceError("internal", "object listing failed") from exc
+        return entries
+
+    def download(self, ref: ScanRef) -> bytes:
+        """Fetch every chunk concurrently and concatenate in chunk-number order.
+
+        ref.locator is already sorted lexically, which equals chunk-number
+        order because the chunk-number field is zero-padded to three digits.
+        """
+
+        def fetch(key: str) -> bytes:
+            try:
+                body = self._client.get_object(Bucket=self.bucket, Key=key)["Body"]
+                data: bytes = body.read()
+                return data
+            except ClientError as exc:
+                raise ServiceError("internal", "object download failed") from exc
+
+        with ThreadPoolExecutor(max_workers=self.list_workers) as pool:
+            parts = list(pool.map(fetch, ref.locator))
+        return b"".join(parts)
+
+    def decode(self, raw: bytes, ref: ScanRef) -> DecodedScan:
+        try:
+            radar = pyart.io.read_nexrad_archive(io.BytesIO(raw))
+        except Exception as exc:
+            raise ServiceError("decode_failed", "could not read Level II volume") from exc
+
+        try:
+            sweep = select_sweep(radar)
+            single = radar.extract_sweeps([sweep])
+            elevation = float(np.asarray(single.fixed_angle["data"])[0])
+            scan_time = _scan_time(single, fallback=ref.scan_time)
+            vcp = _vcp(single)
+        except ServiceError:
+            raise
+        except Exception as exc:
+            raise ServiceError("decode_failed", "Level II volume is missing expected fields") from exc
+
+        return DecodedScan(
+            radar=single,
+            site=ref.site,
+            source=self.name,
+            product=ref.product,
+            requested_product=ref.requested_product,
+            scan_time=scan_time,
+            elevation_deg=elevation,
+            vcp=vcp,
+            field_name="reflectivity",
+            complete=ref.complete,
+            uploaded_at=ref.uploaded_at,
+        )
+
+
+def select_sweep(radar: Any) -> int:
+    """Index of the sweep to render.
+
+    "The lowest elevation sweep" is ambiguous on a real volume: VCP 35 has
+    four sweeps at 0.48 degrees -- a surveillance cut, a Doppler cut, and
+    SAILS/MRLE repeats several minutes later. The rule is the LAST sweep
+    within tolerance of the minimum elevation that carries reflectivity data,
+    because later means fresher, and the valid-count condition excludes
+    Doppler cuts whose reflectivity is range-folded.
+
+    Py-ART returns sweeps in VCP order, NOT sorted by elevation, so index 0
+    is not reliably the lowest tilt. DRAS's renderer assumes it is and gets
+    away with it only because VCP order happens to start low.
+    """
+    angles = np.asarray(radar.fixed_angle["data"], dtype=float)
+    if angles.size == 0:
+        raise ServiceError("decode_failed", "volume has no sweeps")
+
+    lowest = float(angles.min())
+    candidates = [
+        i
+        for i in range(int(angles.size))
+        if abs(float(angles[i]) - lowest) <= _ELEVATION_TOLERANCE_DEG
+    ]
+    with_data = [i for i in candidates if _reflectivity_count(radar, i) > 0]
+    if with_data:
+        return max(with_data)
+    if candidates:
+        return max(candidates)
+    return int(np.argmin(angles))
+
+
+def _reflectivity_count(radar: Any, sweep: int) -> int:
+    try:
+        data = radar.get_field(sweep, "reflectivity")
+    except (KeyError, IndexError):
+        return 0
+    return int(np.ma.count(data))
+
+
+def _scan_time(radar: Any, *, fallback: dt.datetime) -> dt.datetime:
+    """Volume start time, from Py-ART's time units string."""
+    units = str(radar.time["units"])
+    prefix = "seconds since "
+    if not units.startswith(prefix):
+        return fallback
+    iso = units[len(prefix) :].removesuffix("Z")
+    try:
+        return dt.datetime.fromisoformat(iso).replace(tzinfo=dt.UTC)
+    except ValueError:
+        return fallback
+
+
+def _vcp(radar: Any) -> int:
+    """VCP number from the volume header.
+
+    Uses `is not None` rather than a truthy check so a present-but-zero value
+    is not silently treated as missing.
+    """
+    raw = radar.metadata.get("vcp_pattern")
+    if raw is None:
+        raw = radar.metadata.get("vcp")
+    if raw is None:
+        return 0
+    try:
+        return int(raw)
+    except (TypeError, ValueError):
+        return 0
+```
+
+- [ ] **Step 4: Run the test to verify it passes**
+
+Run: `cd service && uv run pytest tests/test_level2.py -v`
+Expected: PASS — 11 passed.
+
+Two failures are expected to need investigation rather than a blind fix:
+- If `test_decode_the_committed_fixture` fails on `scan.vcp == 35`, print `radar.metadata` keys under Py-ART 2.2.5 before changing anything. Py-ART 1.19.5 used `vcp_pattern`.
+- If `test_select_sweep_takes_the_last_lowest_tilt_with_reflectivity` fails, print `radar.fixed_angle["data"]` and the per-sweep reflectivity counts and confirm the fixture's shape before adjusting `_ELEVATION_TOLERANCE_DEG`.
+
+- [ ] **Step 5: Full suite, lint, type-check**
+
+Run: `task test && task lint`
+Expected: all pass; mypy clean.
+
+- [ ] **Step 6: Commit**
+
+```bash
+git add service/src/radar_service/sources/level2.py service/tests/test_level2.py
+git commit -m "feat(task-6): Level II source with explicit sweep selection"
+```
+
+---
+
+### Task 7: `Renderer` protocol and the GeoJSON renderer
+
+GeoJSON is the simpler renderer, so it defines the protocol. It must consume **either** source — this is the task that proves half the 2×2 matrix.
+
+**Files:**
+- Create: `service/src/radar_service/renderers/__init__.py`
+- Create: `service/src/radar_service/renderers/base.py`
+- Create: `service/src/radar_service/renderers/geojson.py`
+- Test: `service/tests/test_geojson.py`
+
+**Interfaces:**
+- Consumes: `model.DecodedScan`, `model.RenderOptions`, `config.Config`.
+- Produces:
+  - `renderers.base.Renderer` — Protocol: `name: str`, `media_type: str`, `accepts_view_options: bool`, `render(scan, opts, config) -> RenderResult`.
+  - `renderers.base.RenderResult` — frozen dataclass: `payload: bytes`, `bbox: list[float] | None`.
+  - `renderers.geojson.GeoJsonRenderer()`.
+  - `renderers.get_renderer(name) -> Renderer`, `renderers.RENDERER_NAMES: tuple[str, ...]`, `renderers.DEFAULT_RENDERER: str`.
+
+- [ ] **Step 1: Write the failing test**
+
+Create `service/tests/test_geojson.py`:
+
+```python
+import gzip
+import io
+import json
+from datetime import UTC, datetime
+from pathlib import Path
+
+import pytest
+
+from radar_service.config import Config
+from radar_service.model import DecodedScan, RenderOptions, ScanRef
+from radar_service.sites import resolve
+
+FIXTURES = Path(__file__).parent / "fixtures"
+ATX = resolve("ATX")
+TLX = resolve("TLX")
+assert ATX is not None and TLX is not None
+WHEN = datetime(2026, 9, 18, 14, 32, 7, tzinfo=UTC)
+
+
+@pytest.fixture(scope="module")
+def l2_scan() -> DecodedScan:
+    from radar_service.sources.level2 import Level2Source
+
+    raw = gzip.decompress((FIXTURES / "KATX_test.ar2v.gz").read_bytes())
+    ref = ScanRef(
+        source="l2", site=ATX, product="base_reflectivity",
+        requested_product="base_reflectivity", identity="20260918-143000",
+        scan_time=WHEN, uploaded_at=WHEN, complete=True, locator=("k",),
+    )
+    return Level2Source(bucket="b", region="us-east-1", client=object()).decode(raw, ref)
+
+
+@pytest.fixture(scope="module")
+def l3_scan() -> DecodedScan:
+    from radar_service.sources.level3 import Level3Source
+
+    raw = (FIXTURES / "TLX_N0B.nids").read_bytes()
+    ref = ScanRef(
+        source="l3", site=TLX, product="N0B", requested_product="N0B",
+        identity="TLX_N0B_2026_07_20_16_30_55", scan_time=WHEN,
+        uploaded_at=WHEN, complete=True, locator=("k",),
+    )
+    return Level3Source(bucket="b", region="us-east-1", client=object()).decode(raw, ref)
+
+
+def _render(scan: DecodedScan, config: Config | None = None):
+    from radar_service.renderers.geojson import GeoJsonRenderer
+
+    cfg = config or Config()
+    return GeoJsonRenderer().render(scan, RenderOptions(), cfg)
+
+
+def test_renderer_metadata() -> None:
+    from radar_service.renderers.geojson import GeoJsonRenderer
+
+    r = GeoJsonRenderer()
+    assert r.name == "geojson"
+    assert r.media_type == "application/geo+json"
+    assert r.accepts_view_options is False
+
+
+def test_renders_from_level3(l3_scan: DecodedScan) -> None:
+    result = _render(l3_scan)
+    doc = json.loads(result.payload)
+    assert doc["type"] == "FeatureCollection"
+    assert len(doc["features"]) > 0
+    assert result.bbox is not None and len(result.bbox) == 4
+
+
+def test_renders_from_level2(l2_scan: DecodedScan) -> None:
+    """The new matrix cell: a Level II volume contoured to GeoJSON."""
+    result = _render(l2_scan)
+    doc = json.loads(result.payload)
+    assert doc["type"] == "FeatureCollection"
+    assert len(doc["features"]) > 0
+    assert result.bbox is not None and len(result.bbox) == 4
+
+
+def test_features_carry_dbz_band_bounds(l3_scan: DecodedScan) -> None:
+    doc = json.loads(_render(l3_scan).payload)
+    for feature in doc["features"]:
+        props = feature["properties"]
+        assert isinstance(props["dbz_min"], int)
+        assert isinstance(props["dbz_max"], int)
+        assert props["dbz_max"] > props["dbz_min"]
+
+
+def test_default_levels_top_out_at_75_not_80(l3_scan: DecodedScan) -> None:
+    doc = json.loads(_render(l3_scan).payload)
+    assert max(f["properties"]["dbz_max"] for f in doc["features"]) <= 80
+    assert min(f["properties"]["dbz_min"] for f in doc["features"]) >= 5
+
+
+def test_bbox_is_lon_lat_ordered(l3_scan: DecodedScan) -> None:
+    min_lon, min_lat, max_lon, max_lat = _render(l3_scan).bbox
+    assert -180 <= min_lon < max_lon <= 180
+    assert -90 <= min_lat < max_lat <= 90
+
+
+def test_payload_is_single_line_json(l3_scan: DecodedScan) -> None:
+    payload = _render(l3_scan).payload
+    assert b"\n" not in payload
+
+
+def test_decimate_shrinks_the_payload(l2_scan: DecodedScan) -> None:
+    full = _render(l2_scan, Config())
+    thinned = _render(l2_scan, Config(geojson_decimate=4))
+    assert len(thinned.payload) < len(full.payload)
+
+
+def test_empty_field_raises_rather_than_emitting_an_empty_collection(
+    l3_scan: DecodedScan,
+) -> None:
+    import numpy as np
+
+    from radar_service.errors import ServiceError
+    from radar_service.renderers.geojson import GeoJsonRenderer
+
+    blanked = l3_scan.radar
+    blanked.fields["reflectivity"]["data"] = np.ma.masked_all_like(
+        blanked.fields["reflectivity"]["data"]
+    )
+    scan = DecodedScan(
+        radar=blanked, site=l3_scan.site, source=l3_scan.source,
+        product=l3_scan.product, requested_product=l3_scan.requested_product,
+        scan_time=l3_scan.scan_time, elevation_deg=l3_scan.elevation_deg,
+        vcp=l3_scan.vcp, field_name=l3_scan.field_name, complete=True,
+        uploaded_at=l3_scan.uploaded_at,
+    )
+    with pytest.raises(ServiceError) as exc:
+        GeoJsonRenderer().render(scan, RenderOptions(), Config())
+    assert exc.value.code == "no_recent_scan"
+
+
+def test_registry_lists_both_renderers() -> None:
+    from radar_service import renderers
+
+    assert set(renderers.RENDERER_NAMES) == {"png", "geojson"}
+    assert renderers.DEFAULT_RENDERER == "png"
+```
+
+Note: `test_empty_field_raises_rather_than_emitting_an_empty_collection` mutates the module-scoped `l3_scan` fixture in place and must therefore run last. Give it `@pytest.mark.order(-1)` only if `pytest-order` is available; otherwise change the two `l3_scan` fixtures from `scope="module"` to default function scope and accept the slower suite. **Pick function scope** — correctness over speed, and the fixtures decode in about a second.
+
+- [ ] **Step 2: Run it to verify it fails**
+
+Run: `cd service && uv run pytest tests/test_geojson.py -v`
+Expected: FAIL — `ModuleNotFoundError: No module named 'radar_service.renderers'`.
+
+- [ ] **Step 3: Implement `renderers/base.py`**
+
+```python
+"""The Renderer protocol: everything about what goes on the wire.
+
+Two implementors on day one (png, geojson). A renderer consumes a DecodedScan
+and knows nothing about which source produced it -- that is what makes the
+source x format matrix work.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import Protocol, runtime_checkable
+
+from radar_service.config import Config
+from radar_service.model import DecodedScan, RenderOptions
+
+
+@dataclass(frozen=True)
+class RenderResult:
+    """Rendered bytes plus the data extent they describe."""
+
+    payload: bytes
+    bbox: list[float] | None
+
+
+@runtime_checkable
+class Renderer(Protocol):
+    name: str
+    media_type: str
+    accepts_view_options: bool
+
+    def render(
+        self, scan: DecodedScan, opts: RenderOptions, config: Config
+    ) -> RenderResult:
+        """Render one scan. Raises ServiceError on failure."""
+        ...
+```
+
+- [ ] **Step 4: Implement `renderers/geojson.py`**
+
+```python
+"""Contour a scan's reflectivity field into GeoJSON isobands.
+
+Ported from stormglass's radar/decode.py, generalized to take a DecodedScan
+from either source rather than reading NIDS bytes itself.
+
+On payload size: a Level II sweep and an N0B product are the same geometry to
+within half a percent -- N0B is product code 153, the super-resolution
+0.5-degree reflectivity cut derived from that same sweep, not a decimated
+product. So L2 -> GeoJSON is not denser than the L3 path already running in
+production, and GEOJSON_DECIMATE defaults to 1.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+from typing import Any
+
+os.environ.setdefault("MPLBACKEND", "Agg")
+
+import matplotlib  # noqa: E402
+
+matplotlib.use("Agg")
+
+import geojsoncontour  # type: ignore[import-untyped]  # noqa: E402
+import matplotlib.pyplot as plt  # noqa: E402
+import numpy as np  # noqa: E402
+
+from radar_service.config import Config  # noqa: E402
+from radar_service.errors import ServiceError  # noqa: E402
+from radar_service.model import DecodedScan, RenderOptions  # noqa: E402
+from radar_service.renderers.base import RenderResult  # noqa: E402
+
+
+class GeoJsonRenderer:
+    """Reflectivity isobands as a GeoJSON FeatureCollection."""
+
+    name = "geojson"
+    media_type = "application/geo+json"
+    accepts_view_options = False
+
+    def render(
+        self, scan: DecodedScan, opts: RenderOptions, config: Config
+    ) -> RenderResult:
+        lon, lat, values = _finite_gates(scan, config.geojson_decimate)
+        if values.size == 0:
+            raise ServiceError(
+                "no_recent_scan", "scan contains no finite reflectivity gates"
+            )
+
+        bbox = [
+            float(lon.min()),
+            float(lat.min()),
+            float(lon.max()),
+            float(lat.max()),
+        ]
+
+        levels = config.dbz_level_values()
+        fig, ax = plt.subplots()
+        try:
+            contours = ax.tricontourf(lon, lat, values, levels=levels, extend="neither")
+            collection: dict[str, Any] = geojsoncontour.contourf_to_geojson(
+                contours, ndigits=5, serialize=False
+            )
+        except Exception as exc:
+            raise ServiceError("decode_failed", "could not contour reflectivity") from exc
+        finally:
+            plt.close(fig)
+
+        for feature in collection["features"]:
+            low, high = _parse_band(feature["properties"]["title"])
+            feature["properties"]["dbz_min"] = low
+            feature["properties"]["dbz_max"] = high
+
+        collection["metadata"] = {
+            "site": scan.site.code,
+            "icao": scan.site.icao,
+            "source": scan.source,
+            "product": scan.product,
+            "scan_time": scan.scan_time.strftime("%Y-%m-%dT%H:%M:%SZ"),
+            "bbox": bbox,
+        }
+
+        payload = json.dumps(collection, separators=(",", ":")).encode("utf-8")
+        return RenderResult(payload=payload, bbox=bbox)
+
+
+def _finite_gates(
+    scan: DecodedScan, decimate: int
+) -> tuple[np.ndarray[Any, Any], np.ndarray[Any, Any], np.ndarray[Any, Any]]:
+    """Flatten to finite (lon, lat, dBZ) triples, optionally decimated.
+
+    Decimation is 2-D (`[::n, ::n]`), so a stride of n cuts point count by
+    roughly n squared.
+    """
+    field = scan.radar.fields[scan.field_name]["data"]
+    lon = np.asarray(scan.radar.gate_longitude["data"])
+    lat = np.asarray(scan.radar.gate_latitude["data"])
+    values = np.ma.filled(field, np.nan)
+
+    if decimate > 1:
+        lon = lon[::decimate, ::decimate]
+        lat = lat[::decimate, ::decimate]
+        values = values[::decimate, ::decimate]
+
+    lon_flat = lon.ravel()
+    lat_flat = lat.ravel()
+    val_flat = np.asarray(values).ravel()
+
+    finite = np.isfinite(val_flat) & np.isfinite(lon_flat) & np.isfinite(lat_flat)
+    return lon_flat[finite], lat_flat[finite], val_flat[finite]
+
+
+def _parse_band(title: str) -> tuple[int, int]:
+    """Parse geojsoncontour's 'LOW.00-HIGH.00 ' title into band bounds."""
+    low_str, high_str = title.strip().split("-")
+    return round(float(low_str)), round(float(high_str))
+```
+
+- [ ] **Step 5: Implement the renderer registry**
+
+Create `service/src/radar_service/renderers/__init__.py`:
+
+```python
+"""Renderer registry. A new renderer is a new module plus one entry here."""
+
+from __future__ import annotations
+
+from radar_service.errors import ServiceError
+from radar_service.renderers.base import Renderer, RenderResult
+
+RENDERER_NAMES: tuple[str, ...] = ("png", "geojson")
+DEFAULT_RENDERER = "png"
+
+
+def get_renderer(name: str) -> Renderer:
+    if name == "geojson":
+        from radar_service.renderers.geojson import GeoJsonRenderer
+
+        return GeoJsonRenderer()
+    if name == "png":
+        from radar_service.renderers.png import PngRenderer
+
+        return PngRenderer()
+    raise ServiceError("unsupported", f"format must be one of {list(RENDERER_NAMES)}")
+
+
+__all__ = ["DEFAULT_RENDERER", "RENDERER_NAMES", "Renderer", "RenderResult", "get_renderer"]
+```
+
+**Note:** `get_renderer("png")` raises `ImportError` until Task 9 creates `png.py`. No test in this task calls it.
+
+- [ ] **Step 6: Run the test to verify it passes**
+
+Run: `cd service && uv run pytest tests/test_geojson.py -v`
+Expected: PASS — 10 passed. `test_renders_from_level2` is the new matrix cell; if it fails, the problem is almost certainly that `gate_longitude` / `gate_latitude` have a different shape than the field after `extract_sweeps` — print all three shapes before changing the implementation.
+
+- [ ] **Step 7: Measure the Level II GeoJSON payload and record it**
+
+Run:
+```bash
+cd service && uv run python - <<'PY'
+import gzip, io, json, pathlib
+from datetime import UTC, datetime
+from radar_service.config import Config
+from radar_service.model import RenderOptions, ScanRef
+from radar_service.sites import resolve
+from radar_service.sources.level2 import Level2Source
+from radar_service.sources.level3 import Level3Source
+from radar_service.renderers.geojson import GeoJsonRenderer
+
+F = pathlib.Path("tests/fixtures")
+w = datetime(2026, 9, 18, tzinfo=UTC)
+def ref(source, site, product):
+    return ScanRef(source=source, site=resolve(site), product=product,
+                   requested_product=product, identity="x", scan_time=w,
+                   uploaded_at=w, complete=True, locator=("k",))
+
+l2 = Level2Source(bucket="b", region="us-east-1", client=object()).decode(
+    gzip.decompress((F/"KATX_test.ar2v.gz").read_bytes()), ref("l2","ATX","base_reflectivity"))
+l3 = Level3Source(bucket="b", region="us-east-1", client=object()).decode(
+    (F/"TLX_N0B.nids").read_bytes(), ref("l3","TLX","N0B"))
+
+for name, scan in (("L2 KATX", l2), ("L3 TLX N0B", l3)):
+    r = GeoJsonRenderer().render(scan, RenderOptions(), Config())
+    print(f"{name}: {len(r.payload):,} bytes, {len(json.loads(r.payload)['features'])} features")
+PY
+```
+Expected: both print a size. The Level II figure should be the same order of magnitude as the Level III one (single-digit to low-double-digit megabytes), **not** dramatically larger. Append both numbers to `service/tests/fixtures/README.md` under a new `## Measured GeoJSON payloads` heading, with the date and the Py-ART version, so the next person does not have to re-derive them.
+
+If the Level II figure exceeds `MAX_PAYLOAD_BYTES` (64 MiB), stop and report it: that is a real finding that changes the default for `GEOJSON_DECIMATE`, and it is exactly the measurement this step exists to take.
+
+- [ ] **Step 8: Full suite, lint, type-check**
+
+Run: `task test && task lint`
+Expected: all pass; mypy clean.
+
+- [ ] **Step 9: Commit**
+
+```bash
+git add service/src/radar_service/renderers/ service/tests/test_geojson.py service/tests/fixtures/README.md
+git commit -m "feat(task-7): Renderer protocol and GeoJSON renderer across both sources"
+```
+
+---
+
+### Task 8: Port the PNG renderer's support modules
+
+`basemap.py`, `furniture.py`, and `views.py` are lifted from DRAS with narrow, enumerated changes. They are cartopy/matplotlib drawing helpers with no NEXRAD logic, so this is a port, not a redesign — **do not restructure them**.
+
+**Files:**
+- Create: `service/src/radar_service/renderers/basemap.py` (from `dras_renderer/basemap.py`)
+- Create: `service/src/radar_service/renderers/furniture.py` (from `dras_renderer/furniture.py`)
+- Create: `service/src/radar_service/renderers/views.py` (from `dras_renderer/station_views.py`)
+- Create: `service/scripts/cartopy_cache.py` (from `dras/renderer/scripts/cartopy_cache.py`)
+- Test: `service/tests/test_basemap.py`, `service/tests/test_furniture.py`, `service/tests/test_views.py` (from the DRAS originals)
+
+**Interfaces:**
+- Consumes: `model.RenderOptions` (the *full* options object — see the note below).
+- Produces: every public function in the three modules, names unchanged from DRAS: `basemap.add_land_water_fill`, `add_counties`, `add_peaks`, `add_inland_lakes`, `add_roads`, `add_cities`; `furniture.add_colorbar`, `add_scale_bar`, `add_radar_marker`, `add_north_arrow`, `add_footer`; `views.resolve(site_code, view) -> StationView | None` and `views.StationView`.
+
+**Critical interface note.** DRAS's `RenderOptions` carries ~25 fields (`clutter_min_dbz`, `despeckle_size`, `cities_max_scalerank`, `show_roads`, `show_peaks`, `show_colorbar`, …) and `basemap`/`furniture` read many of them. This plan's `model.RenderOptions` (Task 4) carries only the six per-request fields. Resolve it this way: **add the remaining DRAS fields to a separate frozen dataclass `renderers.png.RenderStyle`**, constructed in Task 9 from environment variables with DRAS's current values as defaults, and pass `RenderStyle` to `basemap`/`furniture` wherever DRAS passed `RenderOptions`. Per-request options stay on the wire; deployment-wide styling does not.
+
+- [ ] **Step 1: Copy the four source files verbatim**
+
+Run:
+```bash
+D=/Users/acaudill/Projects/github/dras/renderer
+cp "$D/src/dras_renderer/basemap.py"        service/src/radar_service/renderers/basemap.py
+cp "$D/src/dras_renderer/furniture.py"      service/src/radar_service/renderers/furniture.py
+cp "$D/src/dras_renderer/station_views.py"  service/src/radar_service/renderers/views.py
+mkdir -p service/scripts
+cp "$D/scripts/cartopy_cache.py"            service/scripts/cartopy_cache.py
+wc -l service/src/radar_service/renderers/{basemap,furniture,views}.py service/scripts/cartopy_cache.py
+```
+Expected: roughly 332, 197, 50, and 85 lines respectively.
+
+- [ ] **Step 2: Copy the three test files verbatim**
+
+Run:
+```bash
+D=/Users/acaudill/Projects/github/dras/renderer
+cp "$D/tests/test_basemap.py"        service/tests/test_basemap.py
+cp "$D/tests/test_furniture.py"      service/tests/test_furniture.py
+cp "$D/tests/test_station_views.py"  service/tests/test_views.py
+wc -l service/tests/test_basemap.py service/tests/test_furniture.py service/tests/test_views.py
+```
+Expected: roughly 138, 84, and 33 lines.
+
+- [ ] **Step 3: Rewrite every import**
+
+Apply to all six copied files:
+
+```bash
+cd service
+python3 - <<'PY'
+import pathlib, re
+targets = [
+    "src/radar_service/renderers/basemap.py",
+    "src/radar_service/renderers/furniture.py",
+    "src/radar_service/renderers/views.py",
+    "scripts/cartopy_cache.py",
+    "tests/test_basemap.py",
+    "tests/test_furniture.py",
+    "tests/test_views.py",
+]
+for t in targets:
+    p = pathlib.Path(t)
+    s = p.read_text(encoding="utf-8")
+    s = s.replace("dras_renderer.station_views", "radar_service.renderers.views")
+    s = s.replace("dras_renderer.render", "radar_service.renderers.png")
+    s = s.replace("dras_renderer.basemap", "radar_service.renderers.basemap")
+    s = s.replace("dras_renderer.furniture", "radar_service.renderers.furniture")
+    s = s.replace("dras_renderer", "radar_service")
+    p.write_text(s, encoding="utf-8")
+    print("rewrote", t)
+PY
+grep -rn "dras" src/radar_service/renderers/ tests/test_basemap.py tests/test_furniture.py tests/test_views.py scripts/cartopy_cache.py || echo "no dras references remain"
+```
+Expected: `no dras references remain`.
+
+- [ ] **Step 4: Apply the three substantive edits**
+
+**(a) `views.py`** — DRAS keys its presets on a 4-char-ish station string. Change the lookup to accept the 3-char site code, because `DecodedScan.site.code` is what Task 9 will pass. In `views.py`, find `def resolve(station: str, view: str | None)` and:
+- rename the parameter `station` to `site_code`
+- normalize with `site_code = site_code.strip().upper()[-3:]` as the first statement of the function body, so both `TLX` and `KTLX` resolve
+- update the `_VIEWS` dict keys so each tuple's first element is the 3-char code (strip any leading `K`)
+
+Then update `tests/test_views.py` to call `resolve("TLX", ...)` rather than a 4-char form, keeping every existing assertion.
+
+**(b) `furniture.py` and `basemap.py`** — change the type annotation of every `opts` parameter from `RenderOptions` to `RenderStyle`, and change the import at the top of each file from
+
+```python
+from radar_service.renderers.png import RenderOptions
+```
+
+to
+
+```python
+from radar_service.renderers.style import RenderStyle
+```
+
+**(c) Create `service/src/radar_service/renderers/style.py`** holding the deployment-wide styling options, copied field-for-field from DRAS's `RenderOptions` **minus** the six per-request fields (`width`, `height`, `range_km`, `center_lat`, `center_lon`, and `dpi` stays here):
+
+```python
+"""Deployment-wide PNG styling.
+
+DRAS carried ~25 render options on one dataclass. Six of them are genuinely
+per-request and live on model.RenderOptions; the rest are styling choices for
+a deployment, so they are read from the environment once at startup. Putting
+them on the wire would make the cache key combinatorial for no benefit.
+
+Every default below is DRAS's current value, so PNG output is unchanged.
+"""
+
+from __future__ import annotations
+
+import os
+from dataclasses import dataclass
+
+
+def _bool_env(key: str, default: bool) -> bool:
+    raw = os.environ.get(key)
+    if raw is None or raw == "":
+        return default
+    return raw.strip().lower() in {"1", "true", "yes", "on"}
+
+
+def _float_env(key: str, default: float) -> float:
+    raw = os.environ.get(key)
+    return default if raw is None or raw == "" else float(raw)
+
+
+def _int_env(key: str, default: int) -> int:
+    raw = os.environ.get(key)
+    return default if raw is None or raw == "" else int(raw)
+
+
+@dataclass(frozen=True)
+class RenderStyle:
+    """Styling knobs, all environment-configured with DRAS's defaults."""
+
+    dpi: int = 100
+    border_px: int = 15
+    vmin: float = -20.0
+    vmax: float = 75.0
+    clutter_filter: bool = True
+    clutter_min_dbz: float = 15.0
+    clutter_min_rhohv: float = 0.85
+    despeckle_size: int = 10
+    show_lakes: bool = True
+    show_borders: bool = True
+    show_cities: bool = True
+    cities_max_scalerank: int = 8
+    show_counties: bool = True
+    show_roads: bool = True
+    show_peaks: bool = True
+    show_colorbar: bool = True
+    show_scale_bar: bool = True
+    show_north_arrow: bool = True
+    show_footer: bool = True
+    show_radar_marker: bool = True
+    deconflict_labels: bool = True
+
+    @classmethod
+    def from_env(cls) -> RenderStyle:
+        d = cls()
+        return cls(
+            dpi=_int_env("RENDER_DPI", d.dpi),
+            border_px=_int_env("RENDER_BORDER_PX", d.border_px),
+            vmin=_float_env("RENDER_VMIN", d.vmin),
+            vmax=_float_env("RENDER_VMAX", d.vmax),
+            clutter_filter=_bool_env("RENDER_CLUTTER_FILTER", d.clutter_filter),
+            clutter_min_dbz=_float_env("RENDER_CLUTTER_MIN_DBZ", d.clutter_min_dbz),
+            clutter_min_rhohv=_float_env("RENDER_CLUTTER_MIN_RHOHV", d.clutter_min_rhohv),
+            despeckle_size=_int_env("RENDER_DESPECKLE_SIZE", d.despeckle_size),
+            show_lakes=_bool_env("RENDER_SHOW_LAKES", d.show_lakes),
+            show_borders=_bool_env("RENDER_SHOW_BORDERS", d.show_borders),
+            show_cities=_bool_env("RENDER_SHOW_CITIES", d.show_cities),
+            cities_max_scalerank=_int_env(
+                "RENDER_CITIES_MAX_SCALERANK", d.cities_max_scalerank
+            ),
+            show_counties=_bool_env("RENDER_SHOW_COUNTIES", d.show_counties),
+            show_roads=_bool_env("RENDER_SHOW_ROADS", d.show_roads),
+            show_peaks=_bool_env("RENDER_SHOW_PEAKS", d.show_peaks),
+            show_colorbar=_bool_env("RENDER_SHOW_COLORBAR", d.show_colorbar),
+            show_scale_bar=_bool_env("RENDER_SHOW_SCALE_BAR", d.show_scale_bar),
+            show_north_arrow=_bool_env("RENDER_SHOW_NORTH_ARROW", d.show_north_arrow),
+            show_footer=_bool_env("RENDER_SHOW_FOOTER", d.show_footer),
+            show_radar_marker=_bool_env("RENDER_SHOW_RADAR_MARKER", d.show_radar_marker),
+            deconflict_labels=_bool_env("RENDER_DECONFLICT_LABELS", d.deconflict_labels),
+        )
+```
+
+Then fix step (b)'s import to `from radar_service.renderers.style import RenderStyle`.
+
+If a copied `basemap.py` or `furniture.py` reads a field not in `RenderStyle` and not one of the six per-request fields, add it to `RenderStyle` with DRAS's default rather than deleting the usage.
+
+- [ ] **Step 5: Warm the cartopy cache, then run the ported tests**
+
+Run:
+```bash
+cd service && uv run python scripts/cartopy_cache.py local
+```
+Expected: the script downloads Natural Earth layers and exits 0. This takes a minute or two on a cold cache and is required — `basemap` tests fail without it.
+
+Run: `cd service && uv run pytest tests/test_basemap.py tests/test_furniture.py tests/test_views.py -v`
+Expected: PASS.
+
+If a test fails because of a cartopy 0.24 API difference, fix the **module**, not the test, and note the change in the report. If a test fails because it asserts on a DRAS-specific string (a title, a footer credit), update that string to say `radar` and note it.
+
+- [ ] **Step 6: Full suite, lint, type-check**
+
+Run: `task test && task lint`
+Expected: all pass. Expect ruff and mypy to flag issues in the copied files — fix them in place without restructuring. Common ones: unused imports after the rewrite, and missing `# type: ignore[import-untyped]` on `cartopy`/`shapely` imports.
+
+- [ ] **Step 7: Commit**
+
+```bash
+git add service/src/radar_service/renderers/basemap.py \
+        service/src/radar_service/renderers/furniture.py \
+        service/src/radar_service/renderers/views.py \
+        service/src/radar_service/renderers/style.py \
+        service/scripts/cartopy_cache.py \
+        service/tests/test_basemap.py service/tests/test_furniture.py service/tests/test_views.py
+git commit -m "feat(task-8): port basemap, furniture, style, and view presets from dras"
+```
+
+---
+
+### Task 9: The PNG renderer
+
+Ported from DRAS's `render.py`, with the sweep-selection assumption removed (Task 6 already reduced the scan to one sweep) and generalized to render a Level III scan as well.
+
+**Files:**
+- Create: `service/src/radar_service/renderers/png.py` (from `dras_renderer/render.py`)
+- Test: `service/tests/test_png.py` (from `dras/renderer/tests/test_render.py`)
+
+**Interfaces:**
+- Consumes: `model.DecodedScan`, `model.RenderOptions`, `renderers.style.RenderStyle`, `renderers.base.RenderResult`, and every public function from Task 8.
+- Produces: `renderers.png.PngRenderer()` satisfying `Renderer`, with `name = "png"`, `media_type = "image/png"`, `accepts_view_options = True`.
+
+- [ ] **Step 1: Copy `render.py` and its test**
+
+Run:
+```bash
+D=/Users/acaudill/Projects/github/dras/renderer
+cp "$D/src/dras_renderer/render.py" service/src/radar_service/renderers/png.py
+cp "$D/tests/test_render.py"        service/tests/test_png.py
+cd service && python3 - <<'PY'
+import pathlib
+for t in ["src/radar_service/renderers/png.py", "tests/test_png.py"]:
+    p = pathlib.Path(t); s = p.read_text(encoding="utf-8")
+    s = s.replace("dras_renderer.station_views", "radar_service.renderers.views")
+    s = s.replace("dras_renderer.render", "radar_service.renderers.png")
+    s = s.replace("dras_renderer.basemap", "radar_service.renderers.basemap")
+    s = s.replace("dras_renderer.furniture", "radar_service.renderers.furniture")
+    s = s.replace("dras_renderer.decode", "radar_service.model")
+    s = s.replace("dras_renderer", "radar_service")
+    p.write_text(s, encoding="utf-8"); print("rewrote", t)
+PY
+```
+
+- [ ] **Step 2: Apply the four substantive edits to `png.py`**
+
+**(a) Delete the local `RenderOptions` dataclass.** It is replaced by `model.RenderOptions` (six per-request fields) plus `renderers.style.RenderStyle` (everything else). Add at the top:
+
+```python
+from radar_service.model import DecodedScan, RenderOptions
+from radar_service.renderers.style import RenderStyle
+```
+
+and change every internal reference that reads a styling field from `opts.<field>` to `style.<field>`, threading a `style: RenderStyle` parameter through `_render_figure`, `_build_clutter_filter`, and any helper that needs it. Keep `opts.width`, `opts.height`, `opts.range_km`, `opts.center_lat`, `opts.center_lon` reading from `RenderOptions`, and `style.dpi` from `RenderStyle`.
+
+**(b) Remove the sweep-selection assumption.** Find the comment "Py-ART sorts sweeps by ascending elevation, so index 0 is the lowest tilt" (around `render.py:295`) and any `sweep=0` / `[0]` indexing that relies on it. `DecodedScan.radar` now always holds exactly one sweep, so index 0 is correct **by construction** rather than by luck. Replace the comment with:
+
+```python
+# The scan carries exactly one sweep: the source selected it explicitly
+# (see sources/level2.py::select_sweep). Do NOT assume Py-ART orders
+# sweeps by elevation -- it returns VCP order.
+```
+
+**(c) Tolerate a missing `cross_correlation_ratio` field.** Level III products carry reflectivity only, so the RhoHV clutter filter has no input. In `_build_clutter_filter`, guard every field access:
+
+```python
+if "cross_correlation_ratio" not in radar.fields:
+    # Level III products carry reflectivity only; the RhoHV floor does not
+    # apply. The dBZ floor below still does.
+    ...
+```
+Keep the dBZ-floor branch active in both cases. DRAS already guards this at `render.py:366`; extend the guard to cover every RhoHV read.
+
+**(d) Wrap it in the `Renderer` protocol.** Append to `png.py`:
+
+```python
+class PngRenderer:
+    """Cartopy-rendered PPI as a PNG."""
+
+    name = "png"
+    media_type = "image/png"
+    accepts_view_options = True
+
+    def __init__(self, style: RenderStyle | None = None) -> None:
+        self._style = style if style is not None else RenderStyle.from_env()
+
+    def render(
+        self, scan: DecodedScan, opts: RenderOptions, config: Config
+    ) -> RenderResult:
+        try:
+            png = render_base_reflectivity(scan, opts, self._style)
+        except ServiceError:
+            raise
+        except Exception as exc:
+            raise ServiceError("internal", "render failed") from exc
+        return RenderResult(payload=png, bbox=_data_bbox(scan))
+
+
+def _data_bbox(scan: DecodedScan) -> list[float] | None:
+    """The finite-gate lon/lat extent.
+
+    The PNG path has no contour step to produce a bbox, but the metadata
+    envelope carries bbox for both formats and it must mean the same thing:
+    the extent of the DATA, not of the rendered view. A center/range override
+    changes framing and must not change bbox.
+    """
+    lon = np.asarray(scan.radar.gate_longitude["data"]).ravel()
+    lat = np.asarray(scan.radar.gate_latitude["data"]).ravel()
+    values = np.asarray(
+        np.ma.filled(scan.radar.fields[scan.field_name]["data"], np.nan)
+    ).ravel()
+    finite = np.isfinite(values) & np.isfinite(lon) & np.isfinite(lat)
+    if not finite.any():
+        return None
+    return [
+        float(lon[finite].min()),
+        float(lat[finite].min()),
+        float(lon[finite].max()),
+        float(lat[finite].max()),
+    ]
+```
+
+and change `render_base_reflectivity`'s signature to `(scan: DecodedScan, opts: RenderOptions, style: RenderStyle, *, data_age_seconds: float | None = None) -> bytes`, adding the imports it now needs (`Config`, `ServiceError`, `RenderResult`, `numpy as np`).
+
+- [ ] **Step 3: Add the matrix and bbox tests to `test_png.py`**
+
+Append to `service/tests/test_png.py` (keeping every ported test):
+
+```python
+import gzip
+from datetime import UTC, datetime
+from pathlib import Path
+
+import pytest
+
+from radar_service.config import Config
+from radar_service.model import DecodedScan, RenderOptions, ScanRef
+from radar_service.renderers.png import PngRenderer
+from radar_service.sites import resolve
+
+_FIXTURES = Path(__file__).parent / "fixtures"
+_WHEN = datetime(2026, 9, 18, 14, 32, 7, tzinfo=UTC)
+
+
+def _ref(source: str, site: str, product: str) -> ScanRef:
+    resolved = resolve(site)
+    assert resolved is not None
+    return ScanRef(
+        source=source, site=resolved, product=product, requested_product=product,
+        identity="x", scan_time=_WHEN, uploaded_at=_WHEN, complete=True, locator=("k",),
+    )
+
+
+@pytest.fixture
+def l2_scan() -> DecodedScan:
+    from radar_service.sources.level2 import Level2Source
+
+    raw = gzip.decompress((_FIXTURES / "KATX_test.ar2v.gz").read_bytes())
+    return Level2Source(bucket="b", region="us-east-1", client=object()).decode(
+        raw, _ref("l2", "ATX", "base_reflectivity")
+    )
+
+
+@pytest.fixture
+def l3_scan() -> DecodedScan:
+    from radar_service.sources.level3 import Level3Source
+
+    raw = (_FIXTURES / "TLX_N0B.nids").read_bytes()
+    return Level3Source(bucket="b", region="us-east-1", client=object()).decode(
+        raw, _ref("l3", "TLX", "N0B")
+    )
+
+
+def test_renders_png_from_level2(l2_scan: DecodedScan) -> None:
+    result = PngRenderer().render(l2_scan, RenderOptions(), Config())
+    assert result.payload[:8] == b"\x89PNG\r\n\x1a\n"
+
+
+def test_renders_png_from_level3(l3_scan: DecodedScan) -> None:
+    """The other new matrix cell: a Level III product rendered as a PNG."""
+    result = PngRenderer().render(l3_scan, RenderOptions(), Config())
+    assert result.payload[:8] == b"\x89PNG\r\n\x1a\n"
+
+
+def test_png_dimensions_match_options(l2_scan: DecodedScan) -> None:
+    import io
+
+    from PIL import Image
+
+    result = PngRenderer().render(
+        l2_scan, RenderOptions(width=600, height=650), Config()
+    )
+    image = Image.open(io.BytesIO(result.payload))
+    assert image.width == 600
+
+
+def test_bbox_describes_the_data_not_the_view(l2_scan: DecodedScan) -> None:
+    wide = PngRenderer().render(l2_scan, RenderOptions(range_km=400.0), Config())
+    narrow = PngRenderer().render(l2_scan, RenderOptions(range_km=50.0), Config())
+    assert wide.bbox == narrow.bbox
+
+
+def test_level3_render_survives_missing_rhohv(l3_scan: DecodedScan) -> None:
+    assert "cross_correlation_ratio" not in l3_scan.radar.fields
+    result = PngRenderer().render(l3_scan, RenderOptions(), Config())
+    assert len(result.payload) > 1000
+```
+
+- [ ] **Step 4: Run the PNG tests**
+
+Run: `cd service && uv run pytest tests/test_png.py -v`
+Expected: PASS.
+
+`test_renders_png_from_level3` is the riskiest assertion in this task. If it fails, the two known causes are: `instrument_parameters` being `None` on a Level III `Radar`, and `time['data']` being all zeros. Guard whichever one the traceback names, in `png.py`, and note the guard in the report.
+
+- [ ] **Step 5: Full suite, lint, type-check**
+
+Run: `task test && task lint`
+Expected: all pass; mypy clean.
+
+- [ ] **Step 6: Commit**
+
+```bash
+git add service/src/radar_service/renderers/png.py service/tests/test_png.py
+git commit -m "feat(task-9): PNG renderer across both sources"
+```
+
+---
+
+### Task 10: The byte-budgeted cache
+
+Two bounds, not one. A per-payload cap rejects an oversized render outright and never caches it; a total byte budget drives eviction. A 12–20 MB GeoJSON body and a small PNG cannot share an entry-count bound sensibly.
+
+**Files:**
+- Create: `service/src/radar_service/cache.py`
+- Test: `service/tests/test_cache.py`
+
+**Interfaces:**
+- Consumes: `model.Metadata`.
+- Produces: `cache.PayloadCache(max_bytes: int, max_entries: int)` with `get(key) -> tuple[bytes, Metadata] | None`, `set(key, payload, metadata) -> None`, `current_bytes` and `entry_count` properties, and `clear()`.
+
+- [ ] **Step 1: Write the failing test**
+
+Create `service/tests/test_cache.py`:
+
+```python
+import threading
+from datetime import UTC, datetime
+
+from radar_service.cache import PayloadCache
+from radar_service.model import Metadata
+
+WHEN = datetime(2026, 9, 18, 14, 32, 7, tzinfo=UTC)
+
+
+def _meta(site: str = "TLX") -> Metadata:
+    return Metadata(
+        site=site, icao="K" + site, source="l2", product="base_reflectivity",
+        requested_product="base_reflectivity", fmt="png", scan_time=WHEN,
+        elevation_deg=0.48, vcp=35, bbox=None, data_age_seconds=1.0,
+        complete=True, service_version="test",
+    )
+
+
+def test_miss_returns_none() -> None:
+    assert PayloadCache(max_bytes=1000, max_entries=10).get("nope") is None
+
+
+def test_round_trip() -> None:
+    cache = PayloadCache(max_bytes=1000, max_entries=10)
+    cache.set("k", b"12345", _meta())
+    got = cache.get("k")
+    assert got is not None
+    payload, meta = got
+    assert payload == b"12345"
+    assert meta.site == "TLX"
+
+
+def test_evicts_on_the_byte_budget_not_the_entry_count() -> None:
+    cache = PayloadCache(max_bytes=100, max_entries=1000)
+    cache.set("a", b"x" * 60, _meta("ATX"))
+    cache.set("b", b"y" * 60, _meta("BOX"))
+    assert cache.get("a") is None, "oldest entry should be evicted by bytes"
+    assert cache.get("b") is not None
+    assert cache.current_bytes <= 100
+
+
+def test_evicts_on_the_entry_cap_too() -> None:
+    cache = PayloadCache(max_bytes=10_000, max_entries=2)
+    cache.set("a", b"1", _meta())
+    cache.set("b", b"2", _meta())
+    cache.set("c", b"3", _meta())
+    assert cache.entry_count == 2
+    assert cache.get("a") is None
+
+
+def test_lru_order_a_read_protects_an_entry() -> None:
+    cache = PayloadCache(max_bytes=10_000, max_entries=2)
+    cache.set("a", b"1", _meta())
+    cache.set("b", b"2", _meta())
+    assert cache.get("a") is not None  # promotes "a"
+    cache.set("c", b"3", _meta())
+    assert cache.get("a") is not None
+    assert cache.get("b") is None
+
+
+def test_a_payload_larger_than_the_whole_budget_is_not_cached() -> None:
+    cache = PayloadCache(max_bytes=10, max_entries=10)
+    cache.set("big", b"x" * 100, _meta())
+    assert cache.get("big") is None
+    assert cache.current_bytes == 0
+
+
+def test_overwriting_a_key_accounts_bytes_correctly() -> None:
+    cache = PayloadCache(max_bytes=1000, max_entries=10)
+    cache.set("k", b"x" * 100, _meta())
+    cache.set("k", b"y" * 10, _meta())
+    assert cache.current_bytes == 10
+    assert cache.entry_count == 1
+
+
+def test_clear_empties_everything() -> None:
+    cache = PayloadCache(max_bytes=1000, max_entries=10)
+    cache.set("k", b"x", _meta())
+    cache.clear()
+    assert cache.entry_count == 0
+    assert cache.current_bytes == 0
+
+
+def test_concurrent_writers_leave_consistent_accounting() -> None:
+    cache = PayloadCache(max_bytes=100_000, max_entries=1000)
+
+    def worker(n: int) -> None:
+        for i in range(100):
+            cache.set(f"{n}-{i}", b"x" * 10, _meta())
+
+    threads = [threading.Thread(target=worker, args=(n,)) for n in range(8)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+
+    assert cache.current_bytes == cache.entry_count * 10
+    assert cache.current_bytes <= 100_000
+```
+
+- [ ] **Step 2: Run it to verify it fails**
+
+Run: `cd service && uv run pytest tests/test_cache.py -v`
+Expected: FAIL — `ModuleNotFoundError: No module named 'radar_service.cache'`.
+
+- [ ] **Step 3: Implement `cache.py`**
+
+```python
+"""Byte-budgeted LRU for rendered payloads and their metadata.
+
+Bounding by entry count alone does not work for a cache that holds both small
+PNGs and multi-megabyte GeoJSON bodies, so eviction is driven by total bytes
+with an entry cap as a secondary bound. Payload and metadata are stored
+together so a cache hit can return the same envelope as a fresh render.
+
+This owns its own lock. That is what replaces the global render lock the
+original service used purely because its cache was not thread-safe -- renders
+themselves run concurrently, bounded by the queue instead.
+"""
+
+from __future__ import annotations
+
+import threading
+from collections import OrderedDict
+from dataclasses import dataclass
+
+from radar_service.model import Metadata
+
+
+@dataclass
+class _Entry:
+    payload: bytes
+    metadata: Metadata
+    size: int
+
+
+class PayloadCache:
+    """Thread-safe LRU bounded by total bytes and by entry count."""
+
+    def __init__(self, *, max_bytes: int, max_entries: int) -> None:
+        if max_bytes < 1:
+            raise ValueError("max_bytes must be >= 1")
+        if max_entries < 1:
+            raise ValueError("max_entries must be >= 1")
+        self._max_bytes = max_bytes
+        self._max_entries = max_entries
+        self._entries: OrderedDict[str, _Entry] = OrderedDict()
+        self._bytes = 0
+        self._lock = threading.Lock()
+
+    @property
+    def current_bytes(self) -> int:
+        with self._lock:
+            return self._bytes
+
+    @property
+    def entry_count(self) -> int:
+        with self._lock:
+            return len(self._entries)
+
+    def get(self, key: str) -> tuple[bytes, Metadata] | None:
+        with self._lock:
+            entry = self._entries.get(key)
+            if entry is None:
+                return None
+            self._entries.move_to_end(key)
+            return entry.payload, entry.metadata
+
+    def set(self, key: str, payload: bytes, metadata: Metadata) -> None:
+        size = len(payload)
+        with self._lock:
+            # A payload that cannot fit even in an empty cache is not cached;
+            # caching it would evict everything and still not fit.
+            if size > self._max_bytes:
+                self._drop(key)
+                return
+
+            self._drop(key)
+            self._entries[key] = _Entry(payload=payload, metadata=metadata, size=size)
+            self._bytes += size
+
+            while self._bytes > self._max_bytes or len(self._entries) > self._max_entries:
+                oldest_key, oldest = self._entries.popitem(last=False)
+                self._bytes -= oldest.size
+                if oldest_key == key:  # pragma: no cover - defensive
+                    break
+
+    def clear(self) -> None:
+        with self._lock:
+            self._entries.clear()
+            self._bytes = 0
+
+    def _drop(self, key: str) -> None:
+        """Remove key if present. Caller must hold the lock."""
+        existing = self._entries.pop(key, None)
+        if existing is not None:
+            self._bytes -= existing.size
+```
+
+- [ ] **Step 4: Run it to verify it passes**
+
+Run: `cd service && uv run pytest tests/test_cache.py -v`
+Expected: PASS — 9 passed.
+
+- [ ] **Step 5: Full suite, lint, type-check**
+
+Run: `task test && task lint`
+Expected: all pass; mypy clean.
+
+- [ ] **Step 6: Commit**
+
+```bash
+git add service/src/radar_service/cache.py service/tests/test_cache.py
+git commit -m "feat(task-10): byte-budgeted payload cache"
+```
+
+---
+
+### Task 11: The bounded render queue
+
+Renders are seconds-scale and memory-heavy, so concurrency must be bounded and the bound must degrade into an explicit `503 queue_full` rather than an OOM kill. The queue also maintains monotonic saturation marks, which M2's readiness check reads; M1 only needs them to exist and be correct.
+
+**Files:**
+- Create: `service/src/radar_service/renderqueue.py`
+- Test: `service/tests/test_renderqueue.py`
+
+**Interfaces:**
+- Consumes: `errors.ServiceError`.
+- Produces: `renderqueue.RenderQueue(workers: int, depth: int, timeout: float)` with `submit(fn: Callable[[], T]) -> T` (raises `ServiceError("queue_full")`), `saturated_since: float | None`, `unsaturated_since: float | None`, `depth`, `capacity`, `busy`, and `shutdown()`. Usable as a context manager.
+
+- [ ] **Step 1: Write the failing test**
+
+Create `service/tests/test_renderqueue.py`:
+
+```python
+import threading
+import time
+
+import pytest
+
+from radar_service.errors import ServiceError
+from radar_service.renderqueue import RenderQueue
+
+
+def test_runs_work_and_returns_the_result() -> None:
+    with RenderQueue(workers=2, depth=4, timeout=5.0) as q:
+        assert q.submit(lambda: 21 * 2) == 42
+
+
+def test_propagates_the_callables_exception() -> None:
+    def boom() -> None:
+        raise RuntimeError("nope")
+
+    with RenderQueue(workers=1, depth=2, timeout=5.0) as q:
+        with pytest.raises(RuntimeError, match="nope"):
+            q.submit(boom)
+
+
+def test_concurrency_never_exceeds_the_worker_count() -> None:
+    peak = 0
+    live = 0
+    lock = threading.Lock()
+    release = threading.Event()
+
+    def work() -> None:
+        nonlocal peak, live
+        with lock:
+            live += 1
+            peak = max(peak, live)
+        release.wait(timeout=5.0)
+        with lock:
+            live -= 1
+
+    with RenderQueue(workers=2, depth=8, timeout=5.0) as q:
+        threads = [threading.Thread(target=lambda: q.submit(work)) for _ in range(6)]
+        for t in threads:
+            t.start()
+        time.sleep(0.3)
+        assert peak <= 2
+        release.set()
+        for t in threads:
+            t.join(timeout=5.0)
+
+
+def test_queue_full_raises_rather_than_blocking() -> None:
+    release = threading.Event()
+    started = threading.Event()
+
+    def blocker() -> None:
+        started.set()
+        release.wait(timeout=5.0)
+
+    with RenderQueue(workers=1, depth=1, timeout=5.0) as q:
+        threading.Thread(target=lambda: q.submit(blocker), daemon=True).start()
+        started.wait(timeout=5.0)
+        # One in flight plus one queued fills capacity; the third is rejected.
+        threading.Thread(target=lambda: q.submit(blocker), daemon=True).start()
+        time.sleep(0.2)
+        with pytest.raises(ServiceError) as exc:
+            q.submit(lambda: None)
+        assert exc.value.code == "queue_full"
+        release.set()
+
+
+def test_wait_timeout_raises_queue_full() -> None:
+    release = threading.Event()
+
+    def blocker() -> None:
+        release.wait(timeout=5.0)
+
+    with RenderQueue(workers=1, depth=4, timeout=0.2) as q:
+        threading.Thread(target=lambda: q.submit(blocker), daemon=True).start()
+        time.sleep(0.1)
+        started = time.monotonic()
+        with pytest.raises(ServiceError) as exc:
+            q.submit(lambda: None)
+        assert exc.value.code == "queue_full"
+        assert time.monotonic() - started < 2.0, "must fail fast, not hold the caller"
+        release.set()
+
+
+def test_saturation_marks_start_unsaturated() -> None:
+    with RenderQueue(workers=2, depth=4, timeout=1.0) as q:
+        assert q.saturated_since is None
+        assert q.unsaturated_since is not None
+
+
+def test_saturation_marks_flip_when_capacity_fills_and_drains() -> None:
+    release = threading.Event()
+
+    def blocker() -> None:
+        release.wait(timeout=5.0)
+
+    with RenderQueue(workers=1, depth=1, timeout=5.0) as q:
+        for _ in range(2):
+            threading.Thread(target=lambda: q.submit(blocker), daemon=True).start()
+        time.sleep(0.3)
+        assert q.saturated_since is not None
+        assert q.unsaturated_since is None
+
+        release.set()
+        time.sleep(0.5)
+        assert q.saturated_since is None
+        assert q.unsaturated_since is not None
+
+
+def test_rejects_invalid_construction() -> None:
+    with pytest.raises(ValueError):
+        RenderQueue(workers=0, depth=1, timeout=1.0)
+    with pytest.raises(ValueError):
+        RenderQueue(workers=1, depth=0, timeout=1.0)
+    with pytest.raises(ValueError):
+        RenderQueue(workers=1, depth=1, timeout=0.0)
+```
+
+- [ ] **Step 2: Run it to verify it fails**
+
+Run: `cd service && uv run pytest tests/test_renderqueue.py -v`
+Expected: FAIL — `ModuleNotFoundError: No module named 'radar_service.renderqueue'`.
+
+- [ ] **Step 3: Implement `renderqueue.py`**
+
+```python
+"""Bounded render execution with explicit backpressure.
+
+A render holds a decoded volume and a matplotlib figure for seconds, so
+concurrency must be bounded. Crucially this uses its OWN ThreadPoolExecutor
+rather than asyncio's default one: saturating renders must not starve
+unrelated work, and asyncio.to_thread would share the default pool with
+everything else in the process.
+
+When capacity is exhausted the caller gets ServiceError("queue_full")
+immediately rather than waiting -- holding a caller for its full client
+timeout to deliver the same answer helps nobody.
+
+saturated_since / unsaturated_since are monotonic marks maintained on every
+admission and completion. M2's readiness check reads them to evaluate a
+continuity condition at request time; sampling them on a background timer
+could not observe a window shorter than the sampling interval.
+"""
+
+from __future__ import annotations
+
+import threading
+import time
+from collections.abc import Callable
+from concurrent.futures import Future, ThreadPoolExecutor
+from types import TracebackType
+from typing import TypeVar
+
+from radar_service.errors import ServiceError
+
+T = TypeVar("T")
+
+
+class RenderQueue:
+    """A bounded worker pool with fail-fast admission."""
+
+    def __init__(self, *, workers: int, depth: int, timeout: float) -> None:
+        if workers < 1:
+            raise ValueError("workers must be >= 1")
+        if depth < 1:
+            raise ValueError("depth must be >= 1")
+        if timeout <= 0:
+            raise ValueError("timeout must be > 0")
+
+        self._workers = workers
+        self._depth = depth
+        self._timeout = timeout
+        # Total admitted work: in-flight plus waiting.
+        self._capacity = workers + depth
+
+        self._executor = ThreadPoolExecutor(
+            max_workers=workers, thread_name_prefix="radar-render"
+        )
+        self._slots = threading.Semaphore(self._capacity)
+        self._lock = threading.Lock()
+        self._admitted = 0
+        self._busy = 0
+        self._saturated_since: float | None = None
+        self._unsaturated_since: float | None = time.monotonic()
+
+    @property
+    def capacity(self) -> int:
+        return self._capacity
+
+    @property
+    def depth(self) -> int:
+        """Admitted work not yet complete."""
+        with self._lock:
+            return self._admitted
+
+    @property
+    def busy(self) -> int:
+        with self._lock:
+            return self._busy
+
+    @property
+    def saturated_since(self) -> float | None:
+        """Monotonic time the queue became full, or None if it is not."""
+        with self._lock:
+            return self._saturated_since
+
+    @property
+    def unsaturated_since(self) -> float | None:
+        """Monotonic time the queue stopped being full, or None if it is full."""
+        with self._lock:
+            return self._unsaturated_since
+
+    def submit(self, fn: Callable[[], T]) -> T:
+        """Run fn on a worker, waiting at most `timeout` for a slot.
+
+        Raises ServiceError("queue_full") if no slot frees in time.
+        """
+        if not self._slots.acquire(timeout=self._timeout):
+            raise ServiceError("queue_full", "render queue is saturated")
+
+        self._on_admit()
+        try:
+            future: Future[T] = self._executor.submit(self._run, fn)
+            return future.result()
+        finally:
+            self._on_release()
+            self._slots.release()
+
+    def _run(self, fn: Callable[[], T]) -> T:
+        with self._lock:
+            self._busy += 1
+        try:
+            return fn()
+        finally:
+            with self._lock:
+                self._busy -= 1
+
+    def _on_admit(self) -> None:
+        with self._lock:
+            self._admitted += 1
+            if self._admitted >= self._capacity and self._saturated_since is None:
+                self._saturated_since = time.monotonic()
+                self._unsaturated_since = None
+
+    def _on_release(self) -> None:
+        with self._lock:
+            self._admitted -= 1
+            if self._admitted < self._capacity and self._unsaturated_since is None:
+                self._unsaturated_since = time.monotonic()
+                self._saturated_since = None
+
+    def shutdown(self) -> None:
+        self._executor.shutdown(wait=True)
+
+    def __enter__(self) -> RenderQueue:
+        return self
+
+    def __exit__(
+        self,
+        exc_type: type[BaseException] | None,
+        exc: BaseException | None,
+        tb: TracebackType | None,
+    ) -> None:
+        self.shutdown()
+```
+
+- [ ] **Step 4: Run it to verify it passes**
+
+Run: `cd service && uv run pytest tests/test_renderqueue.py -v`
+Expected: PASS — 8 passed.
+
+These are timing tests. If one is flaky on a loaded machine, raise the `time.sleep` values — do **not** weaken an assertion about the concurrency bound or about `queue_full` being raised.
+
+- [ ] **Step 5: Full suite, lint, type-check**
+
+Run: `task test && task lint`
+Expected: all pass; mypy clean.
+
+- [ ] **Step 6: Commit**
+
+```bash
+git add service/src/radar_service/renderqueue.py service/tests/test_renderqueue.py
+git commit -m "feat(task-11): bounded render queue with fail-fast admission"
+```
+
+---
+
+### Task 12: Request orchestration
+
+The pipeline: validate → discover (TTL-cached) → cache lookup → queue → download → decode → render → cache. **Discovery must precede the cache lookup**, because scan identity is part of the cache key.
+
+**Files:**
+- Create: `service/src/radar_service/service.py`
+- Test: `service/tests/test_service.py`
+
+**Interfaces:**
+- Consumes: everything from Tasks 2–11.
+- Produces:
+  - `service.ScanRequest` — frozen dataclass: `site: str`, `source: str`, `product: str | None`, `fmt: str`, `opts: RenderOptions`.
+  - `service.ScanResponse` — frozen dataclass: `payload: bytes`, `metadata: Metadata`, `media_type: str`, `cache_hit: bool`.
+  - `service.RadarService(config, sources, cache, queue, clock=...)` with `serve(request) -> ScanResponse`.
+
+- [ ] **Step 1: Write the failing test**
+
+Create `service/tests/test_service.py`:
+
+```python
+from datetime import UTC, datetime, timedelta
+
+import pytest
+
+from radar_service.cache import PayloadCache
+from radar_service.config import Config
+from radar_service.errors import ServiceError
+from radar_service.model import DecodedScan, RenderOptions, ScanRef
+from radar_service.renderqueue import RenderQueue
+from radar_service.service import RadarService, ScanRequest
+from radar_service.sites import resolve
+
+WHEN = datetime(2026, 9, 18, 14, 32, 7, tzinfo=UTC)
+ATX = resolve("ATX")
+assert ATX is not None
+
+
+class FakeSource:
+    name = "l2"
+    products = frozenset({"base_reflectivity"})
+    default_product = "base_reflectivity"
+
+    def __init__(self) -> None:
+        self.latest_calls = 0
+        self.download_calls = 0
+        self.decode_calls = 0
+        self.identity = "vol-1"
+        self.ref_or_none: bool = True
+
+    def latest(self, site, product):
+        self.latest_calls += 1
+        if product not in self.products:
+            raise ServiceError("unsupported", "no")
+        if not self.ref_or_none:
+            return None
+        return ScanRef(
+            source="l2", site=site, product=product, requested_product=product,
+            identity=self.identity, scan_time=WHEN, uploaded_at=WHEN,
+            complete=True, locator=("k",),
+        )
+
+    def download(self, ref):
+        self.download_calls += 1
+        return b"raw"
+
+    def decode(self, raw, ref):
+        self.decode_calls += 1
+        return DecodedScan(
+            radar=object(), site=ref.site, source="l2", product=ref.product,
+            requested_product=ref.requested_product, scan_time=WHEN,
+            elevation_deg=0.48, vcp=35, field_name="reflectivity",
+            complete=True, uploaded_at=ref.uploaded_at,
+        )
+
+
+class FakeRenderer:
+    name = "png"
+    media_type = "image/png"
+    accepts_view_options = True
+
+    def __init__(self, payload: bytes = b"PNGDATA") -> None:
+        self.payload = payload
+        self.calls = 0
+
+    def render(self, scan, opts, config):
+        from radar_service.renderers.base import RenderResult
+
+        self.calls += 1
+        return RenderResult(payload=self.payload, bbox=[-1.0, -1.0, 1.0, 1.0])
+
+
+@pytest.fixture
+def parts():
+    config = Config(discovery_ttl_seconds=0)
+    source = FakeSource()
+    renderer = FakeRenderer()
+    cache = PayloadCache(max_bytes=10_000, max_entries=10)
+    queue = RenderQueue(workers=2, depth=4, timeout=2.0)
+    svc = RadarService(
+        config=config, sources={"l2": source}, cache=cache, queue=queue,
+        renderer_factory=lambda name: renderer,
+    )
+    yield svc, source, renderer, cache
+    queue.shutdown()
+
+
+def _req(**kw) -> ScanRequest:
+    base = dict(site="ATX", source="l2", product=None, fmt="png", opts=RenderOptions())
+    base.update(kw)
+    return ScanRequest(**base)
+
+
+def test_serves_a_render(parts) -> None:
+    svc, source, renderer, _cache = parts
+    resp = svc.serve(_req())
+    assert resp.payload == b"PNGDATA"
+    assert resp.media_type == "image/png"
+    assert resp.cache_hit is False
+    assert resp.metadata.site == "ATX"
+    assert renderer.calls == 1
+
+
+def test_unknown_site_is_rejected_before_any_s3_call(parts) -> None:
+    svc, source, _renderer, _cache = parts
+    with pytest.raises(ServiceError) as exc:
+        svc.serve(_req(site="ZZZ"))
+    assert exc.value.code == "unknown_site"
+    assert source.latest_calls == 0
+
+
+def test_icao_form_is_accepted(parts) -> None:
+    svc, _source, _renderer, _cache = parts
+    assert svc.serve(_req(site="KATX")).metadata.site == "ATX"
+
+
+def test_unknown_source_is_rejected(parts) -> None:
+    svc, _source, _renderer, _cache = parts
+    with pytest.raises(ServiceError) as exc:
+        svc.serve(_req(source="l9"))
+    assert exc.value.code == "unsupported"
+
+
+def test_no_recent_scan(parts) -> None:
+    svc, source, _renderer, _cache = parts
+    source.ref_or_none = False
+    with pytest.raises(ServiceError) as exc:
+        svc.serve(_req())
+    assert exc.value.code == "no_recent_scan"
+
+
+def test_second_identical_request_hits_the_cache(parts) -> None:
+    svc, source, renderer, _cache = parts
+    svc.serve(_req())
+    resp = svc.serve(_req())
+    assert resp.cache_hit is True
+    assert renderer.calls == 1
+    assert source.download_calls == 1
+
+
+def test_discovery_still_runs_on_a_cache_hit(parts) -> None:
+    """Scan identity is part of the key, so latest() must run every time."""
+    svc, source, _renderer, _cache = parts
+    svc.serve(_req())
+    svc.serve(_req())
+    assert source.latest_calls == 2
+
+
+def test_a_new_scan_identity_invalidates_the_cache(parts) -> None:
+    svc, source, renderer, _cache = parts
+    svc.serve(_req())
+    source.identity = "vol-2"
+    resp = svc.serve(_req())
+    assert resp.cache_hit is False
+    assert renderer.calls == 2
+
+
+def test_render_options_are_part_of_the_cache_key(parts) -> None:
+    svc, _source, renderer, _cache = parts
+    svc.serve(_req(opts=RenderOptions(width=600)))
+    svc.serve(_req(opts=RenderOptions(width=900)))
+    assert renderer.calls == 2
+
+
+def test_data_age_is_recomputed_on_a_cache_hit(parts) -> None:
+    svc, _source, _renderer, _cache = parts
+    first = svc.serve(_req())
+    second = svc.serve(_req())
+    assert second.cache_hit is True
+    assert second.metadata.data_age_seconds >= first.metadata.data_age_seconds
+
+
+def test_data_age_is_clamped_at_zero(parts) -> None:
+    svc, source, _renderer, _cache = parts
+    # Uploaded "in the future" relative to the clock: NTP skew, not an error.
+    svc._clock = lambda: WHEN - timedelta(seconds=5)  # type: ignore[attr-defined]
+    assert svc.serve(_req()).metadata.data_age_seconds == 0.0
+
+
+def test_oversized_payload_is_rejected_and_not_cached(parts) -> None:
+    svc, _source, renderer, cache = parts
+    renderer.payload = b"x" * 200
+    svc._config = Config(discovery_ttl_seconds=0, max_payload_bytes=100)  # type: ignore[attr-defined]
+    with pytest.raises(ServiceError) as exc:
+        svc.serve(_req())
+    assert exc.value.code == "internal"
+    assert cache.entry_count == 0
+
+
+def test_png_only_options_are_rejected_for_geojson(parts) -> None:
+    svc, _source, _renderer, _cache = parts
+    svc._renderer_factory = lambda name: type(  # type: ignore[attr-defined]
+        "R", (), {"name": "geojson", "media_type": "application/geo+json",
+                  "accepts_view_options": False,
+                  "render": lambda self, s, o, c: None}
+    )()
+    with pytest.raises(ServiceError) as exc:
+        svc.serve(_req(fmt="geojson", opts=RenderOptions(width=600)))
+    assert exc.value.code == "unsupported"
+
+
+def test_default_product_is_used_when_none_is_given(parts) -> None:
+    svc, source, _renderer, _cache = parts
+    assert svc.serve(_req(product=None)).metadata.product == "base_reflectivity"
+
+
+def test_discovery_is_ttl_cached(parts) -> None:
+    svc, source, _renderer, _cache = parts
+    svc._config = Config(discovery_ttl_seconds=60)  # type: ignore[attr-defined]
+    svc.serve(_req())
+    svc.serve(_req())
+    assert source.latest_calls == 1
+```
+
+- [ ] **Step 2: Run it to verify it fails**
+
+Run: `cd service && uv run pytest tests/test_service.py -v`
+Expected: FAIL — `ModuleNotFoundError: No module named 'radar_service.service'`.
+
+- [ ] **Step 3: Implement `service.py`**
+
+```python
+"""Request orchestration: validate, discover, cache, queue, render.
+
+Ordering matters and is not arbitrary. Scan identity is part of the cache key,
+so source.latest() must run BEFORE the cache lookup -- the lookup is
+impossible without it. Discovery is therefore TTL-cached in its own right, so
+a repeated request does not pay a full listing every time.
+
+Cache hits bypass the render queue entirely: they are cheap, and that keeps a
+hot site being served at full speed while the miss path is saturated.
+"""
+
+from __future__ import annotations
+
+import threading
+import time
+from collections.abc import Callable
+from dataclasses import dataclass
+from datetime import UTC, datetime
+
+from radar_service.cache import PayloadCache
+from radar_service.config import Config
+from radar_service.errors import ServiceError
+from radar_service.model import DecodedScan, Metadata, RenderOptions, ScanRef
+from radar_service.renderers import DEFAULT_RENDERER, RENDERER_NAMES, Renderer, get_renderer
+from radar_service.renderqueue import RenderQueue
+from radar_service.sites import Site, resolve
+from radar_service.sources import DEFAULT_SOURCE, SOURCE_NAMES, Source
+from radar_service.version import VERSION
+
+
+@dataclass(frozen=True)
+class ScanRequest:
+    site: str
+    source: str
+    product: str | None
+    fmt: str
+    opts: RenderOptions
+
+
+@dataclass(frozen=True)
+class ScanResponse:
+    payload: bytes
+    metadata: Metadata
+    media_type: str
+    cache_hit: bool
+
+
+@dataclass
+class _Discovered:
+    ref: ScanRef | None
+    at: float
+
+
+class RadarService:
+    """One request in, one rendered payload out."""
+
+    def __init__(
+        self,
+        *,
+        config: Config,
+        sources: dict[str, Source],
+        cache: PayloadCache,
+        queue: RenderQueue,
+        renderer_factory: Callable[[str], Renderer] = get_renderer,
+        clock: Callable[[], datetime] = lambda: datetime.now(UTC),
+    ) -> None:
+        self._config = config
+        self._sources = sources
+        self._cache = cache
+        self._queue = queue
+        self._renderer_factory = renderer_factory
+        self._clock = clock
+        self._discovery: dict[tuple[str, str, str], _Discovered] = {}
+        self._discovery_lock = threading.Lock()
+
+    def serve(self, request: ScanRequest) -> ScanResponse:
+        site = self._resolve_site(request.site)
+        source = self._resolve_source(request.source)
+        renderer = self._resolve_renderer(request.fmt)
+        product = request.product or source.default_product
+        self._reject_unsupported_options(renderer, request.opts)
+
+        ref = self._discover(source, site, product)
+        if ref is None:
+            raise ServiceError(
+                "no_recent_scan", f"no recent {source.name} scan for {site.code}"
+            )
+
+        key = _cache_key(ref, request.fmt, request.opts)
+        cached = self._cache.get(key)
+        if cached is not None:
+            payload, metadata = cached
+            return ScanResponse(
+                payload=payload,
+                # Recompute age so a cached response reports current freshness,
+                # not the freshness at the time of the original render.
+                metadata=_with_age(metadata, self._data_age(ref)),
+                media_type=renderer.media_type,
+                cache_hit=True,
+            )
+
+        def work() -> tuple[bytes, list[float] | None, DecodedScan]:
+            raw = source.download(ref)
+            scan = source.decode(raw, ref)
+            result = renderer.render(scan, request.opts, self._config)
+            return result.payload, result.bbox, scan
+
+        payload, bbox, scan = self._queue.submit(work)
+
+        if len(payload) > self._config.max_payload_bytes:
+            # Reject rather than truncate, and never cache it.
+            raise ServiceError("internal", "rendered payload exceeds the configured limit")
+
+        metadata = Metadata.from_scan(
+            scan,
+            fmt=renderer.name,
+            bbox=bbox,
+            data_age_seconds=self._data_age(ref),
+            service_version=VERSION,
+        )
+        self._cache.set(key, payload, metadata)
+        return ScanResponse(
+            payload=payload,
+            metadata=metadata,
+            media_type=renderer.media_type,
+            cache_hit=False,
+        )
+
+    def _resolve_site(self, value: str) -> Site:
+        site = resolve(value)
+        if site is None:
+            raise ServiceError("unknown_site", "unknown radar site")
+        return site
+
+    def _resolve_source(self, name: str) -> Source:
+        if name not in SOURCE_NAMES:
+            raise ServiceError("unsupported", f"source must be one of {list(SOURCE_NAMES)}")
+        source = self._sources.get(name)
+        if source is None:
+            raise ServiceError("unsupported", f"source {name!r} is not configured")
+        return source
+
+    def _resolve_renderer(self, name: str) -> Renderer:
+        if name not in RENDERER_NAMES:
+            raise ServiceError("unsupported", f"format must be one of {list(RENDERER_NAMES)}")
+        return self._renderer_factory(name)
+
+    @staticmethod
+    def _reject_unsupported_options(renderer: Renderer, opts: RenderOptions) -> None:
+        """Fail loud rather than silently ignoring a caller's options."""
+        if renderer.accepts_view_options:
+            return
+        default = RenderOptions()
+        if opts != default:
+            raise ServiceError(
+                "unsupported",
+                f"render options are not supported for format {renderer.name!r}",
+            )
+
+    def _discover(self, source: Source, site: Site, product: str) -> ScanRef | None:
+        ttl = self._config.discovery_ttl_seconds
+        key = (source.name, site.code, product)
+        now = time.monotonic()
+
+        if ttl > 0:
+            with self._discovery_lock:
+                hit = self._discovery.get(key)
+                if hit is not None and now - hit.at < ttl:
+                    return hit.ref
+
+        ref = source.latest(site, product)
+
+        if ttl > 0:
+            with self._discovery_lock:
+                self._discovery[key] = _Discovered(ref=ref, at=now)
+        return ref
+
+    def _data_age(self, ref: ScanRef) -> float:
+        """Seconds since the scan was uploaded, clamped at zero.
+
+        Clamping absorbs sub-second NTP skew between the local clock and S3's:
+        a negative age would be honest but useless.
+        """
+        return max(0.0, (self._clock() - ref.uploaded_at).total_seconds())
+
+
+def _cache_key(ref: ScanRef, fmt: str, opts: RenderOptions) -> str:
+    """Identity of one rendered payload.
+
+    `encoding` is deliberately absent: it is a transport concern applied on
+    the way out, so raw and base64 requests share one cached payload.
+    """
+    center = (
+        "-" if opts.center_lat is None else f"{opts.center_lat:.3f}",
+        "-" if opts.center_lon is None else f"{opts.center_lon:.3f}",
+    )
+    return "|".join(
+        [
+            ref.source,
+            ref.site.code,
+            ref.product,
+            fmt,
+            ref.identity,
+            f"{opts.width}x{opts.height}",
+            f"r{opts.range_km:.1f}",
+            f"c{center[0]},{center[1]}",
+        ]
+    )
+
+
+def _with_age(metadata: Metadata, age: float) -> Metadata:
+    from dataclasses import replace
+
+    return replace(metadata, data_age_seconds=age)
+
+
+def build_service(config: Config) -> RadarService:
+    """Wire a service from configuration."""
+    from radar_service.sources import build_sources
+
+    return RadarService(
+        config=config,
+        sources=build_sources(config),
+        cache=PayloadCache(
+            max_bytes=config.cache_max_bytes, max_entries=config.cache_max_entries
+        ),
+        queue=RenderQueue(
+            workers=config.render_workers,
+            depth=config.render_queue_depth,
+            timeout=config.render_queue_timeout,
+        ),
+    )
+
+
+__all__ = [
+    "DEFAULT_RENDERER",
+    "DEFAULT_SOURCE",
+    "RadarService",
+    "ScanRequest",
+    "ScanResponse",
+    "build_service",
+]
+```
+
+- [ ] **Step 4: Run it to verify it passes**
+
+Run: `cd service && uv run pytest tests/test_service.py -v`
+Expected: PASS — 15 passed.
+
+- [ ] **Step 5: Full suite, lint, type-check**
+
+Run: `task test && task lint`
+Expected: all pass; mypy clean.
+
+- [ ] **Step 6: Commit**
+
+```bash
+git add service/src/radar_service/service.py service/tests/test_service.py
+git commit -m "feat(task-12): request orchestration with discovery-first cache keys"
+```
+
+---
+
+### Task 13: The HTTP wire contract
+
+`GET /v1/scan/{site}` and `GET /health`. This task proves the full 2×2 matrix end to end over HTTP.
+
+**Files:**
+- Create: `service/src/radar_service/app.py`
+- Create: `service/src/radar_service/main.py`
+- Test: `service/tests/test_app.py`
+
+**Interfaces:**
+- Consumes: everything from Tasks 2–12.
+- Produces: `app.build_app(config=None, service=None) -> FastAPI`; `main.run() -> None`.
+
+- [ ] **Step 1: Write the failing test**
+
+Create `service/tests/test_app.py`:
+
+```python
+import base64
+import json
+
+import pytest
+from fastapi.testclient import TestClient
+
+from radar_service.app import build_app
+from radar_service.config import Config
+from radar_service.errors import ServiceError
+from radar_service.model import Metadata, RenderOptions
+from radar_service.service import ScanResponse
+from datetime import UTC, datetime
+
+WHEN = datetime(2026, 9, 18, 14, 32, 7, tzinfo=UTC)
+
+
+class FakeService:
+    def __init__(self) -> None:
+        self.error: ServiceError | None = None
+        self.last_request = None
+        self.payload = b"\x89PNG\r\n\x1a\nDATA"
+        self.media_type = "image/png"
+        self.fmt = "png"
+
+    def serve(self, request):
+        self.last_request = request
+        if self.error is not None:
+            raise self.error
+        meta = Metadata(
+            site="ATX", icao="KATX", source=request.source,
+            product="base_reflectivity", requested_product="base_reflectivity",
+            fmt=self.fmt, scan_time=WHEN, elevation_deg=0.48, vcp=35,
+            bbox=[-1.0, -1.0, 1.0, 1.0], data_age_seconds=12.5,
+            complete=True, service_version="test",
+        )
+        return ScanResponse(
+            payload=self.payload, metadata=meta,
+            media_type=self.media_type, cache_hit=False,
+        )
+
+
+@pytest.fixture
+def client_and_service():
+    svc = FakeService()
+    app = build_app(config=Config(), service=svc)
+    with TestClient(app) as client:
+        yield client, svc
+
+
+def test_health_is_liveness_only(client_and_service) -> None:
+    client, _svc = client_and_service
+    resp = client.get("/health")
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["status"] == "ok"
+    assert "version" in body
+
+
+def test_raw_png_returns_image_bytes_with_a_metadata_header(client_and_service) -> None:
+    client, svc = client_and_service
+    resp = client.get("/v1/scan/ATX")
+    assert resp.status_code == 200
+    assert resp.headers["content-type"] == "image/png"
+    assert resp.content == svc.payload
+    meta = json.loads(resp.headers["x-radar-metadata"])
+    assert meta["site"] == "ATX"
+    assert meta["icao"] == "KATX"
+    assert meta["vcp"] == 35
+    assert meta["scan_time"].endswith("Z")
+
+
+def test_metadata_header_is_single_line(client_and_service) -> None:
+    client, _svc = client_and_service
+    assert "\n" not in client.get("/v1/scan/ATX").headers["x-radar-metadata"]
+
+
+def test_base64_encoding_returns_a_json_envelope(client_and_service) -> None:
+    client, svc = client_and_service
+    resp = client.get("/v1/scan/ATX", params={"encoding": "base64"})
+    assert resp.status_code == 200
+    assert resp.headers["content-type"].startswith("application/json")
+    body = resp.json()
+    assert base64.b64decode(body["data"]) == svc.payload
+    assert body["metadata"]["site"] == "ATX"
+    assert "x-radar-metadata" in resp.headers
+
+
+def test_geojson_raw_uses_the_geo_json_media_type(client_and_service) -> None:
+    client, svc = client_and_service
+    svc.payload = b'{"type":"FeatureCollection","features":[]}'
+    svc.media_type = "application/geo+json"
+    svc.fmt = "geojson"
+    resp = client.get("/v1/scan/ATX", params={"format": "geojson"})
+    assert resp.status_code == 200
+    assert resp.headers["content-type"] == "application/geo+json"
+    assert json.loads(resp.content)["type"] == "FeatureCollection"
+
+
+def test_defaults_are_l2_png_raw(client_and_service) -> None:
+    client, svc = client_and_service
+    client.get("/v1/scan/ATX")
+    assert svc.last_request.source == "l2"
+    assert svc.last_request.fmt == "png"
+    assert svc.last_request.product is None
+
+
+def test_query_parameters_reach_the_service(client_and_service) -> None:
+    client, svc = client_and_service
+    client.get(
+        "/v1/scan/TLX",
+        params={
+            "source": "l3", "product": "N0B", "format": "geojson",
+        },
+    )
+    assert svc.last_request.site == "TLX"
+    assert svc.last_request.source == "l3"
+    assert svc.last_request.product == "N0B"
+    assert svc.last_request.fmt == "geojson"
+
+
+def test_png_options_are_forwarded(client_and_service) -> None:
+    client, svc = client_and_service
+    client.get(
+        "/v1/scan/ATX",
+        params={"width": 600, "height": 650, "range_km": 200,
+                "center_lat": 47.5, "center_lon": -122.3},
+    )
+    opts = svc.last_request.opts
+    assert opts.width == 600
+    assert opts.height == 650
+    assert opts.range_km == 200.0
+    assert opts.center_lat == 47.5
+    assert opts.center_lon == -122.3
+
+
+@pytest.mark.parametrize(
+    ("code", "status"),
+    [
+        ("unknown_site", 400),
+        ("unsupported", 400),
+        ("no_recent_scan", 404),
+        ("decode_failed", 502),
+        ("queue_full", 503),
+        ("internal", 500),
+    ],
+)
+def test_every_error_code_maps_to_its_status(client_and_service, code, status) -> None:
+    client, svc = client_and_service
+    svc.error = ServiceError(code, "detail text")
+    resp = client.get("/v1/scan/ATX")
+    assert resp.status_code == status
+    assert resp.json() == {"error": code, "detail": "detail text"}
+
+
+def test_queue_full_carries_retry_after(client_and_service) -> None:
+    client, svc = client_and_service
+    svc.error = ServiceError("queue_full", "saturated")
+    resp = client.get("/v1/scan/ATX")
+    assert resp.status_code == 503
+    assert resp.headers["retry-after"] == "2"
+
+
+def test_unexpected_exception_becomes_internal_without_leaking(client_and_service) -> None:
+    client, svc = client_and_service
+
+    def boom(_request):
+        raise RuntimeError("s3://secret-bucket/key exploded")
+
+    svc.serve = boom  # type: ignore[assignment]
+    resp = client.get("/v1/scan/ATX")
+    assert resp.status_code == 500
+    assert resp.json()["error"] == "internal"
+    assert "secret-bucket" not in resp.text
+
+
+@pytest.mark.parametrize(
+    "params",
+    [
+        {"source": "l9"},
+        {"format": "jpeg"},
+        {"encoding": "rot13"},
+        {"width": 10},
+        {"width": 99999},
+        {"range_km": 1},
+        {"range_km": 9999},
+        {"center_lat": 200},
+        {"center_lon": -500},
+    ],
+)
+def test_out_of_range_parameters_are_rejected(client_and_service, params) -> None:
+    client, _svc = client_and_service
+    resp = client.get("/v1/scan/ATX", params=params)
+    assert resp.status_code in (400, 422)
+
+
+def test_unknown_route_is_404(client_and_service) -> None:
+    client, _svc = client_and_service
+    assert client.get("/v1/nope").status_code == 404
+```
+
+Add a second, real end-to-end module `service/tests/test_matrix.py` that exercises all four cells against the fixtures through a real `RadarService` with a stub source, since `test_app.py` uses a fake service:
+
+```python
+import gzip
+import json
+from datetime import UTC, datetime
+from pathlib import Path
+
+import pytest
+from fastapi.testclient import TestClient
+
+from radar_service.app import build_app
+from radar_service.cache import PayloadCache
+from radar_service.config import Config
+from radar_service.model import ScanRef
+from radar_service.renderqueue import RenderQueue
+from radar_service.service import RadarService
+from radar_service.sites import resolve
+
+FIXTURES = Path(__file__).parent / "fixtures"
+WHEN = datetime(2026, 9, 18, 14, 32, 7, tzinfo=UTC)
+
+
+class StubSource:
+    """A real decoder over a committed fixture, with S3 replaced by a file."""
+
+    def __init__(self, name: str, site_code: str, product: str, raw: bytes, decoder) -> None:
+        self.name = name
+        self.products = frozenset({product})
+        self.default_product = product
+        self._site = resolve(site_code)
+        self._raw = raw
+        self._decoder = decoder
+
+    def latest(self, site, product):
+        return ScanRef(
+            source=self.name, site=site, product=product, requested_product=product,
+            identity="fixture", scan_time=WHEN, uploaded_at=WHEN,
+            complete=True, locator=("fixture",),
+        )
+
+    def download(self, ref):
+        return self._raw
+
+    def decode(self, raw, ref):
+        return self._decoder.decode(raw, ref)
+
+
+@pytest.fixture
+def matrix_client():
+    from radar_service.sources.level2 import Level2Source
+    from radar_service.sources.level3 import Level3Source
+
+    l2_raw = gzip.decompress((FIXTURES / "KATX_test.ar2v.gz").read_bytes())
+    l3_raw = (FIXTURES / "TLX_N0B.nids").read_bytes()
+
+    sources = {
+        "l2": StubSource(
+            "l2", "ATX", "base_reflectivity", l2_raw,
+            Level2Source(bucket="b", region="us-east-1", client=object()),
+        ),
+        "l3": StubSource(
+            "l3", "TLX", "N0B", l3_raw,
+            Level3Source(bucket="b", region="us-east-1", client=object()),
+        ),
+    }
+    config = Config(discovery_ttl_seconds=0)
+    queue = RenderQueue(workers=2, depth=4, timeout=30.0)
+    svc = RadarService(
+        config=config, sources=sources,
+        cache=PayloadCache(max_bytes=200_000_000, max_entries=32), queue=queue,
+    )
+    with TestClient(build_app(config=config, service=svc)) as client:
+        yield client
+    queue.shutdown()
+
+
+@pytest.mark.parametrize(
+    ("site", "source", "product", "fmt", "content_type", "magic"),
+    [
+        ("ATX", "l2", "base_reflectivity", "png", "image/png", b"\x89PNG"),
+        ("ATX", "l2", "base_reflectivity", "geojson", "application/geo+json", b'{"'),
+        ("TLX", "l3", "N0B", "png", "image/png", b"\x89PNG"),
+        ("TLX", "l3", "N0B", "geojson", "application/geo+json", b'{"'),
+    ],
+)
+def test_every_matrix_cell_serves_over_http(
+    matrix_client, site, source, product, fmt, content_type, magic
+) -> None:
+    resp = matrix_client.get(
+        f"/v1/scan/{site}",
+        params={"source": source, "product": product, "format": fmt},
+    )
+    assert resp.status_code == 200, resp.text
+    assert resp.headers["content-type"] == content_type
+    assert resp.content.startswith(magic)
+
+    meta = json.loads(resp.headers["x-radar-metadata"])
+    assert meta["site"] == site
+    assert meta["source"] == source
+    assert meta["format"] == fmt
+    assert isinstance(meta["vcp"], int)
+    assert meta["bbox"] is not None
+
+
+def test_png_options_rejected_on_the_geojson_path(matrix_client) -> None:
+    resp = matrix_client.get(
+        "/v1/scan/ATX", params={"format": "geojson", "width": 600}
+    )
+    assert resp.status_code == 400
+    assert resp.json()["error"] == "unsupported"
+
+
+def test_icao_and_lowercase_both_resolve(matrix_client) -> None:
+    for value in ("KATX", "katx", "atx"):
+        resp = matrix_client.get(f"/v1/scan/{value}")
+        assert resp.status_code == 200, value
+        assert json.loads(resp.headers["x-radar-metadata"])["site"] == "ATX"
+```
+
+- [ ] **Step 2: Run both to verify they fail**
+
+Run: `cd service && uv run pytest tests/test_app.py tests/test_matrix.py -v`
+Expected: FAIL — `ModuleNotFoundError: No module named 'radar_service.app'`.
+
+- [ ] **Step 3: Implement `app.py`**
+
+```python
+"""HTTP surface: the v1 wire contract.
+
+Raw is the default encoding -- the payload is returned under its own media
+type with metadata in a header -- because it drops base64's 33% inflation on
+every PNG and lets a proxying caller stream a multi-megabyte GeoJSON body
+straight through without re-wrapping it. base64 is available for callers that
+want one JSON shape.
+"""
+
+from __future__ import annotations
+
+import base64
+import logging
+from typing import Any, Protocol
+
+from fastapi import FastAPI, Query, Request
+from fastapi.responses import JSONResponse, Response
+
+from radar_service.config import Config
+from radar_service.errors import STATUS_FOR_CODE, ServiceError
+from radar_service.model import (
+    DEFAULT_HEIGHT,
+    DEFAULT_RANGE_KM,
+    DEFAULT_RANGE_MAX_KM,
+    DEFAULT_RANGE_MIN_KM,
+    DEFAULT_WIDTH,
+    RenderOptions,
+)
+from radar_service.renderers import DEFAULT_RENDERER
+from radar_service.service import ScanRequest, ScanResponse, build_service
+from radar_service.sources import DEFAULT_SOURCE
+from radar_service.version import VERSION
+
+_LOG = logging.getLogger("radar.app")
+
+# Seconds. Small because a saturated queue drains in seconds, and the Go
+# client honours integer Retry-After only.
+_RETRY_AFTER_QUEUE_FULL = "2"
+
+
+class _Servable(Protocol):
+    def serve(self, request: ScanRequest) -> ScanResponse: ...
+
+
+def build_app(
+    config: Config | None = None, service: _Servable | None = None
+) -> FastAPI:
+    cfg = config if config is not None else Config.from_env()
+    svc: _Servable = service if service is not None else build_service(cfg)
+
+    app = FastAPI(title="radar", version=VERSION, docs_url=None, redoc_url=None)
+    app.state.config = cfg
+    app.state.service = svc
+
+    @app.get("/health")
+    async def health() -> dict[str, str]:
+        """Liveness only. Touches no dependency and performs no I/O."""
+        return {"status": "ok", "version": VERSION}
+
+    @app.get("/v1/scan/{site}")
+    async def scan(
+        request: Request,
+        site: str,
+        source: str = Query(DEFAULT_SOURCE),
+        product: str | None = Query(None, max_length=32),
+        format: str = Query(DEFAULT_RENDERER),  # noqa: A002 - wire contract name
+        encoding: str = Query("raw"),
+        width: int = Query(DEFAULT_WIDTH, ge=200, le=4000),
+        height: int = Query(DEFAULT_HEIGHT, ge=200, le=4000),
+        range_km: float = Query(
+            DEFAULT_RANGE_KM, ge=DEFAULT_RANGE_MIN_KM, le=DEFAULT_RANGE_MAX_KM
+        ),
+        center_lat: float | None = Query(None, ge=-90.0, le=90.0),
+        center_lon: float | None = Query(None, ge=-180.0, le=180.0),
+    ) -> Response:
+        if encoding not in ("raw", "base64"):
+            return _error(ServiceError("unsupported", "encoding must be raw or base64"))
+
+        scan_request = ScanRequest(
+            site=site,
+            source=source,
+            product=product,
+            fmt=format,
+            opts=RenderOptions(
+                width=width,
+                height=height,
+                range_km=range_km,
+                center_lat=center_lat,
+                center_lon=center_lon,
+            ),
+        )
+
+        try:
+            result = request.app.state.service.serve(scan_request)
+        except ServiceError as exc:
+            return _error(exc)
+        except Exception:
+            # Never leak the underlying message: it can carry bucket names
+            # and keys. Log it server-side instead.
+            _LOG.exception("unhandled error serving %s", site)
+            return _error(ServiceError("internal", "internal error"))
+
+        header = result.metadata.to_header()
+        if encoding == "base64":
+            return JSONResponse(
+                status_code=200,
+                content={
+                    "data": base64.b64encode(result.payload).decode("ascii"),
+                    "metadata": result.metadata.to_dict(),
+                },
+                headers={"X-Radar-Metadata": header},
+            )
+        return Response(
+            content=result.payload,
+            media_type=result.media_type,
+            headers={"X-Radar-Metadata": header},
+        )
+
+    return app
+
+
+def _error(exc: ServiceError) -> JSONResponse:
+    headers: dict[str, str] = {}
+    if exc.code == "queue_full":
+        headers["Retry-After"] = _RETRY_AFTER_QUEUE_FULL
+    return JSONResponse(
+        status_code=STATUS_FOR_CODE[exc.code],
+        content={"error": exc.code, "detail": exc.detail},
+        headers=headers,
+    )
+
+
+__all__ = ["build_app"]
+```
+
+- [ ] **Step 4: Implement `main.py`**
+
+```python
+"""Process entry point."""
+
+from __future__ import annotations
+
+import logging
+import os
+
+os.environ.setdefault("MPLBACKEND", "Agg")
+
+import uvicorn  # noqa: E402
+
+from radar_service.app import build_app  # noqa: E402
+from radar_service.config import Config  # noqa: E402
+
+
+def run() -> None:
+    config = Config.from_env()
+    logging.basicConfig(level=config.log_level)
+    # Single worker: the cache and the render queue are in-process state.
+    uvicorn.run(
+        build_app(config),
+        host="0.0.0.0",  # noqa: S104 - container-facing listener
+        port=config.port,
+        workers=1,
+        limit_concurrency=512,
+    )
+```
+
+- [ ] **Step 5: Run both test modules to verify they pass**
+
+Run: `cd service && uv run pytest tests/test_app.py tests/test_matrix.py -v`
+Expected: PASS. `test_every_matrix_cell_serves_over_http` has four cases and all four must pass — that is this milestone's deliverable.
+
+- [ ] **Step 6: Boot the service and verify by hand**
+
+Run:
+```bash
+cd service && uv run radar-service &
+sleep 20
+curl -fsS localhost:8080/health
+curl -fsS -D /tmp/radar-headers.txt "localhost:8080/v1/scan/ATX?source=l2&format=png" -o /tmp/radar.png
+grep -i x-radar-metadata /tmp/radar-headers.txt
+file /tmp/radar.png
+kill %1
+```
+Expected: `/health` returns `{"status":"ok","version":"development"}`; the header line is present and is single-line JSON; `file` reports `PNG image data`.
+
+This step hits the real NOAA bucket. If it fails with `no_recent_scan`, try a different site before concluding anything is broken — not every radar has a recent volume at every moment. Record the outcome in the report either way.
+
+- [ ] **Step 7: Full suite, lint, type-check**
+
+Run: `task test && task lint`
+Expected: all pass; mypy clean.
+
+- [ ] **Step 8: Commit**
+
+```bash
+git add service/src/radar_service/app.py service/src/radar_service/main.py \
+        service/tests/test_app.py service/tests/test_matrix.py
+git commit -m "feat(task-13): v1 wire contract serving the full source x format matrix"
+```
+
+---
+
+## Parked gate findings
+
+_(Populated by the plan gate. Empty until then.)_

@@ -571,13 +571,13 @@
   },
   {
     "code": "KJK",
-    "icao": "KKJK",
+    "icao": "RKJK",
     "lat": 35.924167,
     "lon": 126.622222
   },
   {
     "code": "KSG",
-    "icao": "KKSG",
+    "icao": "RKSG",
     "lat": 37.207569,
     "lon": 127.285561
   },
@@ -763,7 +763,7 @@
   },
   {
     "code": "ODN",
-    "icao": "KODN",
+    "icao": "RODN",
     "lat": 26.3078,
     "lon": 127.903469
   },

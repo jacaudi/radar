@@ -15,9 +15,9 @@ def test_every_site_has_a_four_char_icao() -> None:
         assert len(s.code) == 3, s
 
 
-def test_exactly_thirteen_sites_are_not_k_prefixed() -> None:
+def test_exactly_sixteen_sites_are_not_k_prefixed() -> None:
     non_k = [s for s in sites.all_sites() if not s.icao.startswith("K")]
-    assert len(non_k) == 13
+    assert len(non_k) == 16
     assert {s.icao for s in non_k} == {
         "PABC",
         "PACG",
@@ -32,6 +32,9 @@ def test_exactly_thirteen_sites_are_not_k_prefixed() -> None:
         "PHMO",
         "PHWA",
         "TJUA",
+        "RKJK",
+        "RKSG",
+        "RODN",
     }
 
 

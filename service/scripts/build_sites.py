@@ -18,7 +18,21 @@ import sys
 from pathlib import Path
 
 # Sites whose ICAO is not "K" + code. Verified against the WSR-88D network:
-# PA** Alaska, PH** Hawaii, PGUA Guam, TJUA Puerto Rico.
+# PA** Alaska, PH** Hawaii, PGUA Guam, TJUA Puerto Rico, RK** South Korea,
+# RODN Okinawa.
+#
+# The "K" + code fallback below cannot detect a WRONG guess: it produces a
+# syntactically valid 4-char ICAO for any 3-char code, so a missing entry here
+# is silently served as a nonexistent site rather than failing loudly. The
+# three overseas DoD sites were caught exactly that way -- KJK/KSG/ODN were
+# emitted as KKJK/KKSG/KODN, which are not real. Verification method, for
+# anyone adding a site: list the code's prefix in the Level II chunks bucket
+# anonymously and confirm objects exist --
+#   aws s3 ls --no-sign-request s3://unidata-nexrad-level2-chunks/RKJK/
+# RKJK and RKSG return live volumes; KKJK and KKSG are empty. RODN is empty in
+# that bucket at the time of writing (Kadena reports Level III but not Level II
+# chunks), and is entered here from its published ICAO rather than from bucket
+# evidence.
 ICAO_EXCEPTIONS: dict[str, str] = {
     "ABC": "PABC",
     "ACG": "PACG",
@@ -33,6 +47,9 @@ ICAO_EXCEPTIONS: dict[str, str] = {
     "HMO": "PHMO",
     "HWA": "PHWA",
     "JUA": "TJUA",
+    "KJK": "RKJK",
+    "KSG": "RKSG",
+    "ODN": "RODN",
 }
 
 _ROW = re.compile(

@@ -1,5 +1,6 @@
 import threading
 from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
 
 import pytest
 from botocore.exceptions import ClientError
@@ -16,6 +17,19 @@ from radar_service.sources.level3 import Level3Source
 WHEN = datetime(2026, 9, 18, 14, 32, 7, tzinfo=UTC)
 ATX = resolve("ATX")
 assert ATX is not None
+
+
+def fake_radar(range_km=(50.0, 150.0, 250.0), value=40.0):
+    """The smallest thing rangeclip.clip_to_range can operate on.
+
+    One ray, one gate per listed range, every gate carrying a finite dBZ.
+    """
+    import numpy as np
+
+    return SimpleNamespace(
+        fields={"reflectivity": {"data": np.ma.array([[value] * len(range_km)])}},
+        range={"data": np.array([r * 1000.0 for r in range_km])},
+    )
 
 
 class FakeSource:
@@ -68,7 +82,7 @@ class FakeSource:
     def decode(self, raw, ref):
         self.decode_calls += 1
         return DecodedScan(
-            radar=object(),
+            radar=fake_radar(),
             site=ref.site,
             source="l2",
             product=ref.product,
@@ -80,6 +94,23 @@ class FakeSource:
             complete=True,
             uploaded_at=ref.uploaded_at,
         )
+
+
+class RecordingRenderer:
+    """Keeps the scan it was handed, so a test can inspect what reached it."""
+
+    name = "png"
+    media_type = "image/png"
+    accepts_view_options = True
+
+    def __init__(self) -> None:
+        self.scan = None
+
+    def render(self, scan, opts, config):
+        from radar_service.renderers.base import RenderResult
+
+        self.scan = scan
+        return RenderResult(payload=b"PNGDATA", bbox=None)
 
 
 class FakeRenderer:
@@ -589,3 +620,32 @@ def test_concurrent_discovery_misses_for_one_key_coalesce_to_a_single_latest_cal
         assert not t.is_alive()
 
     assert calls["n"] == 1, f"expected a single latest() call, got {calls['n']}"
+
+
+def test_gates_beyond_the_range_limit_never_reach_the_renderer() -> None:
+    """RANGE_LIMIT_KM is applied between decode and render, for every format."""
+    import numpy as np
+
+    renderer = RecordingRenderer()
+    svc = RadarService(
+        config=Config(discovery_ttl_seconds=0, range_limit_km=200.0),
+        sources={"l2": FakeSource()},
+        cache=PayloadCache(max_bytes=10_000, max_entries=10),
+        queue=RenderQueue(workers=2, depth=4, timeout=2.0),
+        renderer_factory=lambda name: renderer,
+    )
+
+    svc.serve(
+        ScanRequest(
+            site="ATX",
+            source="l2",
+            product=None,
+            fmt="png",
+            opts=RenderOptions(),
+            supplied_png_params=frozenset(),
+        )
+    )
+
+    seen = renderer.scan.radar.fields["reflectivity"]["data"]
+    # Gates sit at 50, 150 and 250 km; only the last is past the 200 km limit.
+    assert list(np.ma.getmaskarray(seen)[0]) == [False, False, True]

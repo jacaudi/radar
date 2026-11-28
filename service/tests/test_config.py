@@ -26,10 +26,12 @@ def test_defaults() -> None:
     assert cfg.cache_max_bytes == 268435456
     assert cfg.cache_max_entries == 256
     assert cfg.geojson_decimate == 1
-    assert cfg.geojson_dbz_levels == (5, 80, 5)
+    assert cfg.geojson_dbz_levels == (15, 80, 5)
     assert cfg.render_workers >= 1
     assert cfg.render_queue_depth == 2 * cfg.render_workers
     assert cfg.render_queue_timeout == 10.0
+    assert cfg.range_limit_km == 230.0
+    assert cfg.geojson_min_dbz == 15.0
 
 
 def test_env_overrides(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -98,7 +100,7 @@ def test_invalid_config_refuses_to_start(
 def test_dbz_levels_are_exclusive_of_stop(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("GEOJSON_DBZ_LEVELS", raising=False)
     cfg = Config.from_env()
-    assert cfg.dbz_level_values() == [5, 10, 15, 20, 25, 30, 35, 40, 45, 50, 55, 60, 65, 70, 75]
+    assert cfg.dbz_level_values() == [15, 20, 25, 30, 35, 40, 45, 50, 55, 60, 65, 70, 75]
     assert 80 not in cfg.dbz_level_values()
 
 
@@ -154,3 +156,56 @@ def test_cpu_quota_falls_back_when_cgroup_is_absent(
 
     monkeypatch.setattr("radar_service.config.open", fake_open, raising=False)
     assert _cpu_quota() >= 1
+
+
+def test_range_limit_km_from_env(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("RANGE_LIMIT_KM", "150")
+    assert Config.from_env().range_limit_km == 150.0
+
+
+def test_range_limit_km_rejects_blank(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("RANGE_LIMIT_KM", "")
+    with pytest.raises(ValueError, match="RANGE_LIMIT_KM is set but empty"):
+        Config.from_env()
+
+
+def test_range_limit_km_rejects_below_minimum(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("RANGE_LIMIT_KM", "5")
+    with pytest.raises(ValueError, match="RANGE_LIMIT_KM must be >= 10"):
+        Config.from_env()
+
+
+def test_range_limit_km_rejects_past_the_longest_sweep(monkeypatch: pytest.MonkeyPatch) -> None:
+    """460 km is the full NEXRAD surveillance range; past it the knob is a lie."""
+    monkeypatch.setenv("RANGE_LIMIT_KM", "600")
+    with pytest.raises(ValueError, match="RANGE_LIMIT_KM must be <= 460"):
+        Config.from_env()
+
+
+def test_geojson_min_dbz_from_env(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("GEOJSON_MIN_DBZ", "-5")
+    assert Config.from_env().geojson_min_dbz == -5.0
+
+
+def test_geojson_min_dbz_rejects_blank(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("GEOJSON_MIN_DBZ", "")
+    with pytest.raises(ValueError, match="GEOJSON_MIN_DBZ is set but empty"):
+        Config.from_env()
+
+
+def test_geojson_min_dbz_rejects_below_the_encodable_floor(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """-32 dBZ is the lowest value NEXRAD encodes; under it the knob is a no-op."""
+    monkeypatch.setenv("GEOJSON_MIN_DBZ", "-99")
+    with pytest.raises(ValueError, match="GEOJSON_MIN_DBZ must be >= -32"):
+        Config.from_env()
+
+
+def test_geojson_min_dbz_rejects_above_the_encodable_ceiling(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A floor above every possible return silently empties every response."""
+    monkeypatch.setenv("GEOJSON_MIN_DBZ", "120")
+    with pytest.raises(ValueError, match="GEOJSON_MIN_DBZ must be <= 95"):
+        Config.from_env()

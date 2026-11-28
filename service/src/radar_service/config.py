@@ -18,6 +18,11 @@ import os
 from dataclasses import dataclass
 from typing import ClassVar, NoReturn
 
+# The physical bounds of a NEXRAD sweep, declared once in model.py where the
+# per-request range_km validation already uses them. Re-spelling 10 and 460
+# here would let the two drift into disagreeing about the same radar.
+from radar_service.model import DEFAULT_RANGE_MAX_KM, DEFAULT_RANGE_MIN_KM
+
 _VALID_LOG_LEVELS = frozenset({"DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"})
 
 # Every default lives here once. A dataclass field default and the matching
@@ -35,8 +40,28 @@ _DEFAULT_MAX_PAYLOAD_BYTES = 64 * 1024 * 1024
 _DEFAULT_CACHE_MAX_BYTES = 256 * 1024 * 1024
 _DEFAULT_CACHE_MAX_ENTRIES = 256
 _DEFAULT_GEOJSON_DECIMATE = 1
-_DEFAULT_GEOJSON_DBZ_LEVELS = (5, 80, 5)
+_DEFAULT_GEOJSON_DBZ_LEVELS = (15, 80, 5)
 _DEFAULT_RENDER_QUEUE_TIMEOUT = 10.0
+# 230 km is the NWS base-reflectivity range. Past it the 0.5-degree beam is
+# high enough that returns are mostly AP, clutter and biota; it is also where
+# most of a GeoJSON payload's gate count lives.
+_DEFAULT_RANGE_LIMIT_KM = 230.0
+# The GeoJSON DATA floor. It matches the PNG's clutter_min_dbz (15.0) by
+# default, but stays a SEPARATE knob: the PNG's is a display decision about
+# what belongs on a map, this one is a data decision about what belongs on the
+# wire, and an operator may legitimately want them to differ.
+#
+# 15, arrived at by looking: a 0 dBZ floor put the 0-5 and 5-10 dBZ bands over
+# more of the map than every band above 20 dBZ combined. Those returns are
+# real -- drizzle, virga, the fringe of a shield -- but at long range the beam
+# is wide enough that they smear across the display and bury the weather. 15
+# is also the NWS threshold the PNG has always used, so one scan now covers
+# the same extent in either format unless an operator says otherwise.
+_DEFAULT_GEOJSON_MIN_DBZ = 15.0
+# NEXRAD encodes reflectivity over roughly -32..+95 dBZ. A floor outside that
+# is either a no-op or silently empties every response.
+_MIN_ENCODABLE_DBZ = -32.0
+_MAX_ENCODABLE_DBZ = 95.0
 _MAX_RENDER_WORKERS = 4
 
 
@@ -195,6 +220,9 @@ class Config:
     render_workers: int = _MAX_RENDER_WORKERS
     render_queue_depth: int = 2 * _MAX_RENDER_WORKERS
     render_queue_timeout: float = _DEFAULT_RENDER_QUEUE_TIMEOUT
+    # Applied between decode and render, to every format -- see rangeclip.
+    range_limit_km: float = _DEFAULT_RANGE_LIMIT_KM
+    geojson_min_dbz: float = _DEFAULT_GEOJSON_MIN_DBZ
 
     # ClassVar: this is the key registry, not a field. As a plain field it
     # would be the 15th __init__ parameter, would appear in __eq__ and
@@ -215,6 +243,8 @@ class Config:
         "RENDER_WORKERS",
         "RENDER_QUEUE_DEPTH",
         "RENDER_QUEUE_TIMEOUT",
+        "RANGE_LIMIT_KM",
+        "GEOJSON_MIN_DBZ",
     )
 
     @classmethod
@@ -231,6 +261,22 @@ class Config:
 
         workers = int_env("RENDER_WORKERS", min(_MAX_RENDER_WORKERS, _cpu_quota()), minimum=1)
         queue_depth = int_env("RENDER_QUEUE_DEPTH", 2 * workers, minimum=1)
+
+        range_limit_km = float_env(
+            "RANGE_LIMIT_KM", _DEFAULT_RANGE_LIMIT_KM, minimum=DEFAULT_RANGE_MIN_KM
+        )
+        if range_limit_km > DEFAULT_RANGE_MAX_KM:
+            raise ValueError(
+                f"RANGE_LIMIT_KM must be <= {DEFAULT_RANGE_MAX_KM:.0f}, got {range_limit_km}"
+            )
+
+        geojson_min_dbz = float_env(
+            "GEOJSON_MIN_DBZ", _DEFAULT_GEOJSON_MIN_DBZ, minimum=_MIN_ENCODABLE_DBZ
+        )
+        if geojson_min_dbz > _MAX_ENCODABLE_DBZ:
+            raise ValueError(
+                f"GEOJSON_MIN_DBZ must be <= {_MAX_ENCODABLE_DBZ:.0f}, got {geojson_min_dbz}"
+            )
 
         return cls(
             port=port,
@@ -251,6 +297,8 @@ class Config:
             render_queue_timeout=float_env(
                 "RENDER_QUEUE_TIMEOUT", _DEFAULT_RENDER_QUEUE_TIMEOUT, minimum=0.1
             ),
+            range_limit_km=range_limit_km,
+            geojson_min_dbz=geojson_min_dbz,
         )
 
     def dbz_level_values(self) -> list[int]:

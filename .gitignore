@@ -9,3 +9,6 @@ __pycache__/
 *.egg-info/
 dist/
 build/
+
+# Handoff prompts for fresh sessions — scaffolding, not a project artifact.
+docs/prompts/

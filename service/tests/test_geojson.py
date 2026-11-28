@@ -99,7 +99,9 @@ def test_features_carry_dbz_band_bounds(l3_scan: DecodedScan) -> None:
 def test_default_levels_top_out_at_75_not_80(l3_scan: DecodedScan) -> None:
     doc = json.loads(_render(l3_scan).payload)
     assert max(f["properties"]["dbz_max"] for f in doc["features"]) <= 80
-    assert min(f["properties"]["dbz_min"] for f in doc["features"]) >= 5
+    # The floor is GEOJSON_MIN_DBZ, which defaults to 15.0 -- the same value
+    # the PNG's clutter filter uses.
+    assert min(f["properties"]["dbz_min"] for f in doc["features"]) >= 15
 
 
 def test_bbox_is_lon_lat_ordered(l3_scan: DecodedScan) -> None:
@@ -242,3 +244,37 @@ def test_embedded_metadata_is_a_strict_subset_of_the_envelope(
     assert set(embedded) < set(envelope), "embedded metadata should be a strict subset"
     for key, value in embedded.items():
         assert envelope[key] == value, f"{key}: {value!r} != {envelope[key]!r}"
+
+
+def test_band_colors_come_from_the_png_colormap(l3_scan: DecodedScan) -> None:
+    """One scan must not be two different color scales depending on format.
+
+    The PNG renderer plots with pyart's NWSRef scale over [vmin, vmax]. A
+    GeoJSON client colouring by the `fill` it is handed has to land on the
+    same colour for the same dBZ, or the two outputs contradict each other.
+    """
+    import matplotlib.colors as mcolors
+    import matplotlib.pyplot as plt
+
+    from radar_service.renderers.geojson import GeoJsonRenderer
+    from radar_service.renderers.style import RenderStyle
+
+    style = RenderStyle()
+    payload = GeoJsonRenderer().render(l3_scan, RenderOptions(), Config()).payload
+    collection = json.loads(payload)
+
+    cmap = plt.get_cmap(style.cmap)
+    norm = mcolors.Normalize(vmin=style.vmin, vmax=style.vmax)
+    for feature in collection["features"]:
+        low, high = feature["properties"]["dbz_min"], feature["properties"]["dbz_max"]
+        expected = mcolors.to_hex(cmap(norm((low + high) / 2.0)))
+        assert feature["properties"]["fill"] == expected, f"{low}-{high} dBZ"
+
+
+def test_band_colors_are_not_the_matplotlib_default(l3_scan: DecodedScan) -> None:
+    """Guards the specific regression: viridis reads weak-as-purple, strong-as-yellow."""
+    from radar_service.renderers.geojson import GeoJsonRenderer
+
+    collection = json.loads(GeoJsonRenderer().render(l3_scan, RenderOptions(), Config()).payload)
+    weakest = min(collection["features"], key=lambda f: f["properties"]["dbz_min"])
+    assert weakest["properties"]["fill"] != "#470e61"

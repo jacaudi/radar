@@ -21,7 +21,7 @@ from dataclasses import dataclass
 # error rule had already drifted apart once (bool_env silently mapped any
 # unrecognized spelling to False, and int/float lacked a minimum bound), so
 # this module keeps none of its own.
-from radar_service.config import bool_env, float_env, int_env
+from radar_service.config import bool_env, float_env, int_env, str_env
 
 
 @dataclass(frozen=True)
@@ -30,8 +30,23 @@ class RenderStyle:
 
     dpi: int = 100
     border_px: int = 15
-    vmin: float = -20.0
+    # The dBZ span the colormap is stretched across, and it is NOT a cosmetic
+    # choice: NWSRef allocates its green band to the bottom third, so a vmin of
+    # -20 lands green at 0-15 dBZ -- underneath clutter_min_dbz (15.0), which
+    # means light rain renders YELLOW and green never appears on any product.
+    # vmin=5 puts 20-30 dBZ in green, 35-45 in yellow and 50+ in red, matching
+    # the NWS reflectivity scale every forecaster reads. Pinned by
+    # tests/test_colorscale.py; do not "restore" -20 without reading it.
+    vmin: float = 5.0
     vmax: float = 75.0
+    # The reflectivity colour scale, shared by EVERY renderer. Py-ART
+    # registers "NWSRef" on import. This lives here rather than in png.py
+    # because a GeoJSON client colours by the `fill` it is handed: two
+    # renderers naming their own colormap is one contract in two places,
+    # and they had already drifted -- geojson.py named none at all and
+    # silently got matplotlib's viridis, which reads weak echo as purple
+    # and strong as yellow, the inverse of every radar convention.
+    cmap: str = "NWSRef"
     clutter_filter: bool = True
     # Reflectivity floor in dBZ. Anything weaker is suppressed -- kills the
     # noise floor plus most ground/sea clutter and biota. 15 dBZ is a typical
@@ -73,6 +88,7 @@ class RenderStyle:
             border_px=int_env("RENDER_BORDER_PX", d.border_px, minimum=0),
             vmin=float_env("RENDER_VMIN", d.vmin),
             vmax=float_env("RENDER_VMAX", d.vmax),
+            cmap=str_env("RENDER_CMAP", d.cmap),
             clutter_filter=bool_env("RENDER_CLUTTER_FILTER", d.clutter_filter),
             clutter_min_dbz=float_env("RENDER_CLUTTER_MIN_DBZ", d.clutter_min_dbz),
             clutter_min_rhohv=float_env("RENDER_CLUTTER_MIN_RHOHV", d.clutter_min_rhohv),

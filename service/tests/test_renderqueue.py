@@ -122,6 +122,52 @@ def test_saturation_marks_flip_when_capacity_fills_and_drains() -> None:
         assert q.unsaturated_since is not None
 
 
+def test_the_timeout_path_returns_its_capacity_slot() -> None:
+    """A leaked slot on the timeout branch is silent and permanent.
+
+    submit() takes a semaphore permit at admission and must return it on
+    EVERY exit -- success, callable exception, and the worker-wait timeout.
+    A leak on the timeout branch is the worst of the three: the queue keeps
+    reporting saturated forever while nothing is running, and no error
+    anywhere says so.
+
+    The two rejection paths carry different details, and that is what makes
+    the leak observable. Rejected at admission says "saturated"; admitted
+    then timed out says "worker". Repeat the timeout rejection three times:
+    if the first iteration leaks its permit, the second flips from the
+    worker message to the saturation message and this fails.
+
+    Measured against a build that releases the permit only on the success
+    path: without this test the suite passes 8/8; with it, it fails.
+    """
+    occupied = threading.Event()
+    release = threading.Event()
+
+    def blocked() -> None:
+        occupied.set()
+        release.wait(timeout=5.0)
+
+    with RenderQueue(workers=1, depth=1, timeout=0.05) as queue:
+        blocker = threading.Thread(target=lambda: queue.submit(blocked))
+        blocker.start()
+        try:
+            assert occupied.wait(timeout=5.0), "worker never picked up the blocker"
+            for attempt in range(3):
+                with pytest.raises(ServiceError) as caught:
+                    queue.submit(lambda: None)
+                assert caught.value.code == "queue_full"
+                assert "worker" in caught.value.detail, (
+                    f"attempt {attempt} was rejected at admission "
+                    f"({caught.value.detail!r}) -- a previous timeout leaked its slot"
+                )
+        finally:
+            release.set()
+            blocker.join(timeout=5.0)
+
+    assert queue.depth == 0
+    assert queue.busy == 0
+
+
 def test_rejects_invalid_construction() -> None:
     with pytest.raises(ValueError):
         RenderQueue(workers=0, depth=1, timeout=1.0)

@@ -90,7 +90,11 @@ radar/
         s3.py       # S3Store     (conditional PutObject)
       errors.py     # ServiceError + the code set in §6
       health.py     # dependency checks (§7)
-      metrics.py    # Prometheus registry
+      telemetry/
+        __init__.py # MeterProvider + LoggerProvider wiring, sink 0/1 (§8)
+        logging.py  # single-line JSON formatter, third-party logger capture
+        metrics.py  # instrument definitions (one set, two readers)
+        traces.py   # TracerProvider, JsonLinesSpanExporter, fastapi+botocore instrumentation
       sites.py      # loads sites.json; nearest-site + allowlist
       version.py
       model.py      # ScanRef, DecodedScan, RenderOptions, Payload, Metadata
@@ -287,7 +291,7 @@ The `render_queue` check is always reported in `/ready`'s body and always
 exported to Prometheus, independent of whether it is gating status.
 
 The default is `true` because `radar` is deployed as its **own standalone
-Service**, not as a sidecar container inside a consumer's Pod (§9). In that
+Service**, not as a sidecar container inside a consumer's Pod (§10). In that
 topology readiness withdrawal is real load balancing: a saturated replica is
 taken out of the Service's endpoints, its siblings absorb the traffic, and no
 unrelated workload is affected. That is the shape the service should behave
@@ -296,7 +300,7 @@ well in without configuration.
 **Where operators should override to `false`.** One case: a **single-replica
 deployment**, where there is no sibling to shed to and withdrawing the only
 endpoint converts a slowdown into a hard outage. Stormglass's Compose stack and
-any single-replica Kubernetes values set it `false`; see §9 Phase 3. Raise the
+any single-replica Kubernetes values set it `false`; see §10 Phase 3. Raise the
 replica count and the default becomes correct again.
 
 ### 2.6 Raw archive
@@ -329,7 +333,7 @@ writing to a directory named `s3:` would be the worst possible outcome.
 #### The key layout is one contract, shared by both backends
 
 Defined once in `archive/__init__.py` and used by the writer, the sweeper, and any
-future reader (§11):
+future reader (§12):
 
 ```
 {source}/{site}/{YYYY}/{MM}/{DD}/{site}_{product}_{scan_time}.{ext}
@@ -542,6 +546,11 @@ Properties:
   `Retry-After` — which is what makes `queue_full` (§2.5) produce real backoff
   at the caller instead of a hot potato. Stormglass has no retry today; this is
   a straight upgrade for it.
+- **Propagates trace context.** The retry transport is wrapped in
+  `otelhttp.NewTransport`, which injects W3C `traceparent` when the caller has
+  a `TracerProvider` configured and is a no-op when it does not (§8.3).
+  Stormglass, which already runs a collector, gets end-to-end traces
+  immediately; DRAS, which does not, pays nothing.
 - **No cache.** The service owns caching (§2.4).
 - **`Encoding` is a transport detail.** `Options.Encoding` defaults to raw; the
   client decodes base64 transparently so `scan.Data` is bytes either way.
@@ -674,18 +683,25 @@ exactly which check failed and why.
    render**. A startup smoke render converts that into a boot-time failure that
    a readiness probe can see.
 
-**Check kinds and caching:**
+**Check kinds, and where each is evaluated:**
 
-- `static` — evaluated at startup, memoized; a failed static check is
-  re-evaluated on each probe so a fixed permission recovers without a restart.
+- `static` — evaluated at startup, memoized. A failed static check is retried
+  by the background refresher, so a fixed permission recovers without a
+  restart.
 - `startup` — evaluated once during startup, latched. Never re-run (it is
-  expensive), so `/ready` stays cheap.
-- `network` — evaluated on demand, result cached for `READY_CACHE_SECONDS`
-  (default 30) so probe traffic never hammers S3. Each network check carries a
-  5-second timeout so `/ready` has a bounded worst case.
+  expensive).
+- `network` — evaluated by a **background refresher task** every
+  `READY_CACHE_SECONDS` (default 30), each with a 5-second timeout. Never
+  evaluated on the request path.
 - `live` — read from in-process state, free. Only `render_queue` is of this
   kind; it is `required: true` unless `READY_FAIL_ON_QUEUE_FULL=false`, per
   §2.5.
+
+**No check of any kind runs inline on a probe request.** The handler reads the
+latest snapshot and returns; see §7.6. If a `network` result is older than
+3 × `READY_CACHE_SECONDS`, it is reported with `"stale": true` and treated as
+failing — a refresher that has stopped is itself a problem — but the probe
+still answers immediately rather than blocking to find out.
 
 ### 7.3 Partial-dependency readiness
 
@@ -728,9 +744,288 @@ values go in the deployment docs.
 Both sidecars serve `/healthz` today; the unified service does not. DRAS's
 chart probes `/healthz`, and Stormglass's Dockerfile `HEALTHCHECK` probes
 `/healthz` on :8081. Both must be updated at cutover — this is a checklist item
-in §9, not a surprise.
+in §10, not a surprise.
 
-## 8. Testing
+### 7.6 Probes must never be starved by render load
+
+**The failure this prevents:** the service is busy but perfectly healthy,
+`/health` takes too long to answer because renders have consumed something it
+needs, the liveness probe fails its threshold, and Kubernetes restarts a
+working process — killing every in-flight render and making the overload worse
+on the next pod. A service that gets killed for being busy is worse than one
+that is merely slow, so probe responsiveness is a hard requirement here, not a
+nice-to-have.
+
+Six mechanisms, each closing a specific path by which a render could delay a
+probe:
+
+1. **Zero CPU work on the event loop.** Every decode and render runs in a
+   worker thread. A single synchronous Py-ART or matplotlib call left on the
+   loop stalls *every* endpoint, `/health` included, and no amount of probe
+   tuning saves it. This is the one that actually kills services, and it gets
+   an explicit test (§9).
+2. **A dedicated render executor, separate from asyncio's default.** Renders
+   run in their own `ThreadPoolExecutor` of `RENDER_WORKERS` threads — not via
+   bare `asyncio.to_thread`, which would share the default executor with
+   everything else in the process. Saturating the render pool therefore cannot
+   starve unrelated work.
+3. **Probe handlers touch neither pool.** `/health` is pure in-memory. `/ready`
+   reads the background refresher's latest snapshot (§7.2). Neither dispatches
+   to an executor, performs I/O, or awaits a lock held by a render.
+4. **Connection headroom.** Uvicorn's `--limit-concurrency` is set above
+   `RENDER_QUEUE_DEPTH + RENDER_WORKERS` so the queue returns `503 queue_full`
+   (§2.5) *before* in-flight requests can exhaust the connection pool. Probes
+   must always be able to get a connection; a fast rejection is what
+   guarantees it.
+5. **Probe routes bypass request middleware.** `/health`, `/ready`, and
+   `/metrics` are registered ahead of and exempt from any middleware on the
+   render path, so nothing on a probe's path can do work proportional to load.
+6. **Generous liveness thresholds, because the GIL is not fully escapable.**
+   Py-ART, numpy, and matplotlib release the GIL for much of their work but
+   not all of it, so heavy render load can still add tens of milliseconds of
+   jitter to the event loop. That is survivable — but only if liveness is not
+   tuned tight. The deployment docs specify `periodSeconds: 10`,
+   `timeoutSeconds: 5`, `failureThreshold: 6` on `/health`: roughly a minute
+   of sustained unresponsiveness before a restart, which is long enough that a
+   restart means something is genuinely wrong rather than merely busy.
+
+Readiness may be tuned more aggressively than liveness, because its failure
+withdraws traffic (recoverable) rather than killing the process
+(not recoverable, and it destroys in-flight renders).
+
+**This is verified under load, not asserted.** §9 carries a test that holds
+the render pool and queue fully saturated while asserting `/health` and
+`/ready` both answer within their probe timeouts.
+
+## 8. Observability
+
+Every signal has exactly **two sinks**. Sink 0 is unconditional, local, and
+dependency-free. Sink 1 is optional, remote, and OTLP.
+
+| Signal | Sink 0 — always on | Sink 1 — opt-in |
+|---|---|---|
+| Logs | single-line JSON on stdout | OTLP logs → collector |
+| Metrics | `GET /metrics`, Prometheus text | OTLP metrics → collector |
+| Traces | completed spans as single-line JSON on stdout | OTLP spans → collector |
+
+Traces are the one signal with no *scrapeable* local sink — you cannot expose
+a span the way `/metrics` exposes a counter. Their sink 0 is instead the same
+stdout stream the logs use: each completed span is emitted as one JSON line
+carrying `trace_id`, `span_id`, `parent_span_id`, start, duration, status, and
+attributes, which is enough to reconstruct the tree offline with no collector
+in the picture (§8.3).
+
+Note this is a stronger claim than "log lines carry `trace_id`". Correlation
+IDs on ordinary log records let you *group* a request's output; they do not
+give you a span tree or per-stage timings. The span events do. Both exist, and
+they are different things.
+
+**The governing rule: a sink-1 failure is never an application failure.** It
+does not fail startup, does not block or slow a request, does not flip
+`/ready`, and does not crash the process. When sink 1 is broken the service
+degrades to sink 0, which by construction cannot itself depend on anything
+remote.
+
+### 8.1 Logs
+
+**Sink 0 — stdout.** One event per line, strict single-line JSON, UTF-8. No
+multi-line records anywhere, ever; that is what makes the stream safe to parse
+by line.
+
+```json
+{"ts":"2026-09-18T14:32:07.412Z","level":"INFO","logger":"radar.service","msg":"render complete","site":"TLX","source":"l2","format":"png","product":"base_reflectivity","scan_time":"2026-09-18T14:32:07Z","data_age_seconds":74.2,"duration_ms":2140,"cache":"miss","trace_id":"4bf92f...","span_id":"00f067..."}
+```
+
+- **Exceptions are flattened**, not dumped. The traceback becomes a single
+  `exception` string field with escaped newlines. A stack trace that breaks
+  the one-event-per-line rule defeats the format.
+- **Third-party loggers are captured**, not left to their own formats. Uvicorn
+  (including its access log), Py-ART, matplotlib, and botocore are all
+  reattached to the JSON handler at startup with propagation disabled on their
+  own handlers. This is the most common way a "structured logging" service
+  ends up emitting plaintext lines in production, so it is an explicit
+  requirement with a test, not an assumption.
+- **No format knob.** Single-line JSON is the contract, not a preference.
+  `LOG_LEVEL` is the only logging control.
+- **Trace correlation fields are always populated.** Spans are created whether
+  or not sink 1 is on (§8.3), so `trace_id` and `span_id` are present on every
+  request-scoped line and group that request's output in plain `jq`.
+
+**Sink 1 — OTLP logs.** A batching OTLP log handler attached alongside the
+stdout handler, never instead of it. Every record still goes to stdout
+regardless of sink 1's state.
+
+### 8.2 Metrics
+
+**Sink 0 — `GET /metrics`.** Prometheus text exposition, always served,
+requiring nothing external.
+
+**Sink 1 — OTLP push.** A periodic exporting reader pushing to the collector.
+
+**One instrument set, two readers.** Both sinks are fed by a single
+OpenTelemetry `MeterProvider` with two `MetricReader`s attached — a
+`PrometheusMetricReader` backing `/metrics` and a
+`PeriodicExportingMetricReader` for OTLP. Instruments are defined exactly once.
+The alternative — `prometheus_client` for the scrape endpoint plus a separate
+OTLP path — would define every counter twice and guarantee eventual drift,
+since "what we measure" is shared knowledge, not shared shape.
+
+**Migration caveat, stated plainly:** the OTel Prometheus exporter applies its
+own name mangling (unit suffixes, `_total` handling), so DRAS's three existing
+metric names (`REQUESTS_TOTAL`, `RENDER_DURATION`, `S3_ERRORS_TOTAL`) may not
+survive byte-identically. The implementation plan must emit the actual
+`/metrics` output and record a before/after name mapping in the deployment
+docs. This is small and contained — Stormglass's sidecar has no metrics at all
+today — but it is a real rename, not a no-op.
+
+### 8.3 Traces
+
+**Spans are always created; only export is optional.** A `TracerProvider` is
+installed unconditionally. With `ENABLE_OTEL=false` no span processor is
+attached, so spans are built and dropped — cheap, and crucially the trace
+context still exists, which is what puts `trace_id` on every log line. With
+`ENABLE_OTEL=true` a `BatchSpanProcessor` + OTLP exporter is attached. Nothing
+about the application code differs between the two.
+
+**The span tree mirrors the §3 pipeline**, so a trace reads as the design:
+
+```
+GET /v1/scan/{site}                      [server span]
+├─ queue.wait                            ← time spent waiting for a worker (§2.5)
+├─ cache.lookup                          ← hit/miss as an attribute
+├─ source.latest                         ← S3 discovery
+│  └─ S3.ListObjectsV2                   ← botocore instrumentation, free
+├─ source.download
+│  └─ S3.GetObject
+├─ source.decode                         ← Py-ART
+├─ render                                ← cartopy or contour
+└─ archive.put                           ← local write or S3 PutObject
+```
+
+`queue.wait` as its own span is deliberate: the bounded queue in §2.5 is the
+part of this design most likely to surprise someone under load, and a trace
+that separates "waiting for a worker" from "actually rendering" answers that
+question directly instead of leaving it inside one opaque duration.
+
+Span attributes carry the same vocabulary as the metadata envelope — `site`,
+`source`, `product`, `format`, `cache`, `scan_time`, `data_age_seconds`,
+`bytes` — so traces, logs, and `X-Radar-Metadata` all say the same words.
+
+**Instrumentation comes from libraries, not hand-rolled spans**, where it
+exists: `opentelemetry-instrumentation-fastapi` for the server span and
+`opentelemetry-instrumentation-botocore` for every S3 call. The latter is the
+biggest win available here — S3 is the dominant external dependency and its
+latency becomes visible for free.
+
+**Context propagates in from callers.** The service accepts W3C `traceparent`,
+so a span created in DRAS or Stormglass becomes the parent of the render. The
+Go client (§4) wraps its retry transport in `otelhttp.NewTransport`, which
+injects `traceparent` when the caller has a `TracerProvider` configured and is
+a no-op when it does not — so Stormglass, which already runs a collector, gets
+end-to-end traces immediately, and DRAS, which does not, pays nothing.
+
+Sampling uses the standard `OTEL_TRACES_SAMPLER` variables, defaulting to
+`parentbased_always_on`: this service handles renders per minute, not requests
+per second, so sampling away any of them loses more than it saves.
+
+#### Sink 0 for traces: span events on stdout
+
+A span processor writes each completed span to stdout as **one JSON line**, in
+the same stream and the same single-line discipline as the logs:
+
+```json
+{"ts":"2026-09-18T14:32:09.552Z","kind":"span","name":"source.download","trace_id":"4bf92f3577b34da6a3ce929d0e0e4736","span_id":"00f067aa0ba902b7","parent_span_id":"1a2b3c4d5e6f7081","start":"2026-09-18T14:32:08.310Z","duration_ms":1242,"status":"OK","attrs":{"site":"TLX","source":"l2","bytes":19471933}}
+```
+
+`parent_span_id` plus `duration_ms` is what makes this a real trace sink
+rather than correlation: the tree and every stage's timing reconstruct from
+the log stream alone, with `jq` and no collector.
+
+OTel's stock `ConsoleSpanExporter` is unusable for this — it pretty-prints
+multi-line JSON, which breaks the one-event-per-line contract in §8.1. A small
+`JsonLinesSpanExporter` replaces it.
+
+**Volume control**, because eight spans per request is real noise in a stream
+people actually read:
+
+| `TRACE_SPANS_TO_STDOUT` | Behavior |
+|---|---|
+| `root` (default) | one line per request — the server span only: outcome, total duration, key attributes |
+| `all` | every span; a fully reconstructable tree with no collector |
+| `off` | no span lines; correlation IDs on ordinary log records remain |
+
+The default gives a useful one-line-per-request summary at negligible cost.
+`all` is what you set when you are debugging and have no collector to hand —
+which is exactly the situation sink 0 exists for.
+
+### 8.4 Sink-1 failure semantics
+
+Spelled out, because "best effort" is too vague to implement against:
+
+1. **Never fails startup.** `ENABLE_OTEL=true` with an unreachable collector
+   starts normally. The service logs one WARN to sink 0 and runs.
+2. **Never blocks a request.** Export is batched on a background thread; the
+   request path never awaits an exporter.
+3. **Never flips `/ready`.** An `otel_exporter` check is reported in `/ready`
+   with `required: false`.
+4. **Never crashes.** An explicit OTel error handler catches exporter
+   exceptions at the SDK boundary and routes them to sink 0.
+5. **Bounded memory.** A fixed-size queue per signal with drop-oldest, so a
+   dead collector sheds records instead of growing the heap.
+6. **Rate-limited complaints.** A dead collector would otherwise emit an error
+   per batch forever. Only *state transitions* are logged at WARN — healthy →
+   failing, failing → healthy — plus a periodic summary with the drop count.
+
+**Sink 1's health is observable through sink 0**, which is the property that
+makes the whole arrangement trustworthy:
+
+```
+radar_otel_export_failures_total{signal="logs|metrics|traces"} 43
+radar_otel_dropped_records_total{signal="logs|metrics|traces"} 1180
+radar_otel_last_export_success_timestamp_seconds{signal="logs|metrics|traces"} 1.758...e9
+```
+
+Those counters are served on `/metrics` — the sink that cannot fail — so a
+broken exporter is always visible somewhere that does not depend on the
+exporter.
+
+### 8.5 Why this differs from `ARCHIVE_URI`
+
+A misconfigured `ARCHIVE_URI` **fails startup** (§2.6) while a misconfigured
+OTLP endpoint **does not**. That is deliberate, not an inconsistency: the
+archive is the only copy of data that NOAA's buckets will age out, so failing
+to write it is unrecoverable and silence is the worst outcome. Telemetry has a
+fully functional sink 0 that loses nothing an operator cannot still see, so
+refusing to boot over a remote collector would trade a complete service for a
+partial observability gap.
+
+### 8.6 Configuration
+
+Standard OTel environment variables are honored rather than reinvented, and
+`ENABLE_OTEL` matches Stormglass's existing fleet convention.
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `ENABLE_OTEL` | `false` | turn sink 1 on for all three signals |
+| `OTEL_SERVICE_NAME` | `radar` | resource attribute |
+| `OTEL_EXPORTER_OTLP_ENDPOINT` | _(unset)_ | collector address; required when `ENABLE_OTEL=true` |
+| `OTEL_EXPORTER_OTLP_PROTOCOL` | `grpc` | matches Stormglass's `:4317` collector |
+| `OTEL_EXPORTER_OTLP_HEADERS` | _(unset)_ | auth headers, standard format |
+| `OTEL_RESOURCE_ATTRIBUTES` | _(unset)_ | extra resource attributes |
+| `OTEL_METRIC_EXPORT_INTERVAL` | `60000` | push interval, ms |
+| `OTEL_EXPORT_TIMEOUT` | `10000` | per-export timeout, ms |
+| `OTEL_QUEUE_SIZE` | `2048` | per-signal bounded queue; drop-oldest past this |
+| `OTEL_TRACES_SAMPLER` | `parentbased_always_on` | standard OTel sampler selection |
+| `TRACE_SPANS_TO_STDOUT` | `root` | trace sink 0 verbosity: `root`, `all`, or `off` (§8.3) |
+
+`TRACE_SPANS_TO_STDOUT` is independent of `ENABLE_OTEL` — sink 0 works with no
+collector configured, which is the point of it.
+
+`ENABLE_OTEL=true` with no `OTEL_EXPORTER_OTLP_ENDPOINT` **is** a startup
+failure — it is a contradictory configuration, not a remote outage, and §8.4's
+tolerance is for the latter.
+
+## 9. Testing
 
 - **Port both existing suites.** DRAS's 11 test modules
   (`test_service`, `test_render`, `test_render_route`, `test_s3`, `test_cache`,
@@ -766,6 +1061,19 @@ in §9, not a surprise.
   fallback engages when the backend rejects `IfNoneMatch`. A round-trip test
   asserts an archive written by one store is readable by the other — that is
   what keeps the key layout a single contract rather than two.
+- **Probe starvation (§7.6).** The load-bearing test of this whole design:
+  saturate the render pool *and* fill the queue, then assert `/health` and
+  `/ready` both answer inside their probe timeouts. Plus a guard test that no
+  decode or render path executes on the event loop — the failure that no probe
+  tuning can survive.
+- **Observability.** Every stdout line parses as JSON with no multi-line
+  records, including on an exception path (traceback flattened) and for
+  uvicorn's access log, Py-ART, and botocore; `TRACE_SPANS_TO_STDOUT=all`
+  produces a span tree that reconstructs from stdout alone; sink 1 failures
+  never surface to a caller — an unreachable collector with `ENABLE_OTEL=true`
+  starts, serves, keeps `/ready` green, and increments
+  `radar_otel_export_failures_total`; `ENABLE_OTEL=true` with no endpoint
+  fails startup; the queue drops oldest rather than growing.
 - **Health.** Each check's pass and fail path, `READY_REQUIRE_SOURCES` gating,
   network-check caching, and the bounded worst-case latency of `/ready`.
 - **Go client.** `httptest`-driven: raw and base64 paths, every sentinel, retry
@@ -775,7 +1083,7 @@ in §9, not a surprise.
 
 TDD throughout, per `superpowers:test-driven-development`.
 
-## 9. Migration
+## 10. Migration
 
 Removal from the parent repos is **last**. Both sidecars are load-bearing
 today, and neither repo is touched until the new service is green and
@@ -829,7 +1137,7 @@ archive — neither of which is a problem at one replica.
 `stormglass/.github/workflows/ci-radar.yml`, and the superseded Go packages in
 both repos.
 
-## 10. Repository and CI
+## 11. Repository and CI
 
 - New git repository, `jacaudi/radar`, default branch `main`.
 - `github-actions-align` standard: lowercase `taskfile.yml` contract, local
@@ -843,7 +1151,7 @@ both repos.
   project sync) and its uid-agnostic cartopy cache layout with the in-build
   verification step under uid 65532.
 
-## 11. Out of scope for v1
+## 12. Out of scope for v1
 
 - Products beyond `base_reflectivity` (l2) and `N0B`/`N0Q` (l3).
 - Animation, multi-sweep, or volume-wide products.

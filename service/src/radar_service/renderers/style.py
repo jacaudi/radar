@@ -59,8 +59,18 @@ class RenderStyle:
     vmin: float = -20.0
     vmax: float = 75.0
     clutter_filter: bool = True
+    # Reflectivity floor in dBZ. Anything weaker is suppressed -- kills the
+    # noise floor plus most ground/sea clutter and biota. 15 dBZ is a typical
+    # NWS display threshold: keeps moderate-light rain (drizzle and up) while
+    # rejecting weak biological scatter and sub-precipitation echo.
     clutter_min_dbz: float = 15.0
+    # Cross-correlation coefficient (RhoHV) floor. Real precipitation is
+    # ~>0.95; non-meteorological returns (clutter, biology, AP) drop below
+    # ~0.85. Only applied if the field is present -- NEXRAD has been dual-pol
+    # since the 2013 upgrade, so every operational radar carries it.
     clutter_min_rhohv: float = 0.85
+    # Despeckle: drop isolated gates smaller than this many connected cells.
+    # 10 is conservative; raise to be more aggressive.
     despeckle_size: int = 10
     show_lakes: bool = True
     show_borders: bool = True

@@ -71,13 +71,18 @@ Baseline is **294** (`uv run pytest --collect-only -q`). Each task's suite run e
 |---|---|---|
 | 1 | 9 | 303 |
 | 2 | 7 | 310 |
-| 3 | 9 | 319 |
-| 4 | 3 | 322 |
-| 5 | 8 | 330 |
-| 6 | 9 | 339 |
-| 7 | 6 | 345 |
-| 8 | 5 | 350 |
-| 9 | 4 | 354 |
+| 3 | 10 | 320 |
+| 4 | 3 | 323 |
+| 5 | 10 | 333 |
+| 6 | 11 | 344 |
+| 7 | 6 | 350 |
+| 8 | 5 | 355 |
+| 9 | 5 | 360 |
+
+Each "tests added" figure is the count of `def test_` in that task's test
+block in this document. They agree with every task's per-file `Expected:`
+line by construction; where a task's step states a number, it is copied from
+this table rather than counted again.
 
 ## File structure
 
@@ -540,7 +545,7 @@ II-only deployment out of rotation."
 - Produces:
   - `timed(name, kind, required, fn) -> CheckResult`
   - `check_sites_table()`, `check_pyart_import()`, `check_mpl_configdir()`, `check_cartopy_cache()`
-  - `STATIC_CHECKS: tuple[Callable[[], CheckResult], ...]` in document order
+  - `STATIC_CHECKS: tuple[tuple[str, Callable[[], CheckResult]], ...]` — `(result name, check function)` pairs, in document order
   - `PHYSICAL_50M`, `PHYSICAL_10M`, `RAW_10M`, `POPULATED_PLACES_RES` — the warmed-layer table, imported by `scripts/cartopy_cache.py`
 
 **Why the layer table moves.** `service/scripts/cartopy_cache.py:44` already holds this list under a comment saying "Keep this list in sync with render.py". A third copy in the readiness check would be a contract in three places. Worse, checking only the three 50m layers would let the check pass while `basemap.add_counties` and `add_roads` fail for exactly the uid-coupled reason the check exists for (DRAS #107/#108). The package owns the table; the warmer imports it. The warmer runs after `uv sync` in both Dockerfile stages, so `radar_service` is importable there.
@@ -638,13 +643,40 @@ def test_timed_records_the_detail_a_passing_check_returns() -> None:
     assert (r.status, r.detail) == ("pass", "all good")
 
 
-def test_static_checks_are_listed_in_document_order() -> None:
-    assert [c.__name__ for c in STATIC_CHECKS] == [
-        "check_sites_table",
-        "check_pyart_import",
-        "check_mpl_configdir",
-        "check_cartopy_cache",
+def test_static_checks_carry_their_result_name_in_document_order() -> None:
+    """The refresher retries a FAILED static check by name, so the name is
+    carried on the entry rather than recovered from the function's __name__:
+    a wrapped or substituted check would otherwise miss the lookup silently."""
+    assert [name for name, _fn in STATIC_CHECKS] == [
+        "sites_table",
+        "pyart_import",
+        "mpl_configdir",
+        "cartopy_cache",
     ]
+    assert [fn for _name, fn in STATIC_CHECKS] == [
+        check_sites_table,
+        check_pyart_import,
+        check_mpl_configdir,
+        check_cartopy_cache,
+    ]
+
+
+def test_cartopy_cache_fails_instead_of_downloading_a_missing_layer(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """shapereader.natural_earth DOWNLOADS a layer it cannot find.
+
+    A readiness check that fetches ~100 MB at startup instead of reporting a
+    broken cache passes on the exact cache miss it exists to catch -- and the
+    unit suite never touches the network.
+    """
+    import cartopy
+
+    monkeypatch.setitem(cartopy.config, "pre_existing_data_dir", tmp_path)
+    monkeypatch.setitem(cartopy.config, "data_dir", tmp_path)
+    r = check_cartopy_cache()
+    assert r.status == "fail"
+    assert "not in the warmed cache" in r.detail
 ```
 
 - [ ] **Step 2: Run the test and watch it fail**
@@ -673,7 +705,7 @@ import time
 from collections.abc import Callable
 from datetime import UTC, datetime
 
-from radar_service.readiness.model import CheckKind, CheckResult
+from radar_service.readiness.model import CheckKind, CheckResult, CheckStatus
 
 # The Natural Earth layers the renderer needs and the Dockerfile warms. This
 # is the ONE definition: service/scripts/cartopy_cache.py imports it. Adding a
@@ -769,56 +801,79 @@ def check_mpl_configdir() -> CheckResult:
     return timed("mpl_configdir", "static", True, run)
 
 
+def _cached_shapefile(category: str, name: str, resolution: str) -> str:
+    """Resolve one Natural Earth shapefile WITHOUT downloading it.
+
+    `shapereader.natural_earth`, and `NaturalEarthFeature.geometries` through
+    it, fall through to `Downloader.acquire_resource` when a layer is missing
+    (`cartopy/io/__init__.py`, `Downloader.path`). Asking for a layer the
+    normal way therefore turns a cold cache into a ~100 MB fetch -- at
+    startup, inside a readiness check, and inside a unit suite that never
+    touches the network. Worse, it makes the check report `pass` on exactly
+    the cache miss it exists to catch.
+    """
+    import cartopy  # type: ignore[import-untyped]
+    from cartopy.io import Downloader  # type: ignore[import-untyped]
+
+    downloader = Downloader.from_config(("shapefiles", "natural_earth", resolution, category, name))
+    spec = {
+        "config": cartopy.config,
+        "category": category,
+        "name": name,
+        "resolution": resolution,
+    }
+    for candidate in (downloader.pre_downloaded_path(spec), downloader.target_path(spec)):
+        if candidate is not None and candidate.exists():
+            return str(candidate)
+    raise RuntimeError(f"{category}/{name} {resolution} is not in the warmed cache")
+
+
 def check_cartopy_cache() -> CheckResult:
     """Every warmed Natural Earth layer, readable under the runtime uid.
 
     All of them, not just the 50m physical three: DRAS #107/#108 were a
     uid-coupled cache path, and a check covering a third of the layers passes
     while add_counties and add_roads still fail for that exact reason.
+
+    Every layer is resolved from the cache only, via `_cached_shapefile`.
     """
 
     def run() -> str:
         import cartopy.feature as cf  # type: ignore[import-untyped]
         import cartopy.io.shapereader as shp  # type: ignore[import-untyped]
 
-        checked = 0
-        for layer in PHYSICAL_50M:
-            if not list(getattr(cf, layer).with_scale("50m").geometries()):
-                raise RuntimeError(f"{layer} 50m resolved to zero geometries")
-            checked += 1
-        for layer in PHYSICAL_10M:
-            if not list(getattr(cf, layer).with_scale("10m").geometries()):
-                raise RuntimeError(f"{layer} 10m resolved to zero geometries")
-            checked += 1
-        cities = shp.natural_earth(
-            category="cultural", name="populated_places", resolution=POPULATED_PLACES_RES
-        )
-        if not list(shp.Reader(cities).records()):
-            raise RuntimeError("populated_places resolved to zero records")
-        checked += 1
-        for category, name in RAW_10M:
-            path = shp.natural_earth(category=category, name=name, resolution="10m")
+        # (category, name, resolution) for every warmed layer. The cfeature
+        # constants carry the shapefile identity the cache is keyed on, so
+        # one loop covers both the feature layers and the raw ones.
+        layers: list[tuple[str, str, str]] = []
+        for attr in PHYSICAL_50M:
+            feature = getattr(cf, attr)
+            layers.append((feature.category, feature.name, "50m"))
+        for attr in PHYSICAL_10M:
+            feature = getattr(cf, attr)
+            layers.append((feature.category, feature.name, "10m"))
+        layers.append(("cultural", "populated_places", POPULATED_PLACES_RES))
+        layers.extend((category, name, "10m") for category, name in RAW_10M)
+
+        for category, name, resolution in layers:
+            path = _cached_shapefile(category, name, resolution)
             if not list(shp.Reader(path).records()):
-                raise RuntimeError(f"{name} resolved to zero records")
-            checked += 1
-        return f"{checked} Natural Earth layers readable"
+                raise RuntimeError(f"{name} {resolution} resolved to zero records")
+        return f"{len(layers)} Natural Earth layers readable"
 
     return timed("cartopy_cache", "static", True, run)
 
 
-# Document order, matching §7.2's example body.
-STATIC_CHECKS: tuple[Callable[[], CheckResult], ...] = (
-    check_sites_table,
-    check_pyart_import,
-    check_mpl_configdir,
-    check_cartopy_cache,
+# Document order, matching §7.2's example body. Each entry carries the NAME
+# of the result it produces: the refresher retries a failed static check by
+# that name (Task 5), and deriving it from `fn.__name__` breaks the moment a
+# check is wrapped or substituted.
+STATIC_CHECKS: tuple[tuple[str, Callable[[], CheckResult]], ...] = (
+    ("sites_table", check_sites_table),
+    ("pyart_import", check_pyart_import),
+    ("mpl_configdir", check_mpl_configdir),
+    ("cartopy_cache", check_cartopy_cache),
 )
-```
-
-Add `CheckStatus` to the model import line so the annotation in `timed` resolves:
-
-```python
-from radar_service.readiness.model import CheckKind, CheckResult, CheckStatus
 ```
 
 - [ ] **Step 4: Single-source the warmer's layer table**
@@ -829,7 +884,7 @@ In `service/scripts/cartopy_cache.py`, delete the four local constants `_PHYSICA
 # The ONE definition of the warmed layer set lives in the package, where the
 # readiness check reads it too: warming a layer the check does not verify, or
 # verifying one the build does not warm, is the drift this import prevents.
-from radar_service.readiness.checks import (  # noqa: E402 - after the cartopy imports by design
+from radar_service.readiness.checks import (
     PHYSICAL_10M as _PHYSICAL_10M,
 )
 from radar_service.readiness.checks import (
@@ -843,14 +898,28 @@ from radar_service.readiness.checks import (
 )
 ```
 
-The rest of the script is unchanged: it already reads those four names.
+The rest of the script is unchanged: it already reads those four names, and
+it keeps calling `shp.natural_earth`, which downloads. That asymmetry is the
+point: the warmer's job in the builder stage is to *fetch* the layers, and
+the readiness check's job at startup is to *fail* when they are absent.
 
-**If `ruff` reports the `# noqa: E402` as unused** (because the imports sort above the cartopy ones), delete the `# noqa` comment — `E402` fires only when an import follows non-import code, and `ruff --fix` will place these correctly. Re-run `task lint` after.
+No `# noqa` on these imports. The file's imports all precede its first
+statement, so `E402` does not fire, and `RUF100` is enabled (Global
+Constraint 9) — an unused `# noqa` is itself a lint error.
 
 - [ ] **Step 5: Run the test and watch it pass**
 
 Run: `cd service && uv run pytest tests/test_readiness_checks.py -q`
-Expected: PASS — 9 passed. `check_cartopy_cache` reads ~60,000 shapefile records, so it takes several seconds.
+Expected: PASS — 10 passed. `check_cartopy_cache` reads ~72,000 shapefile records, so it takes several seconds.
+
+**Precondition: the Natural Earth cache must already be warm on the host.**
+This is not new — `service/tests/test_png.py` renders real PPI figures and
+has always required it. What changes is the failure mode: `check_cartopy_cache`
+now *fails* on a missing layer instead of silently downloading it, so a cold
+cache surfaces as `test_cartopy_cache_checks_every_warmed_layer` failing with
+the layer named, rather than as a ~100 MB fetch inside the suite. If that is
+what you see, warm the cache once with
+`cd service && uv run python scripts/cartopy_cache.py warm` and re-run.
 
 **If `test_mpl_configdir_fails_when_the_directory_is_not_writable` passes unexpectedly**, the suite is running as uid 0, where `chmod 0o500` does not stop a write. Note it in the report and continue; both the dev and CI paths run unprivileged.
 
@@ -862,7 +931,7 @@ Expected: `cartopy cache verified (verify-after-refactor): ... states, ... coast
 - [ ] **Step 7: Full suite and linters**
 
 Run: `task test`
-Expected: PASS, 0 warnings, **319 passed**.
+Expected: PASS, 0 warnings, **320 passed**.
 
 Run: `task lint`
 Expected: `All checks passed!` and `Success: no issues found`.
@@ -1020,7 +1089,7 @@ In `service/tests/fixtures/README.md`, replace the `TLX_N0B.nids` entry with:
 - [ ] **Step 6: Confirm the move broke nothing**
 
 Run: `cd service && uv run pytest -q`
-Expected: PASS — **319 passed**, unchanged from Task 3, because this step moves a file without adding tests. A `FileNotFoundError` naming `TLX_N0B.nids` means a reference was missed; find it with `grep -rn 'TLX_N0B' tests/ src/`.
+Expected: PASS — **320 passed**, unchanged from Task 3, because this step moves a file without adding tests. A `FileNotFoundError` naming `TLX_N0B.nids` means a reference was missed; find it with `grep -rn 'TLX_N0B' tests/ src/`.
 
 - [ ] **Step 7: Write the failing test**
 
@@ -1143,8 +1212,7 @@ def check_smoke_render(config: Config) -> CheckResult:
                 raise RuntimeError(f"{fmt} renderer returned an empty payload")
             sizes[fmt] = len(payload)
         return (
-            f"png+geojson rendered from fixture "
-            f"({sizes['png']}B png, {sizes['geojson']}B geojson)"
+            f"png+geojson rendered from fixture ({sizes['png']}B png, {sizes['geojson']}B geojson)"
         )
 
     return timed("smoke_render", "startup", True, run)
@@ -1175,7 +1243,7 @@ and re-run this step. Record which branch fired in the task report.
 - [ ] **Step 12: Full suite and linters**
 
 Run: `task test`
-Expected: PASS, 0 warnings, **322 passed**.
+Expected: PASS, 0 warnings, **323 passed**.
 
 Run: `task lint`
 Expected: `All checks passed!` and `Success: no issues found`.
@@ -1223,7 +1291,7 @@ exercises the production render path rather than a shorter one."
 **Three rules this task must not violate.**
 1. **No I/O on a probe request.** `snapshot()` reads latched state only.
 2. **Staleness is measured on a MONOTONIC clock** (Global Constraint 12), through the injected `clock` seam, so tests drive it deterministically and an NTP step cannot extend a TTL. `checked_at` stays a wall-clock `datetime` because it is *reported*, not compared.
-3. **A failed `static` check is retried by the refresher** (§7.2: "so a fixed permission recovers without a restart"). A *passing* static check is never re-run — `check_cartopy_cache` reads ~60,000 records and nothing it tests changes without a restart.
+3. **A failed `static` check is retried by the refresher** (§7.2: "so a fixed permission recovers without a restart"). A *passing* static check is never re-run — `check_cartopy_cache` reads ~72,000 records and nothing it tests changes without a restart.
 
 **`start()` does not block.** §7.4: "Py-ART and cartopy imports plus the smoke render take tens of seconds, deployments need a **startup probe** on `/ready` with a generous failure threshold." So `start()` spawns the thread and returns; the thread runs `bootstrap()` first, then the refresh loop. Until bootstrap finishes, `snapshot()` has no checks and `/ready` reports `not_ready` — which is true, and exactly what a startup probe is for.
 
@@ -1291,8 +1359,13 @@ def _monitor(config: Config, clock=None) -> ReadinessMonitor:
 
 def _result(name: str, kind: str = "network", status: str = "pass") -> CheckResult:
     return CheckResult(
-        name=name, kind=kind, required=True, status=status,
-        detail="ok", latency_ms=1.0, checked_at=datetime.now(UTC),
+        name=name,
+        kind=kind,
+        required=True,
+        status=status,
+        detail="ok",
+        latency_ms=1.0,
+        checked_at=datetime.now(UTC),
     )
 
 
@@ -1335,8 +1408,12 @@ def test_staleness_uses_the_monotonic_clock_not_the_wall_clock() -> None:
     clock = _Clock()
     mon = _monitor(Config(ready_cache_seconds=10), clock=clock)
     stamped_in_the_past = CheckResult(
-        name="s3_l2", kind="network", required=True, status="pass",
-        detail="ok", latency_ms=1.0,
+        name="s3_l2",
+        kind="network",
+        required=True,
+        status="pass",
+        detail="ok",
+        latency_ms=1.0,
         checked_at=datetime(2001, 1, 1, tzinfo=UTC),
     )
     mon._put(stamped_in_the_past)
@@ -1367,18 +1444,17 @@ def test_refresh_retries_a_failed_static_check(monkeypatch: pytest.MonkeyPatch, 
         calls.append("mpl_configdir")
         return _result("mpl_configdir", kind="static", status="pass")
 
-    monkeypatch.setattr(chk, "check_mpl_configdir", recovered)
-    monkeypatch.setattr(chk, "STATIC_CHECKS", (recovered,))
+    # The entry carries the result name; refresh() looks it up from the
+    # tuple, never from recovered.__name__.
+    monkeypatch.setattr(chk, "STATIC_CHECKS", (("mpl_configdir", recovered),))
     mon.refresh(client=s3)
 
     assert calls, "the refresher never retried the failed static check"
     assert next(c for c in mon.snapshot().checks if c.name == "mpl_configdir").status == "pass"
 
 
-def test_refresh_does_not_rerun_a_passing_static_check(
-    monkeypatch: pytest.MonkeyPatch, s3
-) -> None:
-    """cartopy_cache reads ~60k records; re-running it every 30s is waste."""
+def test_refresh_does_not_rerun_a_passing_static_check(monkeypatch: pytest.MonkeyPatch, s3) -> None:
+    """cartopy_cache reads ~72k records; re-running it every 30s is waste."""
     mon = _monitor(Config())
     mon._put(_result("cartopy_cache", kind="static", status="pass"))
 
@@ -1390,7 +1466,7 @@ def test_refresh_does_not_rerun_a_passing_static_check(
         calls.append("cartopy_cache")
         return _result("cartopy_cache", kind="static", status="pass")
 
-    monkeypatch.setattr(chk, "STATIC_CHECKS", (spy,))
+    monkeypatch.setattr(chk, "STATIC_CHECKS", (("cartopy_cache", spy),))
     mon.refresh(client=s3)
 
     assert calls == [], "a passing static check was re-run"
@@ -1407,7 +1483,17 @@ Expected: FAIL — `ImportError: cannot import name 'check_bucket'`.
 
 - [ ] **Step 3: Add the bucket check**
 
-Append to `service/src/radar_service/readiness/checks.py`, above `STATIC_CHECKS`, and add `from typing import Any` to the imports:
+Append to `service/src/radar_service/readiness/checks.py`, above `STATIC_CHECKS`.
+First add the `Any` import **on its own line directly below
+`from datetime import UTC, datetime`** — `typing` sorts after `datetime`, and
+placing it anywhere else fails `ruff` `I001`, which is in the enabled set
+(Global Constraint 9):
+
+```python
+from typing import Any
+```
+
+Then the function:
 
 ```python
 def check_bucket(
@@ -1427,9 +1513,10 @@ def check_bucket(
 
         s3 = client
         if s3 is None:
-            # 2.5s each so connect+read cannot exceed §7.2's 5-second budget.
-            # This runs on the refresher, never on a probe, but an unbounded
-            # connect would wedge the refresher and stale every result.
+            # 2.5s each, one attempt: connect + read cannot exceed §7.2's
+            # 5-second budget. This runs on the refresher, never on a probe,
+            # but an unbounded connect would wedge the refresher and stale
+            # every result.
             s3 = boto3.client(
                 "s3",
                 region_name=region,
@@ -1437,7 +1524,14 @@ def check_bucket(
                     signature_version=UNSIGNED,
                     connect_timeout=2.5,
                     read_timeout=2.5,
-                    retries={"max_attempts": 1},
+                    # total_max_attempts, NOT max_attempts: botocore counts
+                    # max_attempts as retries AFTER the initial request and
+                    # normalises it to total_max_attempts = value + 1
+                    # (botocore/args.py, _compute_retry_max_attempts). So
+                    # max_attempts=1 is two attempts and a 10s worst case,
+                    # double §7.2's 5-second budget. One attempt, 5s worst
+                    # case: connect 2.5 + read 2.5.
+                    retries={"total_max_attempts": 1},
                 ),
             )
         try:
@@ -1509,7 +1603,7 @@ class ReadinessMonitor:
     # --------------------------------------------------------------- boot
     def bootstrap(self) -> None:
         """Every once-only check, then one network pass. Seconds, not ms."""
-        for fn in chk.STATIC_CHECKS:
+        for _name, fn in chk.STATIC_CHECKS:
             self._put(fn())
         self._put(chk.check_smoke_render(self._config))
         self.refresh()
@@ -1540,28 +1634,36 @@ class ReadinessMonitor:
     def refresh(self, client: Any | None = None) -> None:
         """One pass: both buckets, plus any static check that is failing.
 
-        Passing static checks are NOT re-run. cartopy_cache reads ~60,000
+        Passing static checks are NOT re-run. cartopy_cache reads ~72,000
         shapefile records and nothing it tests can change without a restart;
         re-reading it every 30 seconds would be pure waste.
         """
         required = self._config.ready_require_sources
         self._put(
             chk.check_bucket(
-                "s3_l2", self._config.s3_bucket_l2, self._config.aws_region,
-                "l2" in required, client=client,
+                "s3_l2",
+                self._config.s3_bucket_l2,
+                self._config.aws_region,
+                "l2" in required,
+                client=client,
             )
         )
         self._put(
             chk.check_bucket(
-                "s3_l3", self._config.s3_bucket_l3, self._config.aws_region,
-                "l3" in required, client=client,
+                "s3_l3",
+                self._config.s3_bucket_l3,
+                self._config.aws_region,
+                "l3" in required,
+                client=client,
             )
         )
-        for fn in chk.STATIC_CHECKS:
+        # Each STATIC_CHECKS entry is (result name, function). The name is
+        # carried, not derived from fn.__name__: a wrapped or substituted
+        # check would miss the lookup and be re-run every pass -- or, worse,
+        # never retried after it failed.
+        for name, fn in chk.STATIC_CHECKS:
             with self._lock:
-                previous = self._latched.get(getattr(fn, "__name__", "").replace("check_", ""))
-            # Retry by NAME of the produced result, not of the function: the
-            # two agree by convention, and a mismatch would silently skip.
+                previous = self._latched.get(name)
             if previous is not None and previous.status == "pass":
                 continue
             self._put(fn())
@@ -1596,10 +1698,14 @@ class ReadinessMonitor:
             age = now - marked
             if result.kind == "network" and age > stale_after:
                 result = CheckResult(
-                    name=result.name, kind=result.kind, required=result.required,
+                    name=result.name,
+                    kind=result.kind,
+                    required=result.required,
                     status=result.status,
                     detail=f"{result.detail} (stale: {age:.0f}s old)",
-                    latency_ms=result.latency_ms, checked_at=result.checked_at, stale=True,
+                    latency_ms=result.latency_ms,
+                    checked_at=result.checked_at,
+                    stale=True,
                 )
             results.append(result)
         return ReadinessSnapshot(checks=tuple(results))
@@ -1610,14 +1716,6 @@ class ReadinessMonitor:
             self._latched[result.name] = result
             self._latched_at[result.name] = self._clock()
 ```
-
-**On `refresh`'s static-retry lookup:** the check functions are named `check_<result name>` and produce a `CheckResult` whose `.name` is that suffix. If `ruff` or `mypy` objects to the `getattr` form, replace it with an explicit mapping built once at module level:
-
-```python
-_STATIC_BY_NAME = {fn.__name__.removeprefix("check_"): fn for fn in chk.STATIC_CHECKS}
-```
-
-and iterate that instead. Record which form was used in the report.
 
 - [ ] **Step 5: Export the monitor**
 
@@ -1638,7 +1736,7 @@ Expected: PASS — 10 passed.
 - [ ] **Step 7: Full suite and linters**
 
 Run: `task test`
-Expected: PASS, 0 warnings, **330 passed**.
+Expected: PASS, 0 warnings, **333 passed**.
 
 Run: `task lint`
 Expected: `All checks passed!` and `Success: no issues found`.
@@ -1656,7 +1754,7 @@ both always run and are always reported (§7.3).
 
 A FAILED static check is retried by the refresher, so a fixed permission
 recovers without a restart (§7.2). A passing one is never re-run:
-cartopy_cache reads ~60k records and nothing it tests changes without a
+cartopy_cache reads ~72k records and nothing it tests changes without a
 restart.
 
 Staleness is measured on a monotonic clock through an injected seam, not on
@@ -1708,9 +1806,7 @@ from radar_service.renderqueue import RenderQueue
 class FakeQueue:
     """Only the five properties the check reads."""
 
-    def __init__(
-        self, *, capacity=8, depth=0, busy=0, saturated_since=None, unsaturated_since=0.0
-    ):
+    def __init__(self, *, capacity=8, depth=0, busy=0, saturated_since=None, unsaturated_since=0.0):
         self.capacity = capacity
         self.depth = depth
         self.busy = busy
@@ -1930,7 +2026,13 @@ Add to `ReadinessMonitor`, after `snapshot()`:
         )
 ```
 
-Add `from datetime import UTC, datetime` to `monitor.py`'s imports.
+Add the `datetime` import to `monitor.py` **on its own line directly below
+`from collections.abc import Callable` and above `from typing import Any`** —
+that is where `ruff`'s `I001` (enabled, Global Constraint 9) wants it:
+
+```python
+from datetime import UTC, datetime
+```
 
 - [ ] **Step 5: Append it to the document**
 
@@ -1949,7 +2051,12 @@ Expected: PASS — 11 passed.
 - [ ] **Step 7: Full suite and linters**
 
 Run: `task test`
-Expected: PASS, 0 warnings, **339 passed** (Task 5's total plus 11 here, minus 2 — Task 5's `test_snapshot_performs_no_io` and the staleness tests now also see a `render_queue` entry; if any of them assert on `checks[0]` they still pass, but if a count assertion breaks, fix the *test*, not the order: §7.2 fixes the order).
+Expected: PASS, 0 warnings, **344 passed** — the running total from the
+header's table (333 after Task 5, plus the 11 tests added here). No test is
+lost or replaced: `snapshot()` now appends a `render_queue` entry, and Task
+5's assertions all select by name (`next(c for c in ... if c.name == ...)`)
+or read `checks[0]`, both of which still hold. If an assertion does break on
+the new entry, fix the *test*, not the order — §7.2 fixes the order.
 
 Run: `task lint`
 Expected: `All checks passed!` and `Success: no issues found`.
@@ -2027,9 +2134,13 @@ class FakeMonitor:
         return ReadinessSnapshot(
             checks=(
                 CheckResult(
-                    name="sites_table", kind="static", required=True,
+                    name="sites_table",
+                    kind="static",
+                    required=True,
                     status="pass" if self._ready else "fail",
-                    detail="163 sites loaded", latency_ms=0.1, checked_at=datetime.now(UTC),
+                    detail="163 sites loaded",
+                    latency_ms=0.1,
+                    checked_at=datetime.now(UTC),
                 ),
             )
         )
@@ -2138,7 +2249,7 @@ Expected: PASS — 6 passed.
 - [ ] **Step 5: Full suite and linters**
 
 Run: `task test`
-Expected: PASS, 0 warnings, **345 passed**.
+Expected: PASS, 0 warnings, **350 passed**.
 
 Run: `task lint`
 Expected: `All checks passed!` and `Success: no issues found`.
@@ -2179,7 +2290,7 @@ failing closed is the only safe reading."
 - Produces:
   - `build_meter_provider() -> tuple[MeterProvider, Callable[[], bytes]]` — a FRESH provider and its renderer, for tests
   - `shared_metrics() -> tuple[MeterProvider, Callable[[], bytes], Instruments]` — the process-wide singleton, for `build_app`
-  - `Instruments` with `.requests_total`, `.render_duration`, `.s3_errors_total`
+  - `Instruments` with `.requests_total`, `.render_duration`
   - `GET /metrics` → `200`, `text/plain; version=0.0.4; charset=utf-8`
 
 **Three conditions from §8.2, each of which bites silently:** an explicit registry (the default is `prometheus_client`'s global `REGISTRY`, which carries the process/platform/GC collectors DRAS excludes); the exporter is Beta; single uvicorn worker permanently (no multiprocessing support, upstream #3747).
@@ -2228,8 +2339,10 @@ from .test_app import FakeService
 def test_recorded_values_appear_in_the_exposition() -> None:
     provider, render = build_meter_provider()
     inst = build_instruments(provider)
-    inst.requests_total.add(1, {"format": "png", "outcome": "ok"})
-    assert "radar_requests" in render().decode()
+    inst.requests_total.add(1, {"source": "l2", "format": "png", "outcome": "ok"})
+    body = render().decode()
+    assert "radar_requests" in body
+    assert 'source="l2"' in body, body[:3000]
 
 
 def test_default_python_collectors_are_absent() -> None:
@@ -2309,16 +2422,33 @@ _NAMESPACE = "radar"
 _RENDER_BUCKETS = (0.5, 1.0, 2.0, 5.0, 10.0, 15.0, 20.0, 30.0, 45.0, 60.0, 90.0, 120.0)
 
 _shared_lock = threading.Lock()
-_shared: tuple[MeterProvider, Callable[[], bytes], "Instruments"] | None = None
+# Unquoted forward reference: `from __future__ import annotations` makes every
+# annotation lazy, and RUF/UP037 flags the quotes as redundant.
+_shared: tuple[MeterProvider, Callable[[], bytes], Instruments] | None = None
 
 
 @dataclass(frozen=True)
 class Instruments:
-    """The instrument set, defined once and recorded on by the request path."""
+    """The instrument set, defined once and recorded on by the request path.
+
+    There is deliberately no `s3_errors_total`. DRAS exported
+    `renderer_s3_errors_total`, but the request path cannot tell an S3
+    failure from any other: `sources/level2.py:182,198` and
+    `sources/level3.py:121,130` raise `internal` for a failed listing or
+    download, and so do `service.py:153` (payload too large) and
+    `level2.py:155` (unparseable timestamp). `no_recent_scan` is not an S3
+    failure at all -- discovery SUCCEEDED and the radar was quiet. A counter
+    fired on those would page on quiet weather and stay silent through a
+    bucket outage. `requests_total{source,outcome}` carries the same
+    knowledge honestly: `outcome="internal"` by source is the S3-failure
+    signal, and the same counter distinguishes it from `queue_full`,
+    `decode_failed` and the rest. §8.2 already records that the radar_*
+    rename breaks every DRAS dashboard, so nothing is preserved by keeping a
+    name whose meaning would not survive the move.
+    """
 
     requests_total: Any
     render_duration: Any
-    s3_errors_total: Any
 
 
 def build_meter_provider() -> tuple[MeterProvider, Callable[[], bytes]]:
@@ -2357,16 +2487,12 @@ def build_instruments(provider: MeterProvider) -> Instruments:
     return Instruments(
         requests_total=meter.create_counter(
             f"{_NAMESPACE}_requests",
-            description="Scan requests served, by format and outcome",
+            description="Scan requests served, by source, format and outcome",
         ),
         render_duration=meter.create_histogram(
             f"{_NAMESPACE}_render_duration",
             unit="s",
             description="Wall-clock time spent serving one scan request",
-        ),
-        s3_errors_total=meter.create_counter(
-            f"{_NAMESPACE}_s3_errors",
-            description="S3 discovery or download failures, by source",
         ),
     )
 
@@ -2415,9 +2541,9 @@ cd service && uv run python -c "
 from radar_service.metrics import build_meter_provider, build_instruments
 p, render = build_meter_provider()
 i = build_instruments(p)
-i.requests_total.add(1, {'format':'png','outcome':'ok'})
-i.render_duration.record(14.0, {'format':'png'})
-i.s3_errors_total.add(1, {'source':'l2'})
+i.requests_total.add(1, {'source':'l2','format':'png','outcome':'ok'})
+i.requests_total.add(1, {'source':'l2','format':'png','outcome':'internal'})
+i.render_duration.record(14.0, {'source':'l2','format':'png'})
 print(render().decode())
 "
 ```
@@ -2426,7 +2552,7 @@ Expected: Prometheus text. **Copy the exported metric names verbatim** into a ne
 - [ ] **Step 8: Full suite and linters**
 
 Run: `task test`
-Expected: PASS, 0 warnings, **350 passed**. If the new dependency emits an import-time warning, add a `filterwarnings` entry scoped to that exact message with a comment naming the upstream cause — never a bare `ignore`.
+Expected: PASS, 0 warnings, **355 passed**. If the new dependency emits an import-time warning, add a `filterwarnings` entry scoped to that exact message with a comment naming the upstream cause — never a bare `ignore`.
 
 Run: `task lint`
 Expected: `All checks passed!` and `Success: no issues found`. If `mypy --strict` flags the OTel imports as untyped, add `# type: ignore[import-untyped]` on those lines only (Global Constraint 11). `prometheus_client` ships `py.typed` and must not get one.
@@ -2445,6 +2571,13 @@ definition of every counter.
 An explicit CollectorRegistry, never prometheus_client's global REGISTRY,
 which carries the process, platform and GC collectors this service
 deliberately excludes.
+
+No s3_errors counter. DRAS exported renderer_s3_errors_total, but the
+request path cannot tell an S3 failure from any other -- a failed listing
+or download raises internal, and so does an oversized payload, while
+no_recent_scan means discovery succeeded and the radar was quiet. Counting
+those would page on quiet weather and stay silent through a bucket outage.
+radar_requests{source,outcome} carries the same knowledge honestly.
 
 Render duration uses explicit second-shaped buckets. The SDK's defaults are
 millisecond-shaped and top out near 10s, so every 10-16s render would land
@@ -2519,8 +2652,12 @@ class _StubMonitor:
         return ReadinessSnapshot(
             checks=(
                 CheckResult(
-                    name="s3_l2", kind="network", required=True, status="fail",
-                    detail="connect timeout", latency_ms=5001.0,
+                    name="s3_l2",
+                    kind="network",
+                    required=True,
+                    status="fail",
+                    detail="connect timeout",
+                    latency_ms=5001.0,
                     checked_at=datetime.now(UTC),
                 ),
             )
@@ -2556,6 +2693,7 @@ def test_the_request_path_counts_a_successful_scan() -> None:
 
     body = render().decode()
     assert 'outcome="ok"' in body, body[:3000]
+    assert 'source="l2"' in body, body[:3000]
 
 
 def test_the_request_path_labels_a_failure_with_its_error_code() -> None:
@@ -2594,7 +2732,19 @@ In `service/src/radar_service/service.py`, inside `class RadarService`, directly
 
 - [ ] **Step 4: Add §7.4's observable gauges**
 
-Append to `service/src/radar_service/metrics.py`, with `from opentelemetry.metrics import CallbackOptions, Observation` added to the imports:
+Append to `service/src/radar_service/metrics.py`, with these added to the imports:
+
+```python
+from collections.abc import Iterable
+
+from opentelemetry.metrics import CallbackOptions, Observation
+```
+
+`Iterable[Observation]` return annotations are **required**, not optional:
+`mypy --strict` rejects a nested `def` that annotates its parameter and not
+its return (`no-untyped-def`), and `ruff --fix` cannot add one. The three
+one-line `lambda`s below need no annotation — mypy exempts lambdas and infers
+their type from `callbacks`.
 
 ```python
 def register_observables(provider: MeterProvider, monitor: Any, queue: Any) -> None:
@@ -2612,18 +2762,18 @@ def register_observables(provider: MeterProvider, monitor: Any, queue: Any) -> N
     """
     meter = provider.get_meter(_NAMESPACE)
 
-    def _up(_options: CallbackOptions):
+    def _up(_options: CallbackOptions) -> Iterable[Observation]:
         for check in monitor.snapshot().checks:
             yield Observation(
                 1 if check.passing() else 0,
                 {"name": check.name, "kind": check.kind},
             )
 
-    def _duration(_options: CallbackOptions):
+    def _duration(_options: CallbackOptions) -> Iterable[Observation]:
         for check in monitor.snapshot().checks:
             yield Observation(check.latency_ms / 1000.0, {"name": check.name})
 
-    def _last_success(_options: CallbackOptions):
+    def _last_success(_options: CallbackOptions) -> Iterable[Observation]:
         for check in monitor.snapshot().checks:
             # checked_at on a PASSING check is by definition the last time it
             # succeeded; a failing one reports nothing rather than a stale
@@ -2673,20 +2823,29 @@ In `service/src/radar_service/app.py`'s `scan` handler, replace the `try` block 
         try:
             result = request.app.state.service.serve(scan_request)
         except ServiceError as exc:
-            instruments.requests_total.add(1, {"format": format, "outcome": exc.code})
-            if exc.code in ("no_recent_scan", "decode_failed"):
-                instruments.s3_errors_total.add(1, {"source": source})
+            # The error CODE is the outcome label. There is no separate S3
+            # counter: the handler cannot tell an S3 listing or download
+            # failure (which raises "internal") from an oversized payload
+            # (also "internal"), and "no_recent_scan" is not a failure of S3
+            # at all -- discovery succeeded and the radar was quiet.
+            # requests_total{source="l2",outcome="internal"} is the honest
+            # S3-failure signal.
+            instruments.requests_total.add(
+                1, {"source": source, "format": format, "outcome": exc.code}
+            )
             return _error(exc)
         except Exception:
             # Never leak the underlying message: it can carry bucket names
             # and keys. Log it server-side instead.
             _LOG.exception("unhandled error serving %s", site)
-            instruments.requests_total.add(1, {"format": format, "outcome": "internal"})
+            instruments.requests_total.add(
+                1, {"source": source, "format": format, "outcome": "internal"}
+            )
             return _error(ServiceError("internal", "internal error"))
 
-        instruments.requests_total.add(1, {"format": format, "outcome": "ok"})
+        instruments.requests_total.add(1, {"source": source, "format": format, "outcome": "ok"})
         instruments.render_duration.record(
-            time.monotonic() - started, {"format": format, "source": source}
+            time.monotonic() - started, {"source": source, "format": format}
         )
 ```
 
@@ -2734,7 +2893,7 @@ Run: `cd service && uv run pytest tests/test_readiness_wiring.py -q`
 Expected: PASS — 5 passed.
 
 Run: `task test`
-Expected: PASS, 0 warnings, **354 passed**.
+Expected: PASS, 0 warnings, **360 passed**.
 
 - [ ] **Step 8: Extend the smoke test**
 
@@ -2866,7 +3025,12 @@ saturation alertable well before it would flip a probe, which is the
 outcome readiness shedding is usually reached for.
 
 The request path counts outcomes with the error code as the label, so a
-saturated service is distinguishable from a failing one on a dashboard.
+saturated service is distinguishable from a failing one on a dashboard, and
+carries source as a second label so an S3 failure (outcome="internal") is
+attributable to the bucket it came from. There is no separate s3_errors
+counter: the handler cannot distinguish an S3 failure from any other
+"internal", and no_recent_scan means discovery succeeded against a quiet
+radar.
 
 task smoke polls /ready rather than reading it once: the bootstrap runs on
 a thread and a PNG render takes ~40s under emulation. The /metrics
@@ -2900,6 +3064,14 @@ The container HEALTHCHECK still uses /health."
 
 **2. Placeholder scan.** No "TBD", no "add error handling", no "similar to Task N". Two steps have runtime-dependent outcomes — Task 8 Step 2 (reader signature) and Task 4 Step 11 (wheel contents) — and each names every branch, including a BLOCKED outcome where no safe default exists.
 
-**3. Type consistency.** `CheckResult` field names are identical across Tasks 2–6 and 9. `ReadinessMonitor(config=, queue=, clock=)` is constructed identically in Tasks 5, 6 and 9. `_render_queue_check` is introduced once, in Task 6, returning `CheckResult` — Task 5 never declares a placeholder, so there is no optional-return scaffolding to clean up. `Instruments` attribute names in Task 8 match every recording site in Task 9. `smoke_fixture_path()` is defined in Task 4 and used in Tasks 4 and 9.
+**3. Type consistency.** `CheckResult` field names are identical across Tasks 2–6 and 9. `ReadinessMonitor(config=, queue=, clock=)` is constructed identically in Tasks 5, 6 and 9. `_render_queue_check` is introduced once, in Task 6, returning `CheckResult` — Task 5 never declares a placeholder, so there is no optional-return scaffolding to clean up. `STATIC_CHECKS` is `(name, function)` pairs in Task 3 and is destructured that
+way in Task 5's `bootstrap()`, `refresh()` and both static-retry tests.
+`Instruments` attribute names in Task 8 match every recording site in Task 9,
+and neither declares an `s3_errors_total`. `smoke_fixture_path()` is defined in Task 4 and used in Tasks 4 and 9.
 
-**4. Test counts.** The table in the header is the single source; every task's Step references it rather than restating a number independently.
+**4. Test counts.** Recounted from this document: every "tests added" figure
+is the number of `def test_` in that task's test block (9, 7, 10, 3, 10, 11,
+6, 5, 5), and every running total in a task's `Expected:` line is copied from
+the header table rather than derived again. Task 3 carries ten because it adds
+`test_cartopy_cache_fails_instead_of_downloading_a_missing_layer`, the proof
+that the check resolves from the cache rather than fetching a missing layer.

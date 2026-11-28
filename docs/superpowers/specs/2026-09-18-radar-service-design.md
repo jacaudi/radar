@@ -256,33 +256,47 @@ Admission rules:
 `ErrQueueFull` and its retry transport already honors `Retry-After`, so a
 saturated service produces backoff at the caller rather than a hot potato.
 
-**Queue saturation does not flip `/ready` by default.** Readiness means "I
-cannot serve at all"; queue-full means "I am busy right now." Conflating them
-breaks in three concrete ways here:
+**Sustained queue saturation flips `/ready` to not_ready, on by default.**
 
-1. DRAS runs the renderer as a **second container in the dras Pod**, and
-   Kubernetes aggregates container readiness to the Pod. Marking the renderer
-   not-ready would pull the unrelated dras worker out of rotation.
-2. Both parents run **one replica**, so there is nowhere to shed to. Removing
-   the only endpoint converts a slowdown into a hard outage.
-3. It **flaps**: fill → not_ready → traffic removed → drains in seconds →
-   ready → floods back. A loop with a period of seconds that reads as an
-   outage on every dashboard.
-
-**Opt-in for the multi-replica case.** Once `radar` runs as a standalone
-Deployment with siblings, readiness-based shedding is real load balancing, so
-it is available — gated and damped:
-
-- `READY_FAIL_ON_QUEUE_FULL` (default `false`).
+- `READY_FAIL_ON_QUEUE_FULL` (default **`true`**).
 - When enabled, `/ready` reports `not_ready` with the failing check
   `{"name":"render_queue","status":"fail","detail":"queue_full"}` only after
   the queue has been continuously full for `READY_QUEUE_SATURATED_SECONDS`
   (default 15), and recovers only after it has been below full for the same
-  duration. Symmetric hysteresis is what keeps it from oscillating.
+  duration.
 
-Either way the `render_queue` check is **always reported** in `/ready`'s body
-and always exported to Prometheus — visible by default, load-bearing only on
-request.
+Two properties do the load-bearing work here, and neither is optional:
+
+1. **Symmetric hysteresis.** A naive "full ⇒ not_ready" flips on the instant
+   the queue fills, traffic is withdrawn, the queue drains in seconds, the
+   probe goes green, traffic floods back, and it fills again — a loop with a
+   period of seconds that reads as an outage on every dashboard. Requiring 15
+   continuous seconds of saturation in *both* directions turns that into a
+   signal about sustained overload rather than about one burst.
+2. **The request path never waits on readiness.** A saturated service still
+   answers immediately with `503 queue_full` + `Retry-After`, whether or not
+   the probe has flipped. Readiness withdrawal is load *shedding*, not the
+   error path; the caller always gets an actionable answer.
+
+The `render_queue` check is always reported in `/ready`'s body and always
+exported to Prometheus, independent of whether it is gating status.
+
+**Where operators should override to `false`.** Two topologies where flipping
+readiness is actively harmful, both of which exist today:
+
+1. **DRAS's Pod.** The renderer runs as a second container in the dras Pod, and
+   Kubernetes aggregates container readiness to the Pod — so a saturated
+   renderer would pull the unrelated dras worker out of rotation. DRAS's chart
+   sets `READY_FAIL_ON_QUEUE_FULL=false`; see §9 Phase 2.
+2. **Any single-replica deployment.** With no sibling to shed to, withdrawing
+   the only endpoint converts a slowdown into a hard outage. Stormglass's
+   Compose and single-replica Kubernetes deployments set it `false`; see §9
+   Phase 3.
+
+The default is `true` because the deployment shape this project exists to
+enable — `radar` as a standalone multi-replica Deployment shared by both
+parents — is the one where readiness-based shedding is genuinely correct, and
+that is where the service should behave well without configuration.
 
 ### 2.6 Site table
 
@@ -412,7 +426,7 @@ on invalid config.
 | `RENDER_QUEUE_TIMEOUT` | `10` | seconds a request waits for a worker before `queue_full` |
 | `READY_REQUIRE_SOURCES` | `l2,l3` | which source checks gate `/ready` (§7.3) |
 | `READY_CACHE_SECONDS` | `30` | TTL on network readiness checks |
-| `READY_FAIL_ON_QUEUE_FULL` | `false` | let sustained queue saturation flip `/ready` (§2.5) |
+| `READY_FAIL_ON_QUEUE_FULL` | `true` | sustained queue saturation flips `/ready`; set `false` for sidecar or single-replica deploys (§2.5) |
 | `READY_QUEUE_SATURATED_SECONDS` | `15` | hysteresis window in both directions for the above |
 
 S3 access is anonymous (`UNSIGNED`) against public buckets; no credentials are
@@ -478,7 +492,7 @@ exactly which check failed and why.
     {"name":"smoke_render",  "kind":"startup", "required":true,  "status":"pass", "detail":"png+geojson rendered from fixture",   "latency_ms":2140, "checked_at":"2026-09-18T14:31:04Z"},
     {"name":"s3_l2",         "kind":"network", "required":true,  "status":"fail", "detail":"list unidata-nexrad-level2-chunks: connect timeout", "latency_ms":5001, "checked_at":"2026-09-18T14:33:40Z"},
     {"name":"s3_l3",         "kind":"network", "required":true,  "status":"pass", "detail":"list unidata-nexrad-level3 ok",       "latency_ms":88,   "checked_at":"2026-09-18T14:33:40Z"},
-    {"name":"render_queue",  "kind":"live",    "required":false, "status":"pass", "detail":"3/8 queued, 4/4 workers busy",        "latency_ms":0.0,  "checked_at":"2026-09-18T14:33:41Z"}
+    {"name":"render_queue",  "kind":"live",    "required":true,  "status":"pass", "detail":"3/8 queued, 4/4 workers busy",        "latency_ms":0.0,  "checked_at":"2026-09-18T14:33:41Z"}
   ]
 }
 ```
@@ -520,7 +534,7 @@ exactly which check failed and why.
   (default 30) so probe traffic never hammers S3. Each network check carries a
   5-second timeout so `/ready` has a bounded worst case.
 - `live` — read from in-process state, free. Only `render_queue` is of this
-  kind; it is `required: false` unless `READY_FAIL_ON_QUEUE_FULL` is set, per
+  kind; it is `required: true` unless `READY_FAIL_ON_QUEUE_FULL=false`, per
   §2.5.
 
 ### 7.3 Partial-dependency readiness
@@ -585,9 +599,10 @@ in §9, not a surprise.
 - **Queue.** Admission under saturation returns `queue_full` with
   `Retry-After` rather than blocking; cache hits still serve while the queue is
   full; wait timeout fires at `RENDER_QUEUE_TIMEOUT`; concurrency never exceeds
-  `RENDER_WORKERS`; the `READY_FAIL_ON_QUEUE_FULL` hysteresis does not flip
-  status on a transient full queue shorter than the window, in either
-  direction.
+  `RENDER_WORKERS`; with `READY_FAIL_ON_QUEUE_FULL` at its default `true`, the
+  hysteresis does not flip status on a transient full queue shorter than
+  `READY_QUEUE_SATURATED_SECONDS`, in either direction, and `false` never flips
+  it at all while still reporting the check.
 - **Health.** Each check's pass and fail path, `READY_REQUIRE_SOURCES` gating,
   network-check caching, and the bounded worst-case latency of `/ready`.
 - **Go client.** `httptest`-driven: raw and base64 paths, every sentinel, retry
@@ -613,6 +628,10 @@ Nothing in DRAS or Stormglass changes.
 - Repoint `chart/values.yaml` at `ghcr.io/jacaudi/radar`.
 - Update probes: `/healthz` → `/health` for liveness, `/ready` for readiness
   and startup.
+- **Set `READY_FAIL_ON_QUEUE_FULL=false` in the chart.** The renderer is a
+  second container in the dras Pod, so container readiness aggregates to the
+  Pod — leaving the default `true` would let render saturation pull the dras
+  worker out of rotation. §2.5.
 - Verify against a live render before proceeding.
 
 **Phase 3 — cut Stormglass over.**
@@ -620,6 +639,9 @@ Nothing in DRAS or Stormglass changes.
   `internal/httpserver/radar.go` and its Contract C status mapping.
 - Update `deploy/docker-compose.yml`, `deploy/kubernetes/values.yaml`, and the
   Dockerfile `HEALTHCHECK` path.
+- **Set `READY_FAIL_ON_QUEUE_FULL=false`** in Compose and in any
+  single-replica Kubernetes values — with no sibling replica to shed to,
+  withdrawing the only endpoint turns a slowdown into an outage. §2.5.
 - Verify the browser radar card against a live scan before proceeding.
 
 **Phase 4 — delete.** Only once both parents are verified in place:

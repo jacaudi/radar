@@ -1,0 +1,650 @@
+# radar — unified NEXRAD service
+
+**Date:** 2026-09-18
+**Status:** Approved design, pending implementation plan
+**Supersedes:** `dras/renderer/` (dras-renderer) and `stormglass/radar/` (radar sidecar)
+
+## 1. Purpose
+
+DRAS and Stormglass each grew a Python NEXRAD sidecar. They share their entire
+plumbing — FastAPI on Python 3.12, Py-ART decoding, matplotlib on the Agg
+backend, anonymous boto3 against Unidata's public NEXRAD buckets, a
+`find newest object → download → decode → return metadata envelope` pipeline,
+a cartopy-driven multi-stage Docker build pinned to 3.12, and a Go parent that
+consumes them over HTTP — and diverge only in what they read and what they
+emit.
+
+This project extracts both into one service that owns the shared core once,
+and treats the data source and the output format as independent, pluggable
+dimensions.
+
+### 1.1 What the two sidecars are today
+
+| | DRAS `renderer/` | Stormglass `radar/` |
+|---|---|---|
+| Source | NEXRAD Level II (`unidata-nexrad-level2-chunks`, us-east-1) | NEXRAD Level III NIDS (`unidata-nexrad-level3`) |
+| Output | base64 PNG + metadata envelope | GeoJSON isobands, 5-dBZ bands |
+| API | `GET /render/{station}`, `/healthz`, `/metrics` on :8080 | `GET /radar?site=&product=`, `/healthz` on :8081 |
+| Size | ~1,550 LOC src, ~1,150 LOC test, 13 modules | 175 LOC src, 34 LOC test, 2 files |
+| Packaging | uv + hatchling, `src/` layout, mypy strict, ruff | pinned `requirements.txt`, flat, untyped |
+| Caching | in Python: LRU PNG cache + parallel metadata LRU, global render lock | none; lives in Go `radar.Proxy` (LRU 8, 5-min TTL, 64-MiB body cap) |
+| Consumer | Go `internal/renderer`, implements `image.Source` | Go `internal/radar.Proxy` → browser/MapLibre |
+
+### 1.2 Convergence and divergence
+
+**Converged, independently invented twice:**
+
+1. Identical stack and pipeline shape.
+2. Identical error vocabulary — `no_recent_scan`, `decode_failed`, `internal`
+   are byte-identical strings in both, mapped to the same statuses (502 for
+   decode) with one exception noted in §6.
+3. Identical Docker problem solved twice: multi-stage, pinned to 3.12 because
+   cartopy publishes no wheels past cp313 and must compile against GEOS/PROJ,
+   non-root, `MPLBACKEND=Agg`.
+4. Identical consumer shape: a Go parent with an HTTP client, an LRU cache,
+   and typed error mapping, reaching the sidecar by URL env var.
+
+**Genuinely divergent:**
+
+1. **Output medium.** Server-rendered raster (cartopy basemap + `furniture.py`
+   annotations, ~900 LOC present only in DRAS) versus vector contours for
+   client-side rendering (`geojsoncontour`, present only in Stormglass).
+2. **Product level.** Level II volumes versus Level III NIDS: two decoders,
+   two key-naming schemes, very different payload sizes.
+3. **Where state lives.** DRAS's Python owns caching, Prometheus metrics, and
+   `data_age_seconds`; Stormglass's Python is stateless and Go owns the LRU,
+   TTL, N0B→N0Q fallback, and body cap.
+4. **Where site knowledge lives.** Stormglass has the WSR-88D site coordinate
+   table and nearest-site selection in Go (`internal/radar/sites.go`,
+   `select.go`); DRAS derives geometry from the Level II file plus
+   `station_views.py` presets.
+5. **Engineering baseline.** DRAS has a uv lockfile, strict mypy, 11 test
+   modules, Prometheus metrics, and a retry-aware client. Stormglass has none
+   of those.
+
+Roughly 85% of the plumbing is shared; roughly 100% of the rendering is
+disjoint. That shape drives the architecture in §2.
+
+## 2. Architecture
+
+One repository, `github.com/jacaudi/radar`, holding a Python service and a Go
+client module. Go tooling ignores the Python tree, so they coexist without
+conflict.
+
+```
+radar/
+  sites.json                  # single source of truth for WSR-88D site codes + coords
+  go.mod                      # module github.com/jacaudi/radar
+  client/                     # package radarclient (go:embed sites.json)
+  service/
+    pyproject.toml            # uv + hatchling, src layout, mypy strict, ruff
+    uv.lock
+    Dockerfile
+    src/radar_service/
+      app.py        # FastAPI wiring, routes, request validation
+      config.py     # env-driven Config
+      cache.py      # byte-budgeted LRU (payload + metadata)
+      errors.py     # ServiceError + the code set in §6
+      health.py     # dependency checks (§7)
+      metrics.py    # Prometheus registry
+      sites.py      # loads sites.json; nearest-site + allowlist
+      version.py
+      model.py      # ScanRef, DecodedScan, RenderOptions, Payload, Metadata
+      sources/
+        base.py     # Source protocol
+        level2.py   # chunks-bucket discovery, volume assembly, Py-ART archive read
+        level3.py   # NIDS prefix discovery, Py-ART level3 read, N0B→N0Q fallback
+      renderers/
+        base.py     # Renderer protocol
+        png.py      # cartopy plot (from dras_renderer/render.py)
+        geojson.py  # tricontourf → geojsoncontour (from stormglass radar/decode.py)
+        basemap.py  # png.py's private dependency
+        furniture.py# png.py's private dependency
+    scripts/cartopy_cache.py  # build-time Natural Earth prewarm
+    tests/
+  docs/
+```
+
+### 2.1 The two seams
+
+Two protocols, each with two real implementors on day one, so both
+abstractions are earned rather than speculative.
+
+**`Source`** — owns everything about where bytes come from:
+
+```python
+class Source(Protocol):
+    name: str                      # "l2" | "l3"
+    products: frozenset[str]       # this source's product vocabulary
+    default_product: str
+
+    def latest(self, site: str, product: str) -> ScanRef | None: ...
+    def download(self, ref: ScanRef) -> bytes: ...
+    def decode(self, raw: bytes, ref: ScanRef) -> DecodedScan: ...
+```
+
+- `level2` assembles a volume from the chunks bucket and reads it with
+  `pyart.io.read_nexrad_archive`.
+- `level3` scans the flat `SSS_PPP_YYYY_MM_DD_HH_MM_SS` key prefix for today
+  and yesterday (UTC), reads with `pyart.io.read_nexrad_level3`, and parses the
+  site code from the NIDS text header's AWIPS ID.
+
+**`Renderer`** — owns everything about what goes on the wire:
+
+```python
+class Renderer(Protocol):
+    name: str                       # "png" | "geojson"
+    media_type: str                 # "image/png" | "application/geo+json"
+    accepts_view_options: bool
+
+    def render(self, scan: DecodedScan, opts: RenderOptions) -> bytes: ...
+```
+
+Adding a third source or a third renderer is a new file plus one registry
+entry, never an edit to an existing sibling.
+
+### 2.2 The full matrix
+
+All four combinations are supported in v1:
+
+| | `format=png` | `format=geojson` |
+|---|---|---|
+| `source=l2` | DRAS today | new |
+| `source=l3` | new | Stormglass today |
+
+This is possible because Py-ART normalizes both feeds into a `Radar` object.
+Making it *correct* is the main engineering work of this project: `DecodedScan`
+must be genuinely source-agnostic.
+
+```python
+@dataclass(frozen=True)
+class DecodedScan:
+    radar: Any            # pyart.core.Radar
+    site: str             # 3-char site code, e.g. "TLX"
+    source: str           # "l2" | "l3"
+    product: str          # source-specific product name
+    scan_time: datetime   # tz-aware UTC
+    elevation_deg: float
+    vcp: int | None       # None on the l3 path — see §2.3
+    field_name: str       # the Radar field the renderers read
+    uploaded_at: datetime # S3 LastModified, for data_age_seconds
+```
+
+Both sources resolve to a single sweep before handing over: `level2` selects
+the lowest elevation sweep matching the requested product; `level3` products
+are already single-sweep.
+
+### 2.3 Consequences of the full matrix
+
+1. **`vcp` is nullable.** A Level II volume header carries the VCP number; a
+   Level III NIDS product does not expose it equivalently. The l3 path reports
+   `"vcp": null` rather than fabricating a value. The Go client types it
+   `*int` (DRAS's current client reads a plain `int` and must be updated).
+2. **`product` is source-specific vocabulary, not a shared enum.** `l2` accepts
+   `base_reflectivity` (default); `l3` accepts `N0B` (default) and `N0Q`. Each
+   source validates its own catalog. Forcing a single shared name across two
+   genuinely different product catalogs would be a fake abstraction.
+3. **L2→GeoJSON is the risky cell.** A Level II sweep carries far more gates
+   than a decimated NIDS product, so contouring it yields a denser
+   FeatureCollection than the 19,471,933-byte N0B payload already measured in
+   production (Stormglass issue #185). The GeoJSON renderer therefore exposes
+   `GEOJSON_DECIMATE` (gate stride, default 1) and `GEOJSON_DBZ_LEVELS`
+   (default `range(5, 80, 5)`, matching today's behavior). **The implementation
+   plan must measure an actual L2→GeoJSON payload before this cell is declared
+   done**, and set a default stride from that measurement rather than a guess.
+4. **PNG-only options are rejected, not ignored.** `width`, `height`,
+   `range_km`, `center_lat`, `center_lon`, and `view` with `format=geojson`
+   return `400 unsupported`. Silent ignoring hides caller bugs.
+
+### 2.4 Caching
+
+Caching consolidates into Python. One LRU keyed on:
+
+```
+(source, site, product, format, scan-identity, render-opts)
+```
+
+where scan identity is the newest chunk time (l2) or the newest object key
+(l3). `encoding` is deliberately **not** part of the key — it is a transport
+concern applied on the way out, so raw and base64 requests share one cached
+payload. Design carried over from DRAS: a payload cache plus a parallel metadata
+cache, with `data_age_seconds` recomputed on every hit so a cached response
+reports current age, clamped at 0 to absorb NTP skew against S3's clock.
+
+**The bound is in bytes, not entries.** Stormglass's Go proxy capped entries at
+8 precisely because a single GeoJSON body can be ~19.5 MB; DRAS caps at 100
+entries because a PNG is small. A unified cache holding both must budget
+`CACHE_MAX_BYTES` (default 512 MiB, matching Stormglass's existing worst-case
+bound of 8 × 64 MiB) and evict on bytes, with `CACHE_MAX_ENTRIES` as a
+secondary cap.
+
+**The global render lock is replaced, not removed.** DRAS serializes every
+render behind one `threading.Lock` solely because `cachetools` is not
+thread-safe. With four combinations that lock becomes the bottleneck. The cache
+instead owns a small lock around its own reads and writes, and renders run
+concurrently — but *bounded*, per §2.5. The lock is incidental backpressure
+today (concurrency of exactly one); deleting it without a replacement would
+leave renders to asyncio's default executor at `min(32, cpu_count + 4)`
+threads, which for cartopy renders holding decoded volumes is an OOM kill
+rather than a slowdown.
+
+Consequently Stormglass's Go-side LRU, TTL, and body cap are removed, and the
+N0B→N0Q fallback moves into `level3.py` — it is a Level III product-selection
+rule, not a client concern.
+
+### 2.5 Render queue and backpressure
+
+A render is seconds-scale and memory-heavy. Concurrency must be bounded, and
+the bound must degrade into an explicit, actionable response rather than into
+an OOM kill.
+
+**Bounded worker pool with a bounded queue.** A fixed executor of
+`RENDER_WORKERS` threads (default `min(4, cpu_count)`) fronted by a queue of
+`RENDER_QUEUE_DEPTH` slots (default `2 × RENDER_WORKERS`).
+
+Admission rules:
+
+1. **Cache hits bypass the queue entirely.** They are cheap, and this means a
+   hot site keeps being served at full speed while the miss path is saturated.
+2. **Queue has a free slot** → the request is enqueued and waits up to
+   `RENDER_QUEUE_TIMEOUT` (default 10s).
+3. **Queue is full, or the wait times out** → `503 queue_full` immediately,
+   with `Retry-After: 2`. Failing fast is better than holding the caller for
+   its full 30-second client timeout to deliver the same answer.
+
+`queue_full` is a first-class error code (§6). The Go client maps it to
+`ErrQueueFull` and its retry transport already honors `Retry-After`, so a
+saturated service produces backoff at the caller rather than a hot potato.
+
+**Queue saturation does not flip `/ready` by default.** Readiness means "I
+cannot serve at all"; queue-full means "I am busy right now." Conflating them
+breaks in three concrete ways here:
+
+1. DRAS runs the renderer as a **second container in the dras Pod**, and
+   Kubernetes aggregates container readiness to the Pod. Marking the renderer
+   not-ready would pull the unrelated dras worker out of rotation.
+2. Both parents run **one replica**, so there is nowhere to shed to. Removing
+   the only endpoint converts a slowdown into a hard outage.
+3. It **flaps**: fill → not_ready → traffic removed → drains in seconds →
+   ready → floods back. A loop with a period of seconds that reads as an
+   outage on every dashboard.
+
+**Opt-in for the multi-replica case.** Once `radar` runs as a standalone
+Deployment with siblings, readiness-based shedding is real load balancing, so
+it is available — gated and damped:
+
+- `READY_FAIL_ON_QUEUE_FULL` (default `false`).
+- When enabled, `/ready` reports `not_ready` with the failing check
+  `{"name":"render_queue","status":"fail","detail":"queue_full"}` only after
+  the queue has been continuously full for `READY_QUEUE_SATURATED_SECONDS`
+  (default 15), and recovers only after it has been below full for the same
+  duration. Symmetric hysteresis is what keeps it from oscillating.
+
+Either way the `render_queue` check is **always reported** in `/ready`'s body
+and always exported to Prometheus — visible by default, load-bearing only on
+request.
+
+### 2.6 Site table
+
+`sites.json` at the repo root is the single source of truth: the 163 WSR-88D
+site codes and coordinates currently living in
+`stormglass/internal/radar/sites.go`. Go embeds it with `go:embed`; Python
+loads it at import. One file, three consumers (service validation, Go
+`NearestSite`, Go `IsValidSite`), no hand-synced copies.
+
+The service validates `{site}` against this table before any S3 call — this is
+the SSRF allowlist guard Stormglass's `handleRadar` relies on today, and it
+moves with the table.
+
+## 3. Wire contract v1
+
+```
+GET /v1/scan/{site}
+      ?source=l2|l3
+      &product=<source-specific>
+      &format=png|geojson
+      &encoding=raw|base64
+      [&range_km&width&height&center_lat&center_lon&view]    # png only
+
+GET /health    GET /ready    GET /metrics
+```
+
+Defaults: `source=l2`, `format=png`, `encoding=raw`, `product` per source.
+
+### 3.1 Success responses
+
+**`encoding=raw` (default)** — native media type, metadata in a header:
+
+- `format=png` → `200 image/png`, raw PNG bytes
+- `format=geojson` → `200 application/geo+json`, the FeatureCollection, which
+  retains its own `metadata` member for browser consumers exactly as today
+
+Both carry `X-Radar-Metadata`, a compact single-line JSON object:
+
+```json
+{"site":"TLX","source":"l2","product":"base_reflectivity","format":"png",
+ "scan_time":"2026-09-18T14:32:07Z","elevation_deg":0.5,"vcp":212,
+ "bbox":[-99.1,34.3,-96.2,36.5],"data_age_seconds":74.2,
+ "service_version":"1.4.0"}
+```
+
+A few hundred bytes, comfortably inside every relevant header limit.
+
+**`encoding=base64`** — `200 application/json`:
+
+```json
+{"data": "<base64 of the payload bytes>", "metadata": { ...as above... }}
+```
+
+The header is sent as well, for consistency. base64 applies uniformly to both
+formats; base64'd GeoJSON is mildly redundant but a special case costs more
+than it saves.
+
+Rationale for raw as the default: it drops base64's 33% inflation on every
+PNG, and it lets Stormglass's `handleRadar` continue streaming a multi-megabyte
+GeoJSON body straight through to the browser without re-wrapping it.
+
+### 3.2 Error responses
+
+`application/json`, always `{"error": "<code>", "detail": "<human text>"}`.
+Codes in §6.
+
+## 4. Go client
+
+Module `github.com/jacaudi/radar`, package `github.com/jacaudi/radar/client`
+(`radarclient`).
+
+```go
+c := radarclient.New(radarclient.Config{
+    BaseURL:   "http://radar:8080",
+    Timeout:   30 * time.Second,   // per attempt, not per call
+    UserAgent: "dras/1.2.3",
+})
+
+scan, err := c.PNG(ctx, "TLX", radarclient.PNGOptions{
+    Source: radarclient.SourceL2, RangeKM: 230, Width: 1200, Height: 1200,
+})
+scan, err := c.GeoJSON(ctx, "TLX", radarclient.GeoJSONOptions{
+    Source: radarclient.SourceL3, Product: "N0B",
+})
+
+// scan.Data is []byte for PNG, json.RawMessage for GeoJSON.
+// scan.Metadata is the parsed X-Radar-Metadata object.
+
+radarclient.NearestSite(lat, lon)   // (code string, distanceKm float64)
+radarclient.IsValidSite(code)       // SSRF allowlist guard
+```
+
+Sentinels, checkable with `errors.Is`: `ErrUnknownSite`, `ErrNoRecentScan`,
+`ErrDecodeFailed`, `ErrUnsupported`, `ErrQueueFull`, `ErrInternal`.
+
+Properties:
+
+- **Carries DRAS's retry transport.** Per-attempt timeouts with exponential
+  backoff over transient 5xx, 408/429, and network-layer errors, honoring
+  `Retry-After` — which is what makes `queue_full` (§2.5) produce real backoff
+  at the caller instead of a hot potato. Stormglass has no retry today; this is
+  a straight upgrade for it.
+- **No cache.** The service owns caching (§2.4).
+- **`Encoding` is a transport detail.** `Options.Encoding` defaults to raw; the
+  client decodes base64 transparently so `scan.Data` is bytes either way.
+- **No `image.Source` adapter.** That is a DRAS concept; DRAS keeps its own
+  thin adapter locally.
+
+## 5. Configuration
+
+Twelve-factor: environment only, validated at startup, process refuses to start
+on invalid config.
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `PORT` | `8080` | HTTP listener |
+| `LOG_LEVEL` | `INFO` | stdlib level name |
+| `S3_BUCKET_L2` | `unidata-nexrad-level2-chunks` | override for testing only |
+| `S3_BUCKET_L3` | `unidata-nexrad-level3` | override for testing only |
+| `AWS_REGION` | `us-east-1` | bucket region |
+| `CACHE_MAX_BYTES` | `536870912` | byte budget for the payload cache |
+| `CACHE_MAX_ENTRIES` | `256` | secondary entry cap |
+| `GEOJSON_DECIMATE` | `1` | gate stride for contouring (see §2.3) |
+| `GEOJSON_DBZ_LEVELS` | `5:80:5` | `start:stop:step` in dBZ |
+| `RENDER_WORKERS` | `min(4, cpu_count)` | bounded render executor size (§2.5) |
+| `RENDER_QUEUE_DEPTH` | `2 × RENDER_WORKERS` | queue slots in front of the executor |
+| `RENDER_QUEUE_TIMEOUT` | `10` | seconds a request waits for a worker before `queue_full` |
+| `READY_REQUIRE_SOURCES` | `l2,l3` | which source checks gate `/ready` (§7.3) |
+| `READY_CACHE_SECONDS` | `30` | TTL on network readiness checks |
+| `READY_FAIL_ON_QUEUE_FULL` | `false` | let sustained queue saturation flip `/ready` (§2.5) |
+| `READY_QUEUE_SATURATED_SECONDS` | `15` | hysteresis window in both directions for the above |
+
+S3 access is anonymous (`UNSIGNED`) against public buckets; no credentials are
+read or required.
+
+## 6. Error model
+
+One code set, carried forward from what both services already use, plus
+`unknown_site`, `unsupported`, and `queue_full`.
+
+| Code | Status | Meaning |
+|---|---|---|
+| `unknown_site` | 400 | site not in `sites.json` (also the SSRF guard) |
+| `unsupported` | 400 | bad source/product/format combo, or a PNG option on a GeoJSON request |
+| `no_recent_scan` | 404 | no object found for site+product, after the l3 N0B→N0Q fallback |
+| `decode_failed` | 502 | Py-ART could not read the bytes |
+| `queue_full` | 503 | render queue saturated or wait timed out (§2.5); sent with `Retry-After` |
+| `internal` | 500 | S3 failure, render failure, anything unclassified |
+
+**One deliberate behavior change.** Stormglass's sidecar returns **503** for
+`no_recent_scan` and its `handleRadar` maps `ErrNoRecentScan` to 503 as well.
+The unified service standardizes on **404** — the resource genuinely does not
+exist, the service is not unavailable. Stormglass's own HTTP layer is free to
+keep presenting 503 to the browser; only the sidecar-facing status changes, and
+the Go client's `ErrNoRecentScan` sentinel keeps both sides decoupled from the
+number.
+
+Error bodies never leak S3 keys, bucket names, or stack traces; `detail` is a
+short human string, and the underlying exception is logged server-side.
+
+## 7. Health and readiness
+
+Three endpoints with distinct jobs. `/ready` must never be wired as a liveness
+probe — a transient S3 outage would otherwise restart a perfectly healthy
+process in a loop.
+
+### 7.1 `GET /health` — liveness
+
+Process is alive and the event loop is responsive. Touches no dependency,
+performs no I/O, and is always cheap.
+
+```json
+{"status": "ok", "version": "1.4.0", "uptime_seconds": 8213.4}
+```
+
+Always `200` unless the process has latched a fatal internal state, in which
+case `503`. A `/health` failure means "restart me".
+
+### 7.2 `GET /ready` — readiness, with every upstream dependency enumerated
+
+`200` when every *required* check passes; `503` otherwise, with a body naming
+exactly which check failed and why.
+
+```json
+{
+  "status": "not_ready",
+  "version": "1.4.0",
+  "checks": [
+    {"name":"sites_table",   "kind":"static",  "required":true,  "status":"pass", "detail":"163 sites loaded",                    "latency_ms":0.1,  "checked_at":"2026-09-18T14:31:02Z"},
+    {"name":"pyart_import",  "kind":"static",  "required":true,  "status":"pass", "detail":"pyart 2.2.5, matplotlib Agg",         "latency_ms":0.0,  "checked_at":"2026-09-18T14:31:02Z"},
+    {"name":"mpl_configdir", "kind":"static",  "required":true,  "status":"pass", "detail":"/tmp/matplotlib writable",            "latency_ms":0.2,  "checked_at":"2026-09-18T14:31:02Z"},
+    {"name":"cartopy_cache", "kind":"static",  "required":true,  "status":"pass", "detail":"4 Natural Earth layers readable",     "latency_ms":1.8,  "checked_at":"2026-09-18T14:31:02Z"},
+    {"name":"smoke_render",  "kind":"startup", "required":true,  "status":"pass", "detail":"png+geojson rendered from fixture",   "latency_ms":2140, "checked_at":"2026-09-18T14:31:04Z"},
+    {"name":"s3_l2",         "kind":"network", "required":true,  "status":"fail", "detail":"list unidata-nexrad-level2-chunks: connect timeout", "latency_ms":5001, "checked_at":"2026-09-18T14:33:40Z"},
+    {"name":"s3_l3",         "kind":"network", "required":true,  "status":"pass", "detail":"list unidata-nexrad-level3 ok",       "latency_ms":88,   "checked_at":"2026-09-18T14:33:40Z"},
+    {"name":"render_queue",  "kind":"live",    "required":false, "status":"pass", "detail":"3/8 queued, 4/4 workers busy",        "latency_ms":0.0,  "checked_at":"2026-09-18T14:33:41Z"}
+  ]
+}
+```
+
+**The upstream dependencies, and why each is checked:**
+
+1. **`s3_l2`** — anonymous `list_objects_v2` with `MaxKeys=1` against
+   `unidata-nexrad-level2-chunks`. Network dependency; no Level II request can
+   succeed without it.
+2. **`s3_l3`** — the same against `unidata-nexrad-level3`. Separate check
+   because the two buckets fail independently and each gates a different
+   source.
+3. **`cartopy_cache`** — the pre-warmed Natural Earth shapefiles must be
+   present *and readable under the runtime uid*. This is not hypothetical:
+   DRAS issues #107 and #108 were exactly this failure, where a uid-coupled
+   cache path made every PNG render fail at first request in production while
+   the image built and started green.
+4. **`mpl_configdir`** — `MPLCONFIGDIR` (`/tmp/matplotlib`) must be writable,
+   the other half of the same class of failure (DRAS issue #101).
+5. **`pyart_import`** — Py-ART, cartopy, and matplotlib actually imported, with
+   the Agg backend active, and their versions reported.
+6. **`sites_table`** — `sites.json` parsed and non-empty. A truncated table
+   would silently reject valid sites as `unknown_site`.
+7. **`smoke_render`** — at startup, render both a PNG and a GeoJSON from a
+   committed fixture and latch the result. This is the check that catches the
+   failure class Stormglass's own Dockerfile warns about: cartopy compiled from
+   source records no `DT_NEEDED` for `libstdc++` while requiring a C++ symbol
+   from it, so **the image builds and starts green and fails only at first
+   render**. A startup smoke render converts that into a boot-time failure that
+   a readiness probe can see.
+
+**Check kinds and caching:**
+
+- `static` — evaluated at startup, memoized; a failed static check is
+  re-evaluated on each probe so a fixed permission recovers without a restart.
+- `startup` — evaluated once during startup, latched. Never re-run (it is
+  expensive), so `/ready` stays cheap.
+- `network` — evaluated on demand, result cached for `READY_CACHE_SECONDS`
+  (default 30) so probe traffic never hammers S3. Each network check carries a
+  5-second timeout so `/ready` has a bounded worst case.
+- `live` — read from in-process state, free. Only `render_queue` is of this
+  kind; it is `required: false` unless `READY_FAIL_ON_QUEUE_FULL` is set, per
+  §2.5.
+
+### 7.3 Partial-dependency readiness
+
+`READY_REQUIRE_SOURCES` controls which source checks are `required`. This is
+not speculative: DRAS uses only Level II and Stormglass uses only Level III, so
+a Level III bucket outage should not take a DRAS-only deployment out of
+rotation. A non-required check still runs and is still reported — it just does
+not flip the overall status.
+
+### 7.4 Metrics and probe wiring
+
+Every check is exported to Prometheus so failures are visible before a probe
+flips:
+
+```
+radar_dependency_up{name="s3_l2",kind="network"} 0
+radar_dependency_check_duration_seconds{name="s3_l2"} 5.001
+radar_dependency_last_success_timestamp_seconds{name="s3_l2"} 1.758...e9
+
+radar_render_queue_depth 3
+radar_render_queue_capacity 8
+radar_render_workers_busy 4
+radar_render_queue_wait_seconds_bucket{le="1.0"} 412
+radar_requests_total{outcome="queue_full"} 17
+```
+
+The queue metrics matter more than the readiness coupling: they make
+saturation visible and alertable well before it would ever flip a probe, which
+is the outcome readiness-based shedding is usually reached for in the first
+place.
+
+Because Py-ART and cartopy imports plus the smoke render take tens of seconds,
+deployments need a **startup probe** on `/ready` with a generous failure
+threshold, a **liveness probe** on `/health`, and a **readiness probe** on
+`/ready`. Container `HEALTHCHECK` for Compose uses `/health`. Exact probe
+values go in the deployment docs.
+
+### 7.5 Breaking change for both parents
+
+Both sidecars serve `/healthz` today; the unified service does not. DRAS's
+chart probes `/healthz`, and Stormglass's Dockerfile `HEALTHCHECK` probes
+`/healthz` on :8081. Both must be updated at cutover — this is a checklist item
+in §9, not a surprise.
+
+## 8. Testing
+
+- **Port both existing suites.** DRAS's 11 test modules
+  (`test_service`, `test_render`, `test_render_route`, `test_s3`, `test_cache`,
+  `test_basemap`, `test_furniture`, `test_metrics`, `test_decode`,
+  `test_app_health`, `test_station_views`) cover most of the core already;
+  Stormglass's `test_decode.py` covers the contour path.
+- **Matrix tests.** All four cells exercised end to end against fixtures.
+- **Fixtures.** DRAS contributes `KATX_test.ar2v.gz` for Level II. **Neither
+  repo contains a committed NIDS file**, so capturing a Level III fixture from
+  the bucket is an explicit task in the implementation plan, not an assumption.
+- **S3 discovery.** `moto[s3]` against both sources. The two key-naming schemes
+  (chunk assembly versus flat date-prefix scan with the UTC day-boundary
+  fallback) are where bugs will live.
+- **Cache.** Byte-budget eviction with a mixed workload of small PNGs and
+  multi-megabyte GeoJSON bodies; concurrent renders with no global lock.
+- **Queue.** Admission under saturation returns `queue_full` with
+  `Retry-After` rather than blocking; cache hits still serve while the queue is
+  full; wait timeout fires at `RENDER_QUEUE_TIMEOUT`; concurrency never exceeds
+  `RENDER_WORKERS`; the `READY_FAIL_ON_QUEUE_FULL` hysteresis does not flip
+  status on a transient full queue shorter than the window, in either
+  direction.
+- **Health.** Each check's pass and fail path, `READY_REQUIRE_SOURCES` gating,
+  network-check caching, and the bounded worst-case latency of `/ready`.
+- **Go client.** `httptest`-driven: raw and base64 paths, every sentinel, retry
+  behavior, `NearestSite`/`IsValidSite`.
+- **Contract test.** One test asserting the `X-Radar-Metadata` shape, run in
+  both the Python and Go suites, so service and client cannot drift.
+
+TDD throughout, per `superpowers:test-driven-development`.
+
+## 9. Migration
+
+Removal from the parent repos is **last**. Both sidecars are load-bearing
+today, and neither repo is touched until the new service is green and
+published.
+
+**Phase 1 — build `radar`.** Both sources, both renderers, full matrix, health
+checks, Go client, CI green, image published to `ghcr.io/jacaudi/radar`.
+Nothing in DRAS or Stormglass changes.
+
+**Phase 2 — cut DRAS over.**
+- Replace `dras/internal/renderer` with `radarclient` behind DRAS's existing
+  `image.Source` adapter; handle `vcp` becoming `*int`.
+- Repoint `chart/values.yaml` at `ghcr.io/jacaudi/radar`.
+- Update probes: `/healthz` → `/health` for liveness, `/ready` for readiness
+  and startup.
+- Verify against a live render before proceeding.
+
+**Phase 3 — cut Stormglass over.**
+- Replace `internal/radar/{proxy,sites,select}.go` with `radarclient`; keep
+  `internal/httpserver/radar.go` and its Contract C status mapping.
+- Update `deploy/docker-compose.yml`, `deploy/kubernetes/values.yaml`, and the
+  Dockerfile `HEALTHCHECK` path.
+- Verify the browser radar card against a live scan before proceeding.
+
+**Phase 4 — delete.** Only once both parents are verified in place:
+`dras/renderer/`, `stormglass/radar/`,
+`stormglass/.github/workflows/ci-radar.yml`, and the superseded Go packages in
+both repos.
+
+## 10. Repository and CI
+
+- New git repository, `jacaudi/radar`, default branch `main`.
+- `github-actions-align` standard: lowercase `taskfile.yml` contract, local
+  reusable workflows, release-please, one required status check named `ci`.
+- Renovate configured from `jacaudi/renovate-config`.
+- Python pinned to 3.12 and **not bumped without verifying cartopy wheels
+  first** — Stormglass issue #186 documents the exact failure mode, and it
+  builds green, so the verification is "boot the image and render", never "the
+  build passed".
+- The Dockerfile keeps DRAS's two-stage `uv sync` (dependency-only sync, then
+  project sync) and its uid-agnostic cartopy cache layout with the in-build
+  verification step under uid 65532.
+
+## 11. Out of scope for v1
+
+- Products beyond `base_reflectivity` (l2) and `N0B`/`N0Q` (l3).
+- Animation, multi-sweep, or volume-wide products.
+- Authenticated S3 access.
+- Any tile server or basemap hosting.
+- Sources other than NEXRAD.

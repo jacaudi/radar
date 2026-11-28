@@ -13,11 +13,8 @@ production, and GEOJSON_DECIMATE defaults to 1.
 from __future__ import annotations
 
 import json
+import re
 from typing import Any
-
-import matplotlib
-
-matplotlib.use("Agg")
 
 import geojsoncontour  # type: ignore[import-untyped]
 import matplotlib.pyplot as plt
@@ -26,7 +23,7 @@ import numpy as np
 from radar_service.config import Config
 from radar_service.errors import ServiceError
 from radar_service.model import DecodedScan, RenderOptions, iso_z
-from radar_service.renderers.base import RenderResult
+from radar_service.renderers.base import RenderResult, extent_of
 
 
 class GeoJsonRenderer:
@@ -46,12 +43,7 @@ class GeoJsonRenderer:
             # object found") after a successful discovery, download and decode.
             return RenderResult(payload=_empty_collection(scan), bbox=None)
 
-        bbox = [
-            float(lon.min()),
-            float(lat.min()),
-            float(lon.max()),
-            float(lat.max()),
-        ]
+        bbox = extent_of(lon, lat)
 
         levels = config.dbz_level_values()
         fig, ax = plt.subplots()
@@ -60,20 +52,31 @@ class GeoJsonRenderer:
             collection: dict[str, Any] = geojsoncontour.contourf_to_geojson(
                 contours, ndigits=5, serialize=False
             )
+            # Inside the try: band tagging reads geojsoncontour's own
+            # output, so a surprise in that format is part of the same
+            # failure surface as the contouring itself. Outside, it would
+            # escape uncoded after the expensive work had already completed.
+            for feature in collection["features"]:
+                low, high = _parse_band(feature["properties"]["title"])
+                feature["properties"]["dbz_min"] = low
+                feature["properties"]["dbz_max"] = high
+        except ServiceError:
+            raise
         except Exception as exc:
-            raise ServiceError("decode_failed", "could not contour reflectivity") from exc
+            raise ServiceError("internal", "could not contour reflectivity") from exc
         finally:
             plt.close(fig)
-
-        for feature in collection["features"]:
-            low, high = _parse_band(feature["properties"]["title"])
-            feature["properties"]["dbz_min"] = low
-            feature["properties"]["dbz_max"] = high
 
         collection["metadata"] = _embedded_metadata(scan, bbox)
 
         payload = json.dumps(collection, separators=(",", ":")).encode("utf-8")
         return RenderResult(payload=payload, bbox=bbox)
+
+
+# geojsoncontour writes contourf titles as "%.2f-%.2f ". Both bounds may be
+# negative, so the separator is the hyphen that is NOT preceded by the start
+# of the string or by another hyphen.
+_BAND_TITLE = re.compile(r"(-?\d+(?:\.\d+)?)-(-?\d+(?:\.\d+)?)")
 
 
 def _empty_collection(scan: DecodedScan) -> bytes:
@@ -141,6 +144,16 @@ def _finite_gates(
 
 
 def _parse_band(title: str) -> tuple[int, int]:
-    """Parse geojsoncontour's 'LOW.00-HIGH.00 ' title into band bounds."""
-    low_str, high_str = title.strip().split("-")
-    return round(float(low_str)), round(float(high_str))
+    """Parse geojsoncontour's 'LOW.00-HIGH.00 ' title into band bounds.
+
+    A regex, not split("-"): geojsoncontour formats the title as
+    "%.2f-%.2f ", so a band with a negative bound reads "-10.00--5.00 " and
+    splitting on the separator yields four parts. Negative dBZ bands are
+    ordinary configuration -- clear-air products routinely start at -28 or
+    -10 dBZ, and GEOJSON_DBZ_LEVELS accepts a negative start -- so this must
+    parse them, not reject them.
+    """
+    match = _BAND_TITLE.fullmatch(title.strip())
+    if match is None:
+        raise ServiceError("internal", "contour band title was not in the expected format")
+    return round(float(match.group(1))), round(float(match.group(2)))

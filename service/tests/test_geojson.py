@@ -152,6 +152,44 @@ def test_empty_field_yields_an_empty_collection_not_an_error(
     assert result.bbox is None
 
 
+def test_negative_dbz_bands_round_trip(l3_scan: DecodedScan) -> None:
+    """A band with negative bounds must parse, not crash.
+
+    geojsoncontour titles a band as "%.2f-%.2f ", so a negative lower bound
+    reads "-10.00--5.00 " and splitting on the separator yields four parts.
+    Clear-air products routinely start below zero and GEOJSON_DBZ_LEVELS
+    accepts a negative start, so this is ordinary configuration.
+    """
+    from radar_service.renderers.geojson import _parse_band
+
+    assert _parse_band("-10.00--5.00 ") == (-10, -5)
+    assert _parse_band("-5.00-0.00 ") == (-5, 0)
+    assert _parse_band("5.00-10.00 ") == (5, 10)
+
+
+def test_empty_collection_carries_the_full_metadata(l3_scan: DecodedScan) -> None:
+    """The echo-free payload must not be a thinner document than the normal one."""
+    import numpy as np
+
+    from radar_service.renderers.geojson import GeoJsonRenderer
+
+    scan = l3_scan
+    field = scan.radar.fields[scan.field_name]["data"]
+    scan.radar.fields[scan.field_name]["data"] = np.ma.masked_all_like(field)
+    try:
+        result = GeoJsonRenderer().render(scan, RenderOptions(), Config())
+    finally:
+        scan.radar.fields[scan.field_name]["data"] = field
+
+    doc = json.loads(result.payload)
+    assert doc["features"] == []
+    assert result.bbox is None
+    assert doc["metadata"]["bbox"] is None
+    assert doc["metadata"]["site"] == scan.site.code
+    assert doc["metadata"]["scan_time"].endswith("Z")
+    assert doc["metadata"]["source"] == scan.source
+
+
 def test_get_renderer_builds_only_what_exists() -> None:
     """Fails in Task 9, which is the point.
 

@@ -57,7 +57,7 @@ def test_nothing_below_the_geojson_floor_survives(l2_scan: DecodedScan) -> None:
     the non-meteorological rejection (rhohv, despeckle), not the dBZ cut.
     """
     config = Config()
-    assert config.geojson_min_dbz == 15.0
+    assert config.geojson_min_dbz == 20.0
 
     collection = json.loads(GeoJsonRenderer().render(l2_scan, RenderOptions(), config).payload)
 
@@ -137,17 +137,21 @@ def test_polygon_edges_respect_the_spacing_at_their_own_range(l2_scan: DecodedSc
     assert not violations, f"(range_km, edge_km) over budget: {sorted(violations)[:10]}"
 
 
-def test_the_two_formats_share_one_floor_by_default(l2_scan: DecodedScan) -> None:
-    """GEOJSON_MIN_DBZ and clutter_min_dbz agree out of the box, at 15 dBZ.
+def test_the_geojson_floor_sits_above_the_png_cut(l2_scan: DecodedScan) -> None:
+    """The two floors DIVERGE by default, and that is deliberate.
 
-    They remain SEPARATE knobs -- the GeoJSON floor is a data decision and the
-    PNG's is a display one -- but the shipped defaults are the same number, so
-    a scan renders the same extent in either format unless an operator says
-    otherwise. Changing one default without the other should be a decision,
-    not a surprise, which is what this test forces.
+    They were equal at 15 dBZ until a rendered map showed 15-20 dBZ returns
+    still covering more area than the weather inside them: at long range the
+    beam is wide, and the faintest band smears. The PNG keeps 15 because a
+    raster pixel of weak echo costs nothing; the GeoJSON floor is 20 because
+    every band there is polygon geometry a client pays to transfer and draw.
+
+    This assertion is the tripwire: changing either default alone fails here,
+    so the divergence stays a decision rather than a drift.
     """
-    assert Config().geojson_min_dbz == RenderStyle().clutter_min_dbz == 15.0
+    assert RenderStyle().clutter_min_dbz == 15.0
+    assert Config().geojson_min_dbz == 20.0
 
     collection = json.loads(GeoJsonRenderer().render(l2_scan, RenderOptions(), Config()).payload)
     if collection["features"]:
-        assert min(f["properties"]["dbz_min"] for f in collection["features"]) >= 15
+        assert min(f["properties"]["dbz_min"] for f in collection["features"]) >= 20

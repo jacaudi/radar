@@ -48,6 +48,10 @@ class ReadinessMonitor:
         # Monotonic mark per check, for age. checked_at is a wall clock and is
         # REPORTED; it must never be compared (service.py:76-80).
         self._latched_at: dict[str, float] = {}
+        # The PREVIOUS verdict, because §2.5's hysteresis is symmetric and
+        # the recovery half cannot be derived from the queue's marks alone:
+        # _on_release clears saturated_since the instant the queue drains.
+        self._queue_failing = False
         # The last wall-clock time each check PASSED, retained across
         # failures. §7.4's last_success gauge is asked "how long has this
         # dependency been down?", which only a retained timestamp answers;
@@ -207,7 +211,66 @@ class ReadinessMonitor:
                     stale=True,
                 )
             results.append(result)
+        # Last, matching §7.2's example body order.
+        results.append(self._render_queue_check())
         return ReadinessSnapshot(checks=tuple(results))
+
+    def _render_queue_check(self) -> CheckResult:
+        """Saturation with hysteresis in both directions, from monotonic marks.
+
+        Evaluated INLINE, unlike every other check, and §7.2 calls this out so
+        nobody "fixes" it into the 30-second snapshot: a 30-second sampler
+        cannot observe a 15-second continuity window.
+
+        The verdict is latched. Flipping reads saturated_since; RECOVERING
+        reads unsaturated_since, which the queue resets on every re-fill, so a
+        blip during recovery restarts the window rather than shortening it.
+        """
+        queue = self._queue
+        window = self._config.ready_queue_saturated_seconds
+        enabled = self._config.ready_fail_on_queue_full
+        now = self._clock()
+
+        depth, capacity, busy = queue.depth, queue.capacity, queue.busy
+        saturated_since = queue.saturated_since
+        unsaturated_since = queue.unsaturated_since
+
+        failing = False
+        if enabled:
+            with self._lock:
+                if self._queue_failing:
+                    # Recover only after continuously BELOW full for the window.
+                    recovered = (
+                        saturated_since is None
+                        and unsaturated_since is not None
+                        and (now - unsaturated_since) >= window
+                    )
+                    if recovered:
+                        self._queue_failing = False
+                elif saturated_since is not None and (now - saturated_since) >= window:
+                    self._queue_failing = True
+                failing = self._queue_failing
+
+        if failing:
+            held = now - saturated_since if saturated_since is not None else window
+            detail = (
+                f"saturated for {held:.0f}s (>= {window:.0f}s window); "
+                f"{depth}/{capacity} queued, {busy} workers busy"
+            )
+        else:
+            detail = f"{depth}/{capacity} queued, {busy} workers busy"
+
+        return CheckResult(
+            name="render_queue",
+            kind="live",
+            # required=False when the operator disabled the behaviour: still
+            # REPORTED, but it cannot flip the verdict (§2.5).
+            required=enabled,
+            status="fail" if failing else "pass",
+            detail=detail,
+            latency_ms=0.0,
+            checked_at=datetime.now(UTC),
+        )
 
     # --------------------------------------------------------------- util
     def _put(self, result: CheckResult) -> None:

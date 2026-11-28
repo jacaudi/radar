@@ -55,7 +55,7 @@ Every task's requirements implicitly include this section. Values are copied ver
 
 ```
 radar/
-  sites.json                          # Task 2 — 163 sites, code + icao + coords
+  sites.json                          # Task 2 — 163 sites, code + icao + coords (16 non-K)
   taskfile.yml                        # Task 1 — test / lint / fmt
   service/
     pyproject.toml                    # Task 1 — deps, ruff, mypy, pytest config
@@ -455,7 +455,21 @@ import sys
 from pathlib import Path
 
 # Sites whose ICAO is not "K" + code. Verified against the WSR-88D network:
-# PA** Alaska, PH** Hawaii, PGUA Guam, TJUA Puerto Rico.
+# PA** Alaska, PH** Hawaii, PGUA Guam, TJUA Puerto Rico, RK** South Korea,
+# RODN Okinawa.
+#
+# The "K" + code fallback below cannot detect a WRONG guess: it produces a
+# syntactically valid 4-char ICAO for any 3-char code, so a missing entry here
+# is silently served as a nonexistent site rather than failing loudly. The
+# three overseas DoD sites were caught exactly that way -- KJK/KSG/ODN were
+# emitted as KKJK/KKSG/KODN, which are not real. Verification method, for
+# anyone adding a site: list the code's prefix in the Level II chunks bucket
+# anonymously and confirm objects exist --
+#   aws s3 ls --no-sign-request s3://unidata-nexrad-level2-chunks/RKJK/
+# RKJK and RKSG return live volumes; KKJK and KKSG are empty. RODN is empty in
+# that bucket at the time of writing (Kadena reports Level III but not Level II
+# chunks), and is entered here from its published ICAO rather than from bucket
+# evidence.
 ICAO_EXCEPTIONS: dict[str, str] = {
     "ABC": "PABC",
     "ACG": "PACG",
@@ -470,6 +484,9 @@ ICAO_EXCEPTIONS: dict[str, str] = {
     "HMO": "PHMO",
     "HWA": "PHWA",
     "JUA": "TJUA",
+    "KJK": "RKJK",
+    "KSG": "RKSG",
+    "ODN": "RODN",
 }
 
 _ROW = re.compile(
@@ -537,7 +554,7 @@ cd service && uv run python scripts/build_sites.py \
   /Users/acaudill/Projects/github/stormglass/internal/radar/sites.go \
   ../sites.json
 ```
-Expected: `wrote ../sites.json: 163 sites, 13 non-K ICAOs`
+Expected: `wrote ../sites.json: 163 sites, 16 non-K ICAOs`
 
 If the count is not 163, stop: the regex did not match every row. Inspect `sites.go` for a row whose formatting differs and widen `_ROW` accordingly; do not hand-edit `sites.json`.
 
@@ -548,11 +565,11 @@ Run:
 cd service && uv run python -c "
 import json;d=json.load(open('../sites.json'))
 print(len(d))
-print([s for s in d if s['code'] in ('ATX','TLX','JUA','GUA','HWA')])
+print([s for s in d if s['code'] in ('ATX','TLX','JUA','GUA','HWA','KJK','ODN')])
 print(sum(1 for s in d if not s['icao'].startswith('K')))
 "
 ```
-Expected: `163`; the five named sites show ICAOs `KATX`, `KTLX`, `TJUA`, `PGUA`, `PHWA`; the non-K count is `13`.
+Expected: `163`; the seven named sites show ICAOs `KATX`, `KTLX`, `TJUA`, `PGUA`, `PHWA`, `RKJK`, `RODN`; the non-K count is `16`.
 
 - [ ] **Step 3b: Add the wheel force-include deferred from Task 1**
 
@@ -593,12 +610,13 @@ def test_every_site_has_a_four_char_icao() -> None:
         assert len(s.code) == 3, s
 
 
-def test_exactly_thirteen_sites_are_not_k_prefixed() -> None:
+def test_exactly_sixteen_sites_are_not_k_prefixed() -> None:
     non_k = [s for s in sites.all_sites() if not s.icao.startswith("K")]
-    assert len(non_k) == 13
+    assert len(non_k) == 16
     assert {s.icao for s in non_k} == {
         "PABC", "PACG", "PAEC", "PAHG", "PAIH", "PAKC", "PAPD",
         "PGUA", "PHKI", "PHKM", "PHMO", "PHWA", "TJUA",
+        "RKJK", "RKSG", "RODN",
     }
 
 

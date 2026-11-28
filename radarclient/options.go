@@ -1,0 +1,164 @@
+package radarclient
+
+import (
+	"net/url"
+	"strconv"
+)
+
+// Source selects Level II volume chunks or Level III NIDS products. The wire
+// is case-sensitive (?source=L2 returns 400), which the typed constants
+// close.
+type Source string
+
+const (
+	// SourceL2 selects Level II volume chunks.
+	SourceL2 Source = "l2"
+	// SourceL3 selects Level III NIDS products.
+	SourceL3 Source = "l3"
+)
+
+// String returns the wire value.
+func (s Source) String() string { return string(s) }
+
+// Encoding is a transport detail: raw returns the payload under its own
+// media type with metadata in a header; base64 wraps both in one JSON body.
+// Scan.Data is byte-identical either way.
+type Encoding string
+
+const (
+	// EncodingRaw returns the payload under its own media type, with the
+	// metadata envelope in the X-Radar-Metadata header.
+	EncodingRaw Encoding = "raw"
+	// EncodingBase64 wraps the payload and the metadata in one JSON body.
+	EncodingBase64 Encoding = "base64"
+)
+
+// String returns the wire value.
+func (e Encoding) String() string { return string(e) }
+
+// PNGOption is an option Client.PNG accepts.
+//
+// Its method is unexported, so the interface is sealed: a consumer cannot
+// implement it in its own package.
+//
+// There are two option interfaces rather than one because the service rejects
+// a PNG-only parameter on a GeoJSON request AND min_dbz on a PNG request,
+// both with 400 unsupported (service.py:200-218). Two interfaces make that a
+// compile error instead of a network round trip:
+//
+//	cannot use radarclient.WithRangeKM(230) (value of struct type
+//	radarclient.PNGOnlyOption) as radarclient.GeoJSONOption value ...
+//	(missing method applyGeoJSON)
+type PNGOption interface{ applyPNG(q url.Values) }
+
+// GeoJSONOption is an option Client.GeoJSON accepts. It is sealed the same
+// way PNGOption is.
+type GeoJSONOption interface{ applyGeoJSON(q url.Values) }
+
+// Each option writes straight into the request's url.Values. A parameter is
+// in the query string exactly when its option was called, because key
+// presence IS the "was it supplied" fact — there is no parallel struct of
+// fields plus set-flags to keep in step. A tenth parameter is therefore one
+// new constructor and nothing else.
+//
+// The constructors return the three concrete types below rather than the
+// interfaces (go-standards §12: accept interfaces, return structs). Their one
+// field is unexported, so a consumer still cannot build an option of its own.
+
+// SharedOption is an option valid for both formats: it satisfies PNGOption
+// and GeoJSONOption. WithSource, WithProduct and WithEncoding return it. The
+// zero value is a no-op.
+type SharedOption struct{ set func(url.Values) }
+
+func (o SharedOption) applyPNG(q url.Values)     { applyOption(o.set, q) }
+func (o SharedOption) applyGeoJSON(q url.Values) { applyOption(o.set, q) }
+
+// PNGOnlyOption is an option valid only for Client.PNG. WithWidth,
+// WithHeight, WithRangeKM and WithCenter return it. The zero value is a
+// no-op.
+type PNGOnlyOption struct{ set func(url.Values) }
+
+func (o PNGOnlyOption) applyPNG(q url.Values) { applyOption(o.set, q) }
+
+// GeoJSONOnlyOption is an option valid only for Client.GeoJSON. WithMinDBZ
+// returns it. The zero value is a no-op.
+type GeoJSONOnlyOption struct{ set func(url.Values) }
+
+func (o GeoJSONOnlyOption) applyGeoJSON(q url.Values) { applyOption(o.set, q) }
+
+// applyOption runs set against q. A nil set is a zero-valued option, which
+// writes nothing.
+func applyOption(set func(url.Values), q url.Values) {
+	if set != nil {
+		set(q)
+	}
+}
+
+// formatFloat renders a float the way the wire wants it: 230, not
+// 230.000000.
+func formatFloat(v float64) string { return strconv.FormatFloat(v, 'f', -1, 64) }
+
+// WithSource selects the data source. Unset means the service's default.
+func WithSource(s Source) SharedOption {
+	return SharedOption{set: func(q url.Values) { q.Set("source", string(s)) }}
+}
+
+// WithProduct names the product to serve. The vocabulary is source-specific
+// and matched case-sensitively: {"base_reflectivity"} for Level II
+// (level2.py:36), {"N0B","N0Q"} for Level III (level3.py:33) — which is why
+// this is an untyped string and not an enum.
+//
+// The empty string is a no-op: the service already treats an empty product
+// as unset (service.py:119).
+func WithProduct(p string) SharedOption {
+	return SharedOption{set: func(q url.Values) {
+		if p == "" {
+			return
+		}
+		q.Set("product", p)
+	}}
+}
+
+// WithEncoding selects the response encoding. Unset means the service's
+// default of raw (app.py:188).
+func WithEncoding(e Encoding) SharedOption {
+	return SharedOption{set: func(q url.Values) { q.Set("encoding", string(e)) }}
+}
+
+// WithWidth sets the PNG width in pixels. The service enforces 200-4000
+// (app.py:189) and answers 400 unsupported outside it; this client does not
+// duplicate the bound.
+func WithWidth(w int) PNGOnlyOption {
+	return PNGOnlyOption{set: func(q url.Values) { q.Set("width", strconv.Itoa(w)) }}
+}
+
+// WithHeight sets the PNG height in pixels. Separate from WithWidth because
+// the wire defaults the two independently (app.py:189-190): bundling them
+// would force a caller wanting only width to reproduce DEFAULT_HEIGHT.
+func WithHeight(h int) PNGOnlyOption {
+	return PNGOnlyOption{set: func(q url.Values) { q.Set("height", strconv.Itoa(h)) }}
+}
+
+// WithRangeKM sets the PNG's plotted range. The service enforces 10-460.
+func WithRangeKM(km float64) PNGOnlyOption {
+	return PNGOnlyOption{set: func(q url.Values) { q.Set("range_km", formatFloat(km)) }}
+}
+
+// WithCenter re-centres the PNG. Both halves are written together: the wire
+// accepts either alone and substitutes the radar's own coordinate for the
+// missing one (png.py:73-74), and a half-set centre is meaningless — so this
+// makes it unrepresentable rather than merely discouraged.
+func WithCenter(lat, lon float64) PNGOnlyOption {
+	return PNGOnlyOption{set: func(q url.Values) {
+		q.Set("center_lat", formatFloat(lat))
+		q.Set("center_lon", formatFloat(lon))
+	}}
+}
+
+// WithMinDBZ sets the GeoJSON isoband floor. Omitting this call omits the
+// parameter, and the service then folds ITS OWN configured default into the
+// cache key — that is the tri-state this mechanism preserves. An explicit
+// WithMinDBZ(0) is sent as min_dbz=0 and is distinguishable from omission.
+func WithMinDBZ(dbz float64) GeoJSONOnlyOption {
+	return GeoJSONOnlyOption{set: func(q url.Values) { q.Set("min_dbz", formatFloat(dbz)) }}
+}

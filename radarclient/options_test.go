@@ -1,0 +1,133 @@
+package radarclient
+
+import (
+	"net/url"
+	"testing"
+)
+
+func TestOptions_WritePresenceIntoTheQuery(t *testing.T) {
+	// Key presence in url.Values IS the "was it supplied" fact. Each option
+	// writes its own key and nothing else.
+	pngCases := []struct {
+		name  string
+		opt   PNGOption
+		key   string
+		value string
+	}{
+		{"source", WithSource(SourceL2), "source", "l2"},
+		{"source l3", WithSource(SourceL3), "source", "l3"},
+		{"product", WithProduct("N0B"), "product", "N0B"},
+		{"encoding raw", WithEncoding(EncodingRaw), "encoding", "raw"},
+		{"encoding base64", WithEncoding(EncodingBase64), "encoding", "base64"},
+		{"width", WithWidth(1200), "width", "1200"},
+		{"height", WithHeight(900), "height", "900"},
+		{"range_km", WithRangeKM(230), "range_km", "230"},
+	}
+	for _, tc := range pngCases {
+		t.Run(tc.name, func(t *testing.T) {
+			q := url.Values{}
+			tc.opt.applyPNG(q)
+			if got := q.Get(tc.key); got != tc.value {
+				t.Errorf("q[%q] = %q, want %q", tc.key, got, tc.value)
+			}
+			if len(q) != 1 {
+				t.Errorf("query has %d keys, want exactly 1: %v", len(q), q)
+			}
+		})
+	}
+
+	t.Run("center writes both halves", func(t *testing.T) {
+		q := url.Values{}
+		WithCenter(35.25, -97.5).applyPNG(q)
+		if got := q.Get("center_lat"); got != "35.25" {
+			t.Errorf("center_lat = %q, want 35.25", got)
+		}
+		if got := q.Get("center_lon"); got != "-97.5" {
+			t.Errorf("center_lon = %q, want -97.5", got)
+		}
+		if len(q) != 2 {
+			t.Errorf("query has %d keys, want 2: %v", len(q), q)
+		}
+	})
+
+	t.Run("min_dbz on the geojson side", func(t *testing.T) {
+		q := url.Values{}
+		WithMinDBZ(20).applyGeoJSON(q)
+		if got := q.Get("min_dbz"); got != "20" {
+			t.Errorf("min_dbz = %q, want 20", got)
+		}
+	})
+
+	t.Run("a zero-valued option writes nothing", func(t *testing.T) {
+		// Each concrete option type documents its zero value as a no-op.
+		q := url.Values{}
+		for _, opt := range []PNGOption{SharedOption{}, PNGOnlyOption{}} {
+			opt.applyPNG(q)
+		}
+		for _, opt := range []GeoJSONOption{SharedOption{}, GeoJSONOnlyOption{}} {
+			opt.applyGeoJSON(q)
+		}
+		if len(q) != 0 {
+			t.Errorf("query = %v, want empty", q)
+		}
+	})
+}
+
+func TestOptions_AbsentKeyWhenTheOptionIsNotCalled(t *testing.T) {
+	// The tri-state, directly: absence of a WithX call is absence of the
+	// key, and the service then supplies its own default
+	// (app.py:195-200, service.py:44-47).
+	q := url.Values{}
+	WithSource(SourceL3).applyGeoJSON(q)
+	for _, key := range []string{"min_dbz", "width", "height", "range_km", "center_lat", "center_lon", "product", "encoding", "view"} {
+		if _, ok := q[key]; ok {
+			t.Errorf("q has key %q with no option called", key)
+		}
+	}
+}
+
+func TestWithMinDBZ_ExplicitZeroIsSent(t *testing.T) {
+	// The whole point of the mechanism: min_dbz=0 is distinguishable from
+	// "not supplied". A float64 struct field could not express this.
+	q := url.Values{}
+	WithMinDBZ(0).applyGeoJSON(q)
+	if got, ok := q["min_dbz"]; !ok || len(got) != 1 || got[0] != "0" {
+		t.Errorf("q[\"min_dbz\"] = %v (present=%v), want [\"0\"]", got, ok)
+	}
+}
+
+func TestWithProduct_EmptyStringIsANoOp(t *testing.T) {
+	// The service treats an empty product as unset (service.py:119), so
+	// sending product= to mean "default" would be a second way to say the
+	// same thing.
+	q := url.Values{}
+	WithProduct("").applyPNG(q)
+	if len(q) != 0 {
+		t.Errorf("query = %v, want empty", q)
+	}
+}
+
+func TestOptions_FloatsFormatWithoutTrailingZeros(t *testing.T) {
+	// 230, not 230.000000: strconv.FormatFloat(v, 'f', -1, 64).
+	cases := []struct {
+		in   float64
+		want string
+	}{
+		{230, "230"},
+		{150.5, "150.5"},
+		{-97.27779, "-97.27779"},
+		{0, "0"},
+		{-32, "-32"},
+	}
+	for _, tc := range cases {
+		if got := formatFloat(tc.in); got != tc.want {
+			t.Errorf("formatFloat(%v) = %q, want %q", tc.in, got, tc.want)
+		}
+	}
+	if got, want := SourceL2.String(), "l2"; got != want {
+		t.Errorf("SourceL2.String() = %q, want %q", got, want)
+	}
+	if got, want := EncodingBase64.String(), "base64"; got != want {
+		t.Errorf("EncodingBase64.String() = %q, want %q", got, want)
+	}
+}

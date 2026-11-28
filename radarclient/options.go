@@ -68,23 +68,23 @@ type GeoJSONOption interface{ applyGeoJSON(q url.Values) }
 // SharedOption is an option valid for both formats: it satisfies PNGOption
 // and GeoJSONOption. WithSource, WithProduct and WithEncoding return it. The
 // zero value is a no-op.
-type SharedOption struct{ set func(url.Values) }
+type SharedOption struct{ setShared func(url.Values) }
 
-func (o SharedOption) applyPNG(q url.Values)     { applyOption(o.set, q) }
-func (o SharedOption) applyGeoJSON(q url.Values) { applyOption(o.set, q) }
+func (o SharedOption) applyPNG(q url.Values)     { applyOption(o.setShared, q) }
+func (o SharedOption) applyGeoJSON(q url.Values) { applyOption(o.setShared, q) }
 
 // PNGOnlyOption is an option valid only for Client.PNG. WithWidth,
 // WithHeight, WithRangeKM and WithCenter return it. The zero value is a
 // no-op.
-type PNGOnlyOption struct{ set func(url.Values) }
+type PNGOnlyOption struct{ setPNG func(url.Values) }
 
-func (o PNGOnlyOption) applyPNG(q url.Values) { applyOption(o.set, q) }
+func (o PNGOnlyOption) applyPNG(q url.Values) { applyOption(o.setPNG, q) }
 
 // GeoJSONOnlyOption is an option valid only for Client.GeoJSON. WithMinDBZ
 // returns it. The zero value is a no-op.
-type GeoJSONOnlyOption struct{ set func(url.Values) }
+type GeoJSONOnlyOption struct{ setGeoJSON func(url.Values) }
 
-func (o GeoJSONOnlyOption) applyGeoJSON(q url.Values) { applyOption(o.set, q) }
+func (o GeoJSONOnlyOption) applyGeoJSON(q url.Values) { applyOption(o.setGeoJSON, q) }
 
 // applyOption runs set against q. A nil set is a zero-valued option, which
 // writes nothing.
@@ -100,7 +100,7 @@ func formatFloat(v float64) string { return strconv.FormatFloat(v, 'f', -1, 64) 
 
 // WithSource selects the data source. Unset means the service's default.
 func WithSource(s Source) SharedOption {
-	return SharedOption{set: func(q url.Values) { q.Set("source", string(s)) }}
+	return SharedOption{setShared: func(q url.Values) { q.Set("source", string(s)) }}
 }
 
 // WithProduct names the product to serve. The vocabulary is source-specific
@@ -111,7 +111,7 @@ func WithSource(s Source) SharedOption {
 // The empty string is a no-op: the service already treats an empty product
 // as unset (service.py:119).
 func WithProduct(p string) SharedOption {
-	return SharedOption{set: func(q url.Values) {
+	return SharedOption{setShared: func(q url.Values) {
 		if p == "" {
 			return
 		}
@@ -122,26 +122,26 @@ func WithProduct(p string) SharedOption {
 // WithEncoding selects the response encoding. Unset means the service's
 // default of raw (app.py:188).
 func WithEncoding(e Encoding) SharedOption {
-	return SharedOption{set: func(q url.Values) { q.Set("encoding", string(e)) }}
+	return SharedOption{setShared: func(q url.Values) { q.Set("encoding", string(e)) }}
 }
 
 // WithWidth sets the PNG width in pixels. The service enforces 200-4000
 // (app.py:189) and answers 400 unsupported outside it; this client does not
 // duplicate the bound.
 func WithWidth(w int) PNGOnlyOption {
-	return PNGOnlyOption{set: func(q url.Values) { q.Set("width", strconv.Itoa(w)) }}
+	return PNGOnlyOption{setPNG: func(q url.Values) { q.Set("width", strconv.Itoa(w)) }}
 }
 
 // WithHeight sets the PNG height in pixels. Separate from WithWidth because
 // the wire defaults the two independently (app.py:189-190): bundling them
 // would force a caller wanting only width to reproduce DEFAULT_HEIGHT.
 func WithHeight(h int) PNGOnlyOption {
-	return PNGOnlyOption{set: func(q url.Values) { q.Set("height", strconv.Itoa(h)) }}
+	return PNGOnlyOption{setPNG: func(q url.Values) { q.Set("height", strconv.Itoa(h)) }}
 }
 
 // WithRangeKM sets the PNG's plotted range. The service enforces 10-460.
 func WithRangeKM(km float64) PNGOnlyOption {
-	return PNGOnlyOption{set: func(q url.Values) { q.Set("range_km", formatFloat(km)) }}
+	return PNGOnlyOption{setPNG: func(q url.Values) { q.Set("range_km", formatFloat(km)) }}
 }
 
 // WithCenter re-centres the PNG. Both halves are written together: the wire
@@ -149,7 +149,7 @@ func WithRangeKM(km float64) PNGOnlyOption {
 // missing one (png.py:73-74), and a half-set centre is meaningless — so this
 // makes it unrepresentable rather than merely discouraged.
 func WithCenter(lat, lon float64) PNGOnlyOption {
-	return PNGOnlyOption{set: func(q url.Values) {
+	return PNGOnlyOption{setPNG: func(q url.Values) {
 		q.Set("center_lat", formatFloat(lat))
 		q.Set("center_lon", formatFloat(lon))
 	}}
@@ -160,5 +160,5 @@ func WithCenter(lat, lon float64) PNGOnlyOption {
 // cache key — that is the tri-state this mechanism preserves. An explicit
 // WithMinDBZ(0) is sent as min_dbz=0 and is distinguishable from omission.
 func WithMinDBZ(dbz float64) GeoJSONOnlyOption {
-	return GeoJSONOnlyOption{set: func(q url.Values) { q.Set("min_dbz", formatFloat(dbz)) }}
+	return GeoJSONOnlyOption{setGeoJSON: func(q url.Values) { q.Set("min_dbz", formatFloat(dbz)) }}
 }

@@ -79,6 +79,12 @@ func TestOptions_AbsentKeyWhenTheOptionIsNotCalled(t *testing.T) {
 	// (app.py:195-200, service.py:44-47).
 	q := url.Values{}
 	WithSource(SourceL3).applyGeoJSON(q)
+	if got := q.Get("source"); got != "l3" {
+		t.Errorf("q[\"source\"] = %q, want l3 — a shared option must write on the GeoJSON side too", got)
+	}
+	if len(q) != 1 {
+		t.Errorf("query has %d keys, want exactly 1: %v", len(q), q)
+	}
 	for _, key := range []string{"min_dbz", "width", "height", "range_km", "center_lat", "center_lon", "product", "encoding", "view"} {
 		if _, ok := q[key]; ok {
 			t.Errorf("q has key %q with no option called", key)

@@ -2,7 +2,9 @@ package radarclient_test
 
 import (
 	"bytes"
+	"os"
 	"os/exec"
+	"path/filepath"
 	"testing"
 )
 
@@ -11,15 +13,35 @@ import (
 // (service.py:200-218). Nothing else in the suite can assert that, because a
 // test that asserts a compile failure cannot itself compile.
 //
-// So: radarclient/testdata/badopts is a package that must NOT build, and this
-// test drives go vet at it and reads the message.
+// So: each directory under radarclient/testdata named here is a package that
+// must NOT build, and this test drives go vet at it and reads the message.
 func TestPNGOptionOnGeoJSONIsACompileError(t *testing.T) {
-	out, err := exec.CommandContext(t.Context(), "go", "vet", "./testdata/badopts").CombinedOutput()
-	if err == nil {
-		t.Fatalf("go vet ./testdata/badopts succeeded; the option interfaces are not sealed.\n%s", out)
+	cases := []struct {
+		dir  string
+		want string
+	}{
+		// Passing the option straight through.
+		{"badopts", "missing method applyGeoJSON"},
+		// Converting it into the other family first.
+		{"badconv", "cannot convert"},
 	}
-	if !bytes.Contains(out, []byte("missing method applyGeoJSON")) {
-		t.Errorf("go vet failed for the wrong reason.\ngot:\n%s\nwant a message containing %q",
-			out, "missing method applyGeoJSON")
+	for _, tc := range cases {
+		t.Run(tc.dir, func(t *testing.T) {
+			dir := filepath.Join("testdata", tc.dir)
+			// Read the fixture in-process. go vet runs as a subprocess, so
+			// without this the test cache never learns the fixture is an
+			// input, and an edit to it alone yields a stale cached PASS.
+			if _, err := os.ReadFile(filepath.Join(dir, tc.dir+".go")); err != nil {
+				t.Fatalf("read fixture: %v", err)
+			}
+			out, err := exec.CommandContext(t.Context(), "go", "vet", "./"+dir).CombinedOutput()
+			if err == nil {
+				t.Fatalf("go vet ./%s succeeded; the option types are not sealed.\n%s", dir, out)
+			}
+			if !bytes.Contains(out, []byte(tc.want)) {
+				t.Errorf("go vet ./%s failed for the wrong reason: %v\ngot:\n%s\nwant a message containing %q",
+					dir, err, out, tc.want)
+			}
+		})
 	}
 }

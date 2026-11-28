@@ -6,6 +6,7 @@ from pathlib import Path
 import pytest
 
 from radar_service.config import Config
+from radar_service.fixtures import smoke_fixture_path
 from radar_service.model import DecodedScan, Metadata, RenderOptions, ScanRef
 from radar_service.sites import resolve
 
@@ -39,7 +40,7 @@ def l2_scan() -> DecodedScan:
 def l3_scan() -> DecodedScan:
     from radar_service.sources.level3 import Level3Source
 
-    raw = (FIXTURES / "TLX_N0B.nids").read_bytes()
+    raw = smoke_fixture_path().read_bytes()
     ref = ScanRef(
         source="l3",
         site=TLX,

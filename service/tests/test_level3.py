@@ -1,5 +1,4 @@
 from datetime import UTC, datetime, timedelta
-from pathlib import Path
 
 import boto3
 import pytest
@@ -7,10 +6,11 @@ from botocore.exceptions import ClientError, EndpointConnectionError
 from moto import mock_aws
 
 from radar_service.errors import ServiceError
+from radar_service.fixtures import smoke_fixture_path
 from radar_service.sites import resolve
 
 BUCKET = "unidata-nexrad-level3"
-FIXTURE = Path(__file__).parent / "fixtures" / "TLX_N0B.nids"
+FIXTURE = smoke_fixture_path()
 TLX = resolve("TLX")
 assert TLX is not None
 

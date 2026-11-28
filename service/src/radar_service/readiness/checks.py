@@ -13,8 +13,13 @@ import tempfile
 import time
 from collections.abc import Callable
 from datetime import UTC, datetime
+from typing import TYPE_CHECKING
 
+from radar_service.fixtures import smoke_fixture_path
 from radar_service.readiness.model import CheckKind, CheckResult, CheckStatus
+
+if TYPE_CHECKING:
+    from radar_service.config import Config
 
 # The Natural Earth layers the renderer needs and the Dockerfile warms. This
 # is the ONE definition: service/scripts/cartopy_cache.py imports it. Adding a
@@ -177,6 +182,65 @@ def check_cartopy_cache() -> CheckResult:
         return f"{len(layers)} Natural Earth layers readable"
 
     return timed("cartopy_cache", "static", True, run)
+
+
+def check_smoke_render(config: Config) -> CheckResult:
+    """Render both formats from a committed fixture, once, at startup.
+
+    kind="startup": evaluated once and latched by the monitor, never re-run.
+    It costs seconds, and nothing it exercises can change without a restart.
+
+    Both formats, not one: they share a decode path but nothing else, and the
+    linker failure this exists to catch lives in the PNG path only.
+
+    clip_to_range is applied exactly as service.py applies it between decode
+    and render, so the check exercises the production path rather than a
+    shorter one.
+    """
+
+    def run() -> str:
+        import datetime as dt
+
+        from radar_service.model import RenderOptions, ScanRef
+        from radar_service.rangeclip import clip_to_range
+        from radar_service.renderers import get_renderer
+        from radar_service.sites import resolve
+        from radar_service.sources.level3 import Level3Source
+
+        site = resolve("TLX")
+        if site is None:
+            raise RuntimeError("TLX missing from the site table")
+        when = dt.datetime.now(dt.UTC)
+        ref = ScanRef(
+            source="l3",
+            site=site,
+            product="N0B",
+            requested_product="N0B",
+            identity="smoke",
+            scan_time=when,
+            uploaded_at=when,
+            complete=True,
+            locator=("smoke",),
+        )
+        raw = smoke_fixture_path().read_bytes()
+        # client=object(): decode performs no I/O, and constructing a real
+        # boto3 client here would make a startup check reach the network.
+        scan = Level3Source(
+            bucket=config.s3_bucket_l3, region=config.aws_region, client=object()
+        ).decode(raw, ref)
+        clip_to_range(scan, config.range_limit_km)
+
+        sizes = {}
+        for fmt in ("png", "geojson"):
+            payload = get_renderer(fmt).render(scan, RenderOptions(), config).payload
+            if not payload:
+                raise RuntimeError(f"{fmt} renderer returned an empty payload")
+            sizes[fmt] = len(payload)
+        return (
+            f"png+geojson rendered from fixture ({sizes['png']}B png, {sizes['geojson']}B geojson)"
+        )
+
+    return timed("smoke_render", "startup", True, run)
 
 
 # Document order, matching §7.2's example body. Each entry carries the NAME

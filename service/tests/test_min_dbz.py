@@ -10,7 +10,6 @@ from __future__ import annotations
 
 import json
 from datetime import UTC, datetime
-from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
@@ -18,6 +17,7 @@ from fastapi.testclient import TestClient
 from radar_service.app import build_app
 from radar_service.cache import PayloadCache
 from radar_service.config import Config
+from radar_service.fixtures import smoke_fixture_path
 from radar_service.model import DecodedScan, RenderOptions, ScanRef
 from radar_service.renderqueue import RenderQueue
 from radar_service.service import RadarService, ScanRequest
@@ -25,7 +25,6 @@ from radar_service.sites import resolve
 
 from .test_app import FakeService
 
-FIXTURES = Path(__file__).parent / "fixtures"
 TLX = resolve("TLX")
 assert TLX is not None
 WHEN = datetime(2026, 9, 18, 14, 32, 7, tzinfo=UTC)
@@ -143,7 +142,7 @@ def test_the_floor_actually_changes_the_output() -> None:
     from radar_service.renderers.geojson import GeoJsonRenderer
     from radar_service.sources.level3 import Level3Source
 
-    raw = (FIXTURES / "TLX_N0B.nids").read_bytes()
+    raw = smoke_fixture_path().read_bytes()
     ref = ScanRef(
         source="l3",
         site=TLX,

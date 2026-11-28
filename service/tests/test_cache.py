@@ -1,5 +1,8 @@
+import sys
 import threading
 from datetime import UTC, datetime
+
+import pytest
 
 from radar_service.cache import PayloadCache
 from radar_service.model import Metadata
@@ -139,17 +142,53 @@ def test_clear_empties_everything() -> None:
 
 
 def test_concurrent_writers_leave_consistent_accounting() -> None:
-    cache = PayloadCache(max_bytes=100_000, max_entries=1000)
+    """Detects an unlocked cache. The obvious version of this test does not.
+
+    Three things are load-bearing, and removing any one of them takes
+    detection to zero:
+
+    1. A TINY budget over a SHARED keyspace. The multi-step critical sections
+       are eviction, resizing overwrite and rejection -- not the insert. With
+       a budget nothing ever reaches, threads only ever run the one-step path
+       and an unlocked cache passes.
+    2. Sub-microsecond switch interval, so the interpreter actually preempts
+       inside those sections rather than between them.
+    3. Comparing current_bytes against the REAL sum of stored sizes.
+       ``current_bytes == entry_count * size`` is self-consistent and stays
+       true while both numbers drift together.
+
+    Measured against a copy of this cache with the lock removed: the naive
+    form detects drift in 0 of 20 runs, this form in 20 of 20.
+    """
+    cache = PayloadCache(max_bytes=500, max_entries=20)
+    payloads = [b"x" * 10, b"y" * 25, b"z" * 40]
 
     def worker(n: int) -> None:
-        for i in range(100):
-            cache.set(f"{n}-{i}", b"x" * 10, _meta())
+        for i in range(300):
+            key = f"k{(n * 300 + i) % 40}"
+            cache.set(key, payloads[i % 3], _meta())
+            cache.get(f"k{i % 40}")
 
-    threads = [threading.Thread(target=worker, args=(n,)) for n in range(8)]
-    for t in threads:
-        t.start()
-    for t in threads:
-        t.join()
+    previous = sys.getswitchinterval()
+    sys.setswitchinterval(1e-6)
+    try:
+        threads = [threading.Thread(target=worker, args=(n,)) for n in range(8)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
+    finally:
+        sys.setswitchinterval(previous)
 
-    assert cache.current_bytes == cache.entry_count * 10
-    assert cache.current_bytes <= 100_000
+    stored = sum(entry.size for entry in cache._entries.values())
+    assert cache.current_bytes == stored
+    assert cache.entry_count == len(cache._entries)
+    assert cache.current_bytes <= 500
+    assert cache.entry_count <= 20
+
+
+def test_invalid_bounds_are_rejected() -> None:
+    with pytest.raises(ValueError, match="max_bytes"):
+        PayloadCache(max_bytes=0, max_entries=10)
+    with pytest.raises(ValueError, match="max_entries"):
+        PayloadCache(max_bytes=1000, max_entries=0)

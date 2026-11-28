@@ -4460,9 +4460,11 @@ class PayloadCache:
         size = len(payload)
         with self._lock:
             # A payload that cannot fit even in an empty cache is not cached;
-            # caching it would evict everything and still not fit.
+            # caching it would evict everything and still not fit. Rejection
+            # is a NO-OP, not an eviction: dropping the key here would throw
+            # away a previously cached, still-valid entry for that same key
+            # just because a replacement arrived too large.
             if size > self._max_bytes:
-                self._drop(key)
                 return
 
             self._drop(key)

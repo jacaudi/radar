@@ -1,0 +1,146 @@
+"""Contour a scan's reflectivity field into GeoJSON isobands.
+
+Ported from stormglass's radar/decode.py, generalized to take a DecodedScan
+from either source rather than reading NIDS bytes itself.
+
+On payload size: a Level II sweep and an N0B product are the same geometry to
+within half a percent -- N0B is product code 153, the super-resolution
+0.5-degree reflectivity cut derived from that same sweep, not a decimated
+product. So L2 -> GeoJSON is not denser than the L3 path already running in
+production, and GEOJSON_DECIMATE defaults to 1.
+"""
+
+from __future__ import annotations
+
+import json
+from typing import Any
+
+import matplotlib
+
+matplotlib.use("Agg")
+
+import geojsoncontour  # type: ignore[import-untyped]
+import matplotlib.pyplot as plt
+import numpy as np
+
+from radar_service.config import Config
+from radar_service.errors import ServiceError
+from radar_service.model import DecodedScan, RenderOptions, _iso_z
+from radar_service.renderers.base import RenderResult
+
+
+class GeoJsonRenderer:
+    """Reflectivity isobands as a GeoJSON FeatureCollection."""
+
+    name = "geojson"
+    media_type = "application/geo+json"
+    accepts_view_options = False
+
+    def render(self, scan: DecodedScan, opts: RenderOptions, config: Config) -> RenderResult:
+        lon, lat, values = _finite_gates(scan, config.geojson_decimate)
+        if values.size == 0:
+            # Clear air is a valid answer, not a failure: on a quiet day there
+            # genuinely is no echo above the lowest band. Returning an empty
+            # FeatureCollection is what stormglass does today, and reusing
+            # no_recent_scan here would contradict its own definition ("no
+            # object found") after a successful discovery, download and decode.
+            return RenderResult(payload=_empty_collection(scan), bbox=None)
+
+        bbox = [
+            float(lon.min()),
+            float(lat.min()),
+            float(lon.max()),
+            float(lat.max()),
+        ]
+
+        levels = config.dbz_level_values()
+        fig, ax = plt.subplots()
+        try:
+            contours = ax.tricontourf(lon, lat, values, levels=levels, extend="neither")
+            collection: dict[str, Any] = geojsoncontour.contourf_to_geojson(
+                contours, ndigits=5, serialize=False
+            )
+        except Exception as exc:
+            raise ServiceError("decode_failed", "could not contour reflectivity") from exc
+        finally:
+            plt.close(fig)
+
+        for feature in collection["features"]:
+            low, high = _parse_band(feature["properties"]["title"])
+            feature["properties"]["dbz_min"] = low
+            feature["properties"]["dbz_max"] = high
+
+        collection["metadata"] = _embedded_metadata(scan, bbox)
+
+        payload = json.dumps(collection, separators=(",", ":")).encode("utf-8")
+        return RenderResult(payload=payload, bbox=bbox)
+
+
+def _empty_collection(scan: DecodedScan) -> bytes:
+    """A well-formed, echo-free FeatureCollection."""
+    return json.dumps(
+        {
+            "type": "FeatureCollection",
+            "features": [],
+            "metadata": _embedded_metadata(scan, None),
+        },
+        separators=(",", ":"),
+    ).encode("utf-8")
+
+
+def _embedded_metadata(scan: DecodedScan, bbox: list[float] | None) -> dict[str, Any]:
+    """A documented STRICT SUBSET of the X-Radar-Metadata envelope.
+
+    The renderer cannot know data_age_seconds, and re-serializing a
+    multi-megabyte FeatureCollection just to add seven fields is not worth it.
+    Every key here must appear in Metadata.to_dict() with an identical value;
+    a contract test asserts exactly that.
+
+    scan_time goes through model._iso_z rather than a local strftime call:
+    that function is the single funnel every datetime in the envelope passes
+    through, and it raises on a naive datetime instead of silently emitting
+    an ambiguous timestamp. Bypassing it here would reopen exactly the
+    defect it exists to close.
+    """
+    return {
+        "site": scan.site.code,
+        "icao": scan.site.icao,
+        "source": scan.source,
+        "product": scan.product,
+        "scan_time": _iso_z(scan.scan_time),
+        "bbox": bbox,
+    }
+
+
+def _finite_gates(
+    scan: DecodedScan, decimate: int
+) -> tuple[np.ndarray[Any, Any], np.ndarray[Any, Any], np.ndarray[Any, Any]]:
+    """Flatten to finite (lon, lat, dBZ) triples, optionally decimated.
+
+    Decimation is 2-D (`[::n, ::n]`), so a stride of n cuts point count by
+    roughly n squared.
+    """
+    field = scan.radar.fields[scan.field_name]["data"]
+    lon = np.asarray(scan.radar.gate_longitude["data"])
+    lat = np.asarray(scan.radar.gate_latitude["data"])
+    # np.ma.filled is unannotated in numpy 2.1.3, so a bare call is a
+    # [no-untyped-call] error under mypy --strict.
+    values = np.asarray(np.ma.filled(field, np.nan))  # type: ignore[no-untyped-call]
+
+    if decimate > 1:
+        lon = lon[::decimate, ::decimate]
+        lat = lat[::decimate, ::decimate]
+        values = values[::decimate, ::decimate]
+
+    lon_flat = lon.ravel()
+    lat_flat = lat.ravel()
+    val_flat = np.asarray(values).ravel()
+
+    finite = np.isfinite(val_flat) & np.isfinite(lon_flat) & np.isfinite(lat_flat)
+    return lon_flat[finite], lat_flat[finite], val_flat[finite]
+
+
+def _parse_band(title: str) -> tuple[int, int]:
+    """Parse geojsoncontour's 'LOW.00-HIGH.00 ' title into band bounds."""
+    low_str, high_str = title.strip().split("-")
+    return round(float(low_str)), round(float(high_str))

@@ -21,3 +21,16 @@ site TLX (Oklahoma City, OK). Copied from `jacaudi/stormglass` at
     fetched: 2026-07-20T16:36:04Z
 
 VCP 35, product_code 153, elevation_num 1.
+
+## Measured GeoJSON payloads
+
+Measured 2026-09-20, Py-ART 2.2.5, geojsoncontour 0.5.1, default
+`GEOJSON_DECIMATE=1` and default dBZ levels (5:80:5). Both are single-digit to
+low-double-digit megabytes and well under `MAX_PAYLOAD_BYTES` (64 MiB), so
+L2 -> GeoJSON is not dramatically larger than the L3 path already in
+production, confirming the note in `renderers/geojson.py`.
+
+| Scan                        | Payload size  | Features |
+|------------------------------|--------------:|---------:|
+| L2 KATX (base_reflectivity) |  3,881,151 B  |       13 |
+| L3 TLX N0B                  | 11,918,580 B  |        7 |

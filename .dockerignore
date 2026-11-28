@@ -18,3 +18,16 @@ docs/
 service/tests/
 Dockerfile
 .dockerignore
+# The Go client module. The build context is the repository root and none of
+# this belongs in the Python image. sites.json is NOT excluded — the wheel
+# force-includes it.
+go.mod
+go.sum
+*.go
+radarclient/
+internal/
+.golangci.yml
+.custom-gcl.yml
+.taskfiles/
+.task/
+bin/

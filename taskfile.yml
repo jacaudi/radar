@@ -9,20 +9,43 @@ vars:
   VIEWER_PORT: "8931"
   SITE: KSGF
 
+includes:
+  go:
+    taskfile: .taskfiles/go.yml
+
 tasks:
   default:
     cmds:
       - task --list-all
     silent: true
 
+  ci:
+    desc: Everything CI runs, both languages. Run this before merging.
+    cmds:
+      - task: py:lint
+      - task: py:test
+      - task: go:ci
+
   test:
+    desc: Run both test suites — half the merge gate
+    cmds:
+      - task: py:test
+      - task: go:test
+
+  py:test:
     desc: Run the Python test suite
     dir: "{{.SERVICE_DIR}}"
     cmds:
       - uv run pytest -v
 
   lint:
-    desc: Lint and type-check
+    desc: Lint and type-check both languages — the other half of the merge gate
+    cmds:
+      - task: py:lint
+      - task: go:lint
+
+  py:lint:
+    desc: Lint and type-check the Python service
     dir: "{{.SERVICE_DIR}}"
     cmds:
       - uv run ruff check .
@@ -34,7 +57,13 @@ tasks:
       - uv run ruff format --check ../tools
 
   fmt:
-    desc: Format
+    desc: Format both languages
+    cmds:
+      - task: py:fmt
+      - task: go:fmt
+
+  py:fmt:
+    desc: Format the Python service
     dir: "{{.SERVICE_DIR}}"
     cmds:
       - uv run ruff format .
@@ -43,7 +72,13 @@ tasks:
       - uv run ruff check --fix ../tools
 
   sync:
-    desc: Install/refresh dependencies
+    desc: Install/refresh dependencies for both languages
+    cmds:
+      - task: py:sync
+      - task: go:sync
+
+  py:sync:
+    desc: Install/refresh Python dependencies
     dir: "{{.SERVICE_DIR}}"
     cmds:
       - uv sync

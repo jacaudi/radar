@@ -19,7 +19,7 @@
 - Branch name: `feat/radar-m2-readiness`; worktree at `.worktrees/feat-radar-m2-readiness`
 - Sanctioned test command: `task test`
 - Sanctioned environment: host toolchain (no `.devcontainer/`)
-- New dependencies: **allowed, pinned** — `opentelemetry-sdk`, `opentelemetry-exporter-prometheus`, and **`prometheus_client`**, which `metrics.py` imports directly (`CollectorRegistry`, `generate_latest`) and which must therefore be a declared, pinned dependency rather than a transitive one. `opentelemetry-api` arrives transitively and needs no direct entry. No others.
+- New dependencies: **allowed, pinned** — `opentelemetry-sdk`, `opentelemetry-exporter-prometheus`, **`prometheus_client`** (`metrics.py` imports `CollectorRegistry` and `generate_latest` from it) and **`opentelemetry-api`** (Task 9 imports `CallbackOptions` and `Observation` from `opentelemetry.metrics`, which that distribution owns — not the SDK). One rule, applied to all four: a module this codebase imports directly is a declared, pinned dependency, never a transitive one. No others.
 - Boundaries: 8 hours wall clock; dispatch cap `6 × tasks + 6`; 2 hours without a task completing
 - Worktree after merge: remove it
 
@@ -50,7 +50,11 @@ Copied from the spec and from the repo's `.claude/CLAUDE.md`. Every task's requi
 | OTLP push and traces (§8.2 Sink 1, §8.3) are out of scope | The run contract scopes M2 to `/ready` plus the Prometheus reader | Adding the second reader later is one `MeterProvider` argument |
 | §7.6's under-load probe test is out of scope | It belongs to §9's test plan, needs a load harness this branch does not build, and gates nothing here | Probe starvation under load stays unverified; §7.6's six mechanisms are design-level and unchanged by this branch |
 | `RenderQueue` is NOT modified | `capacity`, `depth`, `busy`, `saturated_since` and `unsaturated_since` already exist and are maintained on every admit and release | — |
-| Startup checks run on the background thread, not before `uvicorn.run()` | §7.4: "Py-ART and cartopy imports plus the smoke render take tens of seconds, deployments need a **startup probe** on `/ready` with a generous failure threshold". Binding the listener first and reporting `not_ready` until the checks latch is exactly that contract | Blocking the bind would exceed `task smoke`'s 30s health wait and any startup probe tuned for a fast bind |
+| §7.4's `radar_render_queue_wait_seconds` histogram is NOT implemented | The wait duration is only observable inside `RenderQueue.submit()`, between admit and start, and this branch does not modify `RenderQueue`. The five gauges §7.4 also names are all derivable from existing state and ARE implemented | Queue wait time stays unmeasured; adding it later is one histogram plus one `record()` call inside `submit()` |
+| `render_queue`'s detail reads `"{depth}/{capacity} queued"` where `capacity` is `workers + depth` (`renderqueue.py:51`), not §7.2's example `"3/8 queued, 4/4 workers busy"` | Same ruling: the denominator is what the unmodified queue exposes. At defaults it reads `0/12`, not `0/8` | An operator comparing the document to §7.2's example sees a different denominator; the deployment doc states it, and `radar_render_queue_capacity` carries the same semantics |
+| `check_smoke_render` runs OUTSIDE the bounded render pool | It runs once, on the readiness thread, before the pool is doing anything on a cold start. Routing it through `RenderQueue` would make bootstrap contend with real traffic for a worker slot, and `main.run()` starts the monitor before the first request | During the bootstrap window the worst case is `RENDER_WORKERS + 1` concurrent renders, so `main.py`'s `worst_case_resident_mb` log understates peak by roughly one render (~250 MB per design §2.4) for that window. Task 9 does not change that arithmetic; §2.4's 2Gi limit has the headroom, but a deployment tuned to the logged figure would be tight for ~60 s |
+| `atexit.register(monitor.stop)` is accepted despite `stop()`'s 10s join | The thread is a daemon, so this only shortens shutdown; the join is immediate unless the refresher is mid-S3 call (≤5s) or mid-bootstrap | Worst case adds 10s to a shutdown budget `.claude/CLAUDE.md` already documents as ~48s against a 60s grace period: 58s, inside it but with little margin |
+| Startup checks run on the background thread, not before `uvicorn.run()` | §7.4: "Py-ART and cartopy imports plus the smoke render take tens of seconds, deployments need a **startup probe** on `/ready` with a generous failure threshold". Binding the listener first and reporting `not_ready` until the checks latch is exactly that contract. The monitor carries a `_bootstrapped` flag for this: `app.state.readiness` is assigned before the thread latches anything, so "no checks yet" has to be a stated failing check rather than an inferred absence (Task 5) | Blocking the bind would exceed `task smoke`'s 30s health wait and any startup probe tuned for a fast bind |
 
 ## Failure and rollback behaviour
 
@@ -69,15 +73,15 @@ Baseline is **294** (`uv run pytest --collect-only -q`). Each task's suite run e
 
 | After task | Tests added | Total |
 |---|---|---|
-| 1 | 9 | 303 |
-| 2 | 7 | 310 |
-| 3 | 10 | 320 |
-| 4 | 3 | 323 |
-| 5 | 10 | 333 |
-| 6 | 11 | 344 |
-| 7 | 6 | 350 |
-| 8 | 5 | 355 |
-| 9 | 5 | 360 |
+| 1 | 10 | 304 |
+| 2 | 8 | 312 |
+| 3 | 10 | 322 |
+| 4 | 3 | 325 |
+| 5 | 13 | 338 |
+| 6 | 11 | 349 |
+| 7 | 6 | 355 |
+| 8 | 5 | 360 |
+| 9 | 5 | 365 |
 
 Each "tests added" figure is the count of `def test_` in that task's test
 block in this document. They agree with every task's per-file `Expected:`
@@ -122,6 +126,17 @@ def test_ready_defaults() -> None:
     assert cfg.ready_cache_seconds == 30
     assert cfg.ready_fail_on_queue_full is True
     assert cfg.ready_queue_saturated_seconds == 15.0
+
+
+def test_valid_sources_matches_the_source_registry() -> None:
+    """config.py cannot import the registry -- sources/__init__.py imports
+    Config, so it would be a cycle. A test module has no such problem, and
+    without this guard adding a third source and forgetting config.py makes
+    READY_REQUIRE_SOURCES=<new> a startup failure with nothing to catch it."""
+    from radar_service.config import _VALID_SOURCES
+    from radar_service.sources import SOURCE_NAMES
+
+    assert _VALID_SOURCES == frozenset(SOURCE_NAMES)
 
 
 def test_ready_require_sources_parses_a_subset(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -176,19 +191,25 @@ def test_ready_queue_saturated_seconds_allows_zero(monkeypatch: pytest.MonkeyPat
 - [ ] **Step 2: Run the tests and watch them fail**
 
 Run: `cd service && uv run pytest tests/test_config.py -q`
-Expected: FAIL — 9 failures, the first being `AttributeError: 'Config' object has no attribute 'ready_require_sources'`.
+Expected: FAIL — 10 failures, the first being `AttributeError: 'Config' object has no attribute 'ready_require_sources'`.
 
 - [ ] **Step 3: Add the constants**
 
 In `service/src/radar_service/config.py`, beside the other `_DEFAULT_*` constants:
 
 ```python
-# Kept as a literal rather than imported from radar_service.sources: config.py
-# is imported by renderers/style.py and by main.py before anything touches a
-# source, and importing the source registry here would pull pyart, cartopy and
-# matplotlib into the config import path.
+# Kept as a literal rather than imported from radar_service.sources. Two
+# reasons, and the first is decisive: sources/__init__.py:5 does
+# `from radar_service.config import Config`, so importing the registry here is
+# a CIRCULAR import, not merely an expensive one. Second, config.py is
+# imported by renderers/style.py and by main.py before anything touches a
+# source, and the registry pulls pyart, cartopy and matplotlib into that path.
+# The duplication is guarded by a test (Step 1) that imports both from the
+# test module, where no cycle applies.
 _VALID_SOURCES = frozenset({"l2", "l3"})
-_DEFAULT_READY_REQUIRE_SOURCES = frozenset({"l2", "l3"})
+# The same set: requiring every configured source is the safe default, and
+# writing the literal twice would let the two drift.
+_DEFAULT_READY_REQUIRE_SOURCES = _VALID_SOURCES
 _DEFAULT_READY_CACHE_SECONDS = 30
 _DEFAULT_READY_FAIL_ON_QUEUE_FULL = True
 # Hysteresis window, in BOTH directions: the queue must be continuously full
@@ -275,7 +296,7 @@ Expected: PASS — every test in the file.
 - [ ] **Step 9: Full suite and linters**
 
 Run: `task test`
-Expected: PASS, 0 warnings, **303 passed**.
+Expected: PASS, 0 warnings, **304 passed**.
 
 Run: `task lint`
 Expected: `All checks passed!` from ruff, `Success: no issues found` from mypy.
@@ -308,7 +329,7 @@ nothing': that would report ready with every bucket unreachable."
 - Test: `service/tests/test_readiness_model.py`
 
 **Interfaces:**
-- Consumes: `radar_service.model.iso_z` (`model.py:87`).
+- Consumes: `radar_service.model.iso_z` (`model.py:90`).
 - Produces:
   - `CheckKind = Literal["static", "startup", "network", "live"]`
   - `CheckResult(name, kind, required, status, detail, latency_ms, checked_at, stale=False)` with `.passing() -> bool` and `.to_dict() -> dict[str, Any]`
@@ -385,6 +406,17 @@ def test_a_stale_network_check_counts_as_failing() -> None:
     """A refresher that has stopped is itself a problem."""
     snap = ReadinessSnapshot(checks=(_check("s3_l2", kind="network", stale=True),))
     assert snap.is_ready() is False
+
+
+def test_an_empty_document_is_never_ready() -> None:
+    """all() over nothing is True; a snapshot with no checks must not be.
+
+    A monitor that has evaluated nothing knows nothing, and "ready" is a
+    claim about dependencies it has not looked at.
+    """
+    snap = ReadinessSnapshot()
+    assert snap.is_ready() is False
+    assert snap.to_dict("1.4.0")["status"] == "not_ready"
 
 
 def test_document_carries_status_version_and_checks_in_order() -> None:
@@ -484,12 +516,20 @@ class ReadinessSnapshot:
     checks: tuple[CheckResult, ...] = field(default_factory=tuple)
 
     def is_ready(self) -> bool:
-        """Ready when every REQUIRED check passes.
+        """Ready when there ARE checks and every REQUIRED one passes.
 
         Optional checks are reported and ignored for the verdict -- §7.3: a
         Level III outage must not take a Level II-only deployment out of
         rotation.
+
+        The emptiness guard is load-bearing, not defensive padding: `all()`
+        over an empty selection is True, so without it a monitor that has
+        not evaluated anything yet reports `ready` -- a document asserting
+        that nothing is broken because nothing has been looked at. An empty
+        document is evidence of ignorance, never of health.
         """
+        if not self.checks:
+            return False
         return all(c.passing() for c in self.checks if c.required)
 
     def to_dict(self, version: str) -> dict[str, Any]:
@@ -503,12 +543,12 @@ class ReadinessSnapshot:
 - [ ] **Step 5: Run the test and watch it pass**
 
 Run: `cd service && uv run pytest tests/test_readiness_model.py -q`
-Expected: PASS — 7 passed.
+Expected: PASS — 8 passed.
 
 - [ ] **Step 6: Full suite and linters**
 
 Run: `task test`
-Expected: PASS, 0 warnings, **310 passed**.
+Expected: PASS, 0 warnings, **312 passed**.
 
 Run: `task lint`
 Expected: `All checks passed!` and `Success: no issues found`.
@@ -526,7 +566,9 @@ problem a probe must not hide.
 
 ReadinessSnapshot.is_ready() consults required checks only: §7.3's
 partial-dependency rule, so a Level III outage does not take a Level
-II-only deployment out of rotation."
+II-only deployment out of rotation. It also refuses an EMPTY document:
+all() over nothing is True, so without that guard a monitor which has
+evaluated nothing would report ready."
 ```
 
 ---
@@ -548,7 +590,7 @@ II-only deployment out of rotation."
   - `STATIC_CHECKS: tuple[tuple[str, Callable[[], CheckResult]], ...]` — `(result name, check function)` pairs, in document order
   - `PHYSICAL_50M`, `PHYSICAL_10M`, `RAW_10M`, `POPULATED_PLACES_RES` — the warmed-layer table, imported by `scripts/cartopy_cache.py`
 
-**Why the layer table moves.** `service/scripts/cartopy_cache.py:44` already holds this list under a comment saying "Keep this list in sync with render.py". A third copy in the readiness check would be a contract in three places. Worse, checking only the three 50m layers would let the check pass while `basemap.add_counties` and `add_roads` fail for exactly the uid-coupled reason the check exists for (DRAS #107/#108). The package owns the table; the warmer imports it. The warmer runs after `uv sync` in both Dockerfile stages, so `radar_service` is importable there.
+**Why the layer table moves.** `service/scripts/cartopy_cache.py:34` already holds this list, under the comment at line 30 saying "Keep this list in sync with render.py". A third copy in the readiness check would be a contract in three places. Worse, checking only the three 50m layers would let the check pass while `basemap.add_counties` and `add_roads` fail for exactly the uid-coupled reason the check exists for (DRAS #107/#108). The package owns the table; the warmer imports it. The warmer can import `radar_service` in both Dockerfile stages, by two different routes: the builder stage runs `uv sync --no-editable`, which installs a real wheel into `/app/.venv`, and the runtime stage does no sync at all — it `COPY --from=builder`s that whole venv, wheel included.
 
 - [ ] **Step 1: Write the failing test**
 
@@ -931,7 +973,7 @@ Expected: `cartopy cache verified (verify-after-refactor): ... states, ... coast
 - [ ] **Step 7: Full suite and linters**
 
 Run: `task test`
-Expected: PASS, 0 warnings, **320 passed**.
+Expected: PASS, 0 warnings, **322 passed**.
 
 Run: `task lint`
 Expected: `All checks passed!` and `Success: no issues found`.
@@ -982,7 +1024,7 @@ own diagnostics can take down is worse than no probe."
 
 | File | Current expression | Occurrences |
 |---|---|---|
-| `test_level3.py:13` | `FIXTURE = Path(__file__).parent / "fixtures" / "TLX_N0B.nids"` | the constant, used at lines 96, 100, 110 (×2) |
+| `test_level3.py:13` | `FIXTURE = Path(__file__).parent / "fixtures" / "TLX_N0B.nids"` | the constant, read at lines 96, 100, 106 and 110 (once each); only the line-13 definition is edited |
 | `test_matrix.py:58` | `(FIXTURES / "TLX_N0B.nids").read_bytes()` | 1 |
 | `test_png.py:50` | `(FIXTURES / "TLX_N0B.nids").read_bytes()` | 1 |
 | `test_min_dbz.py:146` | `(FIXTURES / "TLX_N0B.nids").read_bytes()` | 1 |
@@ -1073,11 +1115,14 @@ smoke_fixture_path().read_bytes()
 Then, in each file, check whether `FIXTURES` and `Path` are still referenced. `test_matrix.py`, `test_png.py` and `test_geojson.py` also read `KATX_test.ar2v.gz` through `FIXTURES`, so both stay. In `test_min_dbz.py` the fixture constant becomes unused — delete `FIXTURES` and, if nothing else uses it, `from pathlib import Path`.
 
 Run: `cd service && uv run ruff check tests/`
-Expected: `All checks passed!` — this is the authoritative answer to which names became unused. Delete whatever F401 names.
+Expected: `All checks passed!` — authoritative for unused **imports** (`F401`). It does NOT flag an unused module-level constant, so `FIXTURES = Path(...)` in `test_min_dbz.py` has to be removed by hand, as named above; ruff will then flag the now-unused `Path` import.
 
 - [ ] **Step 5: Update the tests' README**
 
-In `service/tests/fixtures/README.md`, replace the `TLX_N0B.nids` entry with:
+In `service/tests/fixtures/README.md`, replace the `TLX_N0B.nids` entry with the
+bullet below. If that entry is an `## ` heading rather than a list item, keep
+the heading and put the bullet under it — do not leave a floating list item
+between two headings:
 
 ```markdown
 - `TLX_N0B.nids` moved to `src/radar_service/fixtures/smoke_l3.nids`, with its
@@ -1089,7 +1134,7 @@ In `service/tests/fixtures/README.md`, replace the `TLX_N0B.nids` entry with:
 - [ ] **Step 6: Confirm the move broke nothing**
 
 Run: `cd service && uv run pytest -q`
-Expected: PASS — **320 passed**, unchanged from Task 3, because this step moves a file without adding tests. A `FileNotFoundError` naming `TLX_N0B.nids` means a reference was missed; find it with `grep -rn 'TLX_N0B' tests/ src/`.
+Expected: PASS — **322 passed**, unchanged from Task 3, because this step moves a file without adding tests. A `FileNotFoundError` naming `TLX_N0B.nids` means a reference was missed; find it with `grep -rn 'TLX_N0B' tests/ src/`.
 
 - [ ] **Step 7: Write the failing test**
 
@@ -1243,7 +1288,7 @@ and re-run this step. Record which branch fired in the task report.
 - [ ] **Step 12: Full suite and linters**
 
 Run: `task test`
-Expected: PASS, 0 warnings, **323 passed**.
+Expected: PASS, 0 warnings, **325 passed**.
 
 Run: `task lint`
 Expected: `All checks passed!` and `Success: no issues found`.
@@ -1293,7 +1338,24 @@ exercises the production render path rather than a shorter one."
 2. **Staleness is measured on a MONOTONIC clock** (Global Constraint 12), through the injected `clock` seam, so tests drive it deterministically and an NTP step cannot extend a TTL. `checked_at` stays a wall-clock `datetime` because it is *reported*, not compared.
 3. **A failed `static` check is retried by the refresher** (§7.2: "so a fixed permission recovers without a restart"). A *passing* static check is never re-run — `check_cartopy_cache` reads ~72,000 records and nothing it tests changes without a restart.
 
-**`start()` does not block.** §7.4: "Py-ART and cartopy imports plus the smoke render take tens of seconds, deployments need a **startup probe** on `/ready` with a generous failure threshold." So `start()` spawns the thread and returns; the thread runs `bootstrap()` first, then the refresh loop. Until bootstrap finishes, `snapshot()` has no checks and `/ready` reports `not_ready` — which is true, and exactly what a startup probe is for.
+**`start()` does not block.** §7.4: "Py-ART and cartopy imports plus the smoke render take tens of seconds, deployments need a **startup probe** on `/ready` with a generous failure threshold." So `start()` spawns the thread and returns; the thread runs `bootstrap()` first, then the refresh loop.
+
+**The bootstrap window is explicit state, not an absence.** `main.run()` assigns
+`app.state.readiness` *before* the thread has latched anything, so for the whole
+window — measured at ~25 s natively and roughly 60–75 s under `linux/amd64`
+emulation — the handler holds a real, un-bootstrapped monitor. Relying on "the
+snapshot is empty, so the verdict is false" fails twice over: `all()` over an
+empty selection is True (Task 2 now guards that), and after Task 6 the snapshot
+is never empty anyway, because `snapshot()` appends a *passing* `render_queue`
+check an idle queue always satisfies. A `/ready` that answers `200` here is the
+worst possible answer: the startup probe clears on its first poll, the replica
+joins the Service, and traffic arrives while Py-ART is still importing — the
+exact failure class §7.2's `smoke_render` check exists to prevent.
+
+So the monitor carries a `_bootstrapped` flag, and while it is false `snapshot()`
+prepends one failing `bootstrap` check. That makes `is_ready()` false for a
+stated reason an operator can read off the document, and the entry disappears
+once the real checks latch, so §7.2's steady-state document order is unchanged.
 
 - [ ] **Step 1: Write the failing test**
 
@@ -1382,13 +1444,21 @@ def test_snapshot_performs_no_io(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(chk, "check_bucket", forbidden)
     monkeypatch.setattr(chk, "check_sites_table", forbidden)
 
-    assert mon.snapshot().to_dict("test")["checks"][0]["name"] == "sites_table"
+    # "bootstrap" leads because this monitor has not bootstrapped; the point
+    # of the test is that building the document ran no check at all. Only the
+    # first two entries are pinned: Task 6 appends a live render_queue check
+    # to every document, and this test must keep passing after it does.
+    names = [c["name"] for c in mon.snapshot().to_dict("test")["checks"]]
+    assert names[:2] == ["bootstrap", "sites_table"]
 
 
 def test_a_network_result_older_than_three_ttls_is_stale_and_fails() -> None:
     clock = _Clock()
     mon = _monitor(Config(ready_cache_seconds=10), clock=clock)
     mon._put(_result("s3_l2"))
+    # Bootstrapped, so the verdict turns on staleness alone rather than on
+    # the `bootstrap` entry an un-bootstrapped monitor also reports.
+    mon._bootstrapped = True
     clock.t += 31  # > 3 * 10
     reported = next(c for c in mon.snapshot().checks if c.name == "s3_l2")
     assert reported.stale is True
@@ -1472,6 +1542,45 @@ def test_refresh_does_not_rerun_a_passing_static_check(monkeypatch: pytest.Monke
     assert calls == [], "a passing static check was re-run"
 
 
+def test_an_unbootstrapped_monitor_is_not_ready_and_says_why() -> None:
+    """THE regression this guard exists for.
+
+    main.run() assigns app.state.readiness BEFORE the thread latches
+    anything, so the handler holds a real, un-bootstrapped monitor for tens
+    of seconds. is_ready() must be False for a reason that is in the
+    document, not by the accident of an empty checks list -- which is not
+    even empty once Task 6 appends a passing render_queue entry.
+    """
+    mon = _monitor(Config())
+    doc = mon.snapshot().to_dict("1.4.0")
+    assert doc["status"] == "not_ready"
+    assert doc["checks"][0]["name"] == "bootstrap"
+    assert doc["checks"][0]["status"] == "fail"
+
+
+def test_the_bootstrap_entry_disappears_once_bootstrapped() -> None:
+    """§7.2's steady-state document must not carry an extra check."""
+    mon = _monitor(Config())
+    mon._put(_result("s3_l2"))
+    mon._bootstrapped = True
+    names = [c.name for c in mon.snapshot().checks]
+    assert "bootstrap" not in names
+    assert names[0] == "s3_l2"
+
+
+def test_the_last_passing_timestamp_is_retained_across_a_failure() -> None:
+    """§7.4's last_success answers "how long has this been down?".
+
+    Reading it off the current result drops the series at exactly the moment
+    it matters; the design's own example shows it beside dependency_up 0.
+    """
+    mon = _monitor(Config())
+    passed = _result("s3_l2")
+    mon._put(passed)
+    mon._put(_result("s3_l2", status="fail"))
+    assert mon.last_pass()["s3_l2"] == passed.checked_at
+
+
 def test_stop_is_safe_before_start() -> None:
     _monitor(Config()).stop()
 ```
@@ -1484,13 +1593,14 @@ Expected: FAIL — `ImportError: cannot import name 'check_bucket'`.
 - [ ] **Step 3: Add the bucket check**
 
 Append to `service/src/radar_service/readiness/checks.py`, above `STATIC_CHECKS`.
-First add the `Any` import **on its own line directly below
-`from datetime import UTC, datetime`** — `typing` sorts after `datetime`, and
-placing it anywhere else fails `ruff` `I001`, which is in the enabled set
-(Global Constraint 9):
+First add `Any` to the `typing` import. Task 4 Step 9 already added
+`from typing import TYPE_CHECKING` to this file, so **merge the two names into
+that one line** rather than adding a second `from typing import ...` — two
+import lines from the same module is itself a `ruff` `I001` failure, and
+`I001` is in the enabled set (Global Constraint 9):
 
 ```python
-from typing import Any
+from typing import TYPE_CHECKING, Any
 ```
 
 Then the function:
@@ -1537,6 +1647,16 @@ def check_bucket(
         try:
             s3.list_objects_v2(Bucket=bucket, MaxKeys=1)
         except Exception as exc:
+            # The wrapper looks redundant -- timed() already turns any
+            # exception into a failed CheckResult -- but it is not: botocore
+            # does NOT put the bucket name in its message. Verified against
+            # moto: a missing bucket yields "NoSuchBucket: An error occurred
+            # (NoSuchBucket) when calling the ListObjectsV2 operation: The
+            # specified bucket does not exist", with no bucket anywhere in
+            # it. §7.2 requires the detail to name the bucket, and the two
+            # buckets fail independently, so without this the document cannot
+            # say WHICH one is down. The inner type name is kept because
+            # NoSuchBucket vs EndpointConnectionError is the actionable part.
             raise RuntimeError(f"list {bucket}: {type(exc).__name__}: {exc}") from exc
         return f"list {bucket} ok"
 
@@ -1565,6 +1685,7 @@ import logging
 import threading
 import time
 from collections.abc import Callable
+from datetime import UTC, datetime
 from typing import Any
 
 from radar_service.config import Config
@@ -1597,6 +1718,16 @@ class ReadinessMonitor:
         # Monotonic mark per check, for age. checked_at is a wall clock and is
         # REPORTED; it must never be compared (service.py:76-80).
         self._latched_at: dict[str, float] = {}
+        # The last wall-clock time each check PASSED, retained across
+        # failures. §7.4's last_success gauge is asked "how long has this
+        # dependency been down?", which only a retained timestamp answers;
+        # reading it off the current result would drop the series at exactly
+        # the moment it matters (design §7.4 shows it beside dependency_up 0).
+        self._last_pass: dict[str, datetime] = {}
+        # False until bootstrap() finishes. start() returns immediately, so
+        # the handler holds a live monitor for tens of seconds before any
+        # check has run; without this the document is "ready" by vacuity.
+        self._bootstrapped = False
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
 
@@ -1607,6 +1738,9 @@ class ReadinessMonitor:
             self._put(fn())
         self._put(chk.check_smoke_render(self._config))
         self.refresh()
+        # Last: every check has a result, so the document stands on its own.
+        with self._lock:
+            self._bootstrapped = True
         _LOG.info("readiness bootstrap complete: %d checks latched", len(self._latched))
 
     def start(self) -> None:
@@ -1617,6 +1751,10 @@ class ReadinessMonitor:
         for exactly that. Blocking here would delay the listener bind, which
         no probe can observe -- an unready service that answers is strictly
         better than one that does not answer at all.
+
+        Until bootstrap() finishes, snapshot() reports a failing `bootstrap`
+        check, so /ready answers 503 not_ready for a stated reason rather
+        than 200 by vacuity.
         """
         self._thread = threading.Thread(target=self._loop, name="radar-readiness", daemon=True)
         self._thread.start()
@@ -1670,6 +1808,10 @@ class ReadinessMonitor:
 
     def _loop(self) -> None:
         try:
+            # Belt and braces: every call inside bootstrap() goes through
+            # timed(), which cannot raise, so this should be unreachable. It
+            # stays because the thread dying silently would leave /ready
+            # stuck on the bootstrap check forever with nothing in the log.
             self.bootstrap()
         except Exception:
             _LOG.exception("readiness bootstrap failed")
@@ -1687,13 +1829,39 @@ class ReadinessMonitor:
 
     # ----------------------------------------------------------- snapshot
     def snapshot(self) -> ReadinessSnapshot:
-        """The document. Reads latched state; performs no I/O."""
+        """The document. Performs no I/O.
+
+        Not a pure read: the appended render_queue check advances the
+        hysteresis latch (see _render_queue_check). That is safe -- the latch
+        is a function of (previous verdict, the queue's monotonic marks, now),
+        so an extra evaluation can only let a transition fire at the earliest
+        instant its condition already holds -- but a caller scraping this in a
+        loop should know it moves probe state, and should call it ONCE per
+        scrape rather than per metric.
+        """
         with self._lock:
             latched = [(name, r, self._latched_at[name]) for name, r in self._latched.items()]
+            bootstrapped = self._bootstrapped
 
         now = self._clock()
         stale_after = self._config.ready_cache_seconds * _STALE_TTL_MULTIPLE
         results: list[CheckResult] = []
+        if not bootstrapped:
+            # FIRST, so an operator reading the startup probe's 503 sees the
+            # reason before the partial results that produced it. Required, so
+            # it alone makes the verdict not_ready. It disappears the moment
+            # bootstrap() latches, leaving §7.2's document order untouched.
+            results.append(
+                CheckResult(
+                    name="bootstrap",
+                    kind="startup",
+                    required=True,
+                    status="fail",
+                    detail="startup checks have not completed",
+                    latency_ms=0.0,
+                    checked_at=datetime.now(UTC),
+                )
+            )
         for _name, result, marked in latched:
             age = now - marked
             if result.kind == "network" and age > stale_after:
@@ -1715,6 +1883,17 @@ class ReadinessMonitor:
         with self._lock:
             self._latched[result.name] = result
             self._latched_at[result.name] = self._clock()
+            if result.status == "pass":
+                self._last_pass[result.name] = result.checked_at
+
+    def last_pass(self) -> dict[str, datetime]:
+        """Each check's most recent PASSING checked_at, retained.
+
+        Read by §7.4's last_success gauge. Returned as a copy so a scrape
+        never iterates the live map while the refresher writes it.
+        """
+        with self._lock:
+            return dict(self._last_pass)
 ```
 
 - [ ] **Step 5: Export the monitor**
@@ -1731,12 +1910,12 @@ __all__ = ["CheckResult", "ReadinessMonitor", "ReadinessSnapshot"]
 - [ ] **Step 6: Run it and watch it pass**
 
 Run: `cd service && uv run pytest tests/test_readiness_monitor.py -q`
-Expected: PASS — 10 passed.
+Expected: PASS — 13 passed.
 
 - [ ] **Step 7: Full suite and linters**
 
 Run: `task test`
-Expected: PASS, 0 warnings, **333 passed**.
+Expected: PASS, 0 warnings, **338 passed**.
 
 Run: `task lint`
 Expected: `All checks passed!` and `Success: no issues found`.
@@ -1783,7 +1962,7 @@ if the probe path calls it."
 
 **Why this one is evaluated inline.** §2.5's condition is 15 seconds of *continuous* saturation, and the refresher samples every 30 s. A 30-second sampler cannot observe a 15-second window: the flip would lag up to 45 s, and an episode that satisfied the condition but ended between samples would never be seen. So this check compares monotonic marks the queue already maintains. Two comparisons — no I/O, no lock held by a render.
 
-**Why the verdict must be LATCHED, and this is the crux of the task.** §2.5 requires hysteresis *in both directions*: not_ready after continuously full for the window, **and ready again only after continuously below full for the same window**. `RenderQueue._on_release()` sets `_saturated_since = None` the instant the queue drops below capacity (`renderqueue.py:143-146`). So a check that reads only `saturated_since` recovers *immediately* — it implements the flip and not the recovery, which is precisely the oscillation §2.5 exists to prevent. The recovery half is unexpressible without remembering the previous verdict, so the monitor holds one boolean and both transitions consult it.
+**Why the verdict must be LATCHED, and this is the crux of the task.** §2.5 requires hysteresis *in both directions*: not_ready after continuously full for the window, **and ready again only after continuously below full for the same window**. `RenderQueue._on_release()` sets `_saturated_since = None` the instant the queue drops below capacity (`renderqueue.py:143-148`). So a check that reads only `saturated_since` recovers *immediately* — it implements the flip and not the recovery, which is precisely the oscillation §2.5 exists to prevent. The recovery half is unexpressible without remembering the previous verdict, so the monitor holds one boolean and both transitions consult it.
 
 **Interfaces:**
 - Consumes: `RenderQueue.capacity`, `.depth`, `.busy`, `.saturated_since`, `.unsaturated_since` (all already public — **do not modify `renderqueue.py`**); `Config.ready_fail_on_queue_full`, `.ready_queue_saturated_seconds`.
@@ -2026,13 +2205,8 @@ Add to `ReadinessMonitor`, after `snapshot()`:
         )
 ```
 
-Add the `datetime` import to `monitor.py` **on its own line directly below
-`from collections.abc import Callable` and above `from typing import Any`** —
-that is where `ruff`'s `I001` (enabled, Global Constraint 9) wants it:
-
-```python
-from datetime import UTC, datetime
-```
+`monitor.py` already imports `UTC` and `datetime` (Task 5 uses them for the
+`bootstrap` check), so no import change is needed here.
 
 - [ ] **Step 5: Append it to the document**
 
@@ -2051,8 +2225,8 @@ Expected: PASS — 11 passed.
 - [ ] **Step 7: Full suite and linters**
 
 Run: `task test`
-Expected: PASS, 0 warnings, **344 passed** — the running total from the
-header's table (333 after Task 5, plus the 11 tests added here). No test is
+Expected: PASS, 0 warnings, **349 passed** — the running total from the
+header's table (338 after Task 5, plus the 11 tests added here). No test is
 lost or replaced: `snapshot()` now appends a `render_queue` entry, and Task
 5's assertions all select by name (`next(c for c in ... if c.name == ...)`)
 or read `checks[0]`, both of which still hold. If an assertion does break on
@@ -2183,8 +2357,15 @@ def test_ready_asks_the_monitor_every_time() -> None:
     assert mon.snapshot_calls == 2
 
 
-def test_ready_answers_503_while_the_monitor_is_still_bootstrapping() -> None:
-    """Fail closed. app.state.readiness is None until start() has latched."""
+def test_ready_answers_503_when_no_monitor_is_wired() -> None:
+    """Fail closed on the None branch -- an app built without a monitor.
+
+    This is NOT the bootstrap-window case: main.run() assigns
+    app.state.readiness immediately, so production leaves this branch within
+    microseconds. The window itself is covered by
+    test_an_unbootstrapped_monitor_is_not_ready_and_says_why in Task 5,
+    against a real monitor.
+    """
     app = build_app(config=Config(), service=FakeService())
     resp = TestClient(app).get("/ready")
     assert resp.status_code == 503
@@ -2249,7 +2430,7 @@ Expected: PASS — 6 passed.
 - [ ] **Step 5: Full suite and linters**
 
 Run: `task test`
-Expected: PASS, 0 warnings, **350 passed**.
+Expected: PASS, 0 warnings, **355 passed**.
 
 Run: `task lint`
 Expected: `All checks passed!` and `Success: no issues found`.
@@ -2268,7 +2449,9 @@ Cache-Control: no-store -- a cached readiness answer is worse than none,
 because a probe would act on a verdict the service has already
 contradicted.
 
-A monitor that has not finished bootstrapping answers not_ready rather
+A monitor that has not finished bootstrapping answers not_ready — it reports
+a failing `bootstrap` check until every real check has latched, because
+app.state.readiness is live long before the thread has run anything — rather
 than 500: a service still importing pyart is genuinely not ready, and
 failing closed is the only safe reading."
 ```
@@ -2301,15 +2484,15 @@ failing closed is the only safe reading."
 
 Resolve and pin together so `pyproject.toml` and `uv.lock` cannot disagree.
 
-Run: `cd service && uv add opentelemetry-sdk opentelemetry-exporter-prometheus prometheus-client`
+Run: `cd service && uv add opentelemetry-api opentelemetry-sdk opentelemetry-exporter-prometheus prometheus-client`
 Expected: resolution succeeds and `uv.lock` is updated.
 
-Then run: `cd service && uv pip list | grep -Ei "opentelemetry-sdk|opentelemetry-exporter-prometheus|prometheus-client"`
-Expected: three versions printed. Edit `service/pyproject.toml` so each of the three uses `==<that version>`, matching the file's existing style, then run `cd service && uv sync` and confirm it is a no-op resolve.
+Then run: `cd service && uv pip list | grep -Ei "opentelemetry-api|opentelemetry-sdk|opentelemetry-exporter-prometheus|prometheus-client"`
+Expected: four versions printed. Edit `service/pyproject.toml` so each of the four uses `==<that version>`, matching the file's existing style, then run `cd service && uv sync` and confirm it is a no-op resolve.
 
-`prometheus-client` is a **direct** dependency, not transitive: `metrics.py` imports `CollectorRegistry` and `generate_latest` from it. The run contract lists all three.
+All four are **direct** dependencies, not transitive: `metrics.py` imports `CollectorRegistry` and `generate_latest` from `prometheus_client`, and Task 9 imports `CallbackOptions` and `Observation` from `opentelemetry.metrics`, which `opentelemetry-api` ships (the SDK does not). The run contract lists all four.
 
-Record the three resolved versions in the task report. **If resolution fails for `>=3.12,<3.13`, report BLOCKED** — do not substitute `prometheus_client` alone as the backend.
+Record the four resolved versions in the task report. **If resolution fails for `>=3.12,<3.13`, report BLOCKED** — do not substitute `prometheus_client` alone as the backend.
 
 - [ ] **Step 2: Confirm the reader accepts an explicit registry**
 
@@ -2547,12 +2730,19 @@ i.render_duration.record(14.0, {'source':'l2','format':'png'})
 print(render().decode())
 "
 ```
-Expected: Prometheus text. **Copy the exported metric names verbatim** into a new `## Exported metric names` section of `docs/running-the-container.md`, with a line saying they are generated from real output because the exporter mangles names.
+Expected: Prometheus text. **Copy the exported metric names verbatim** into a new `## Exported metric names` section of `docs/running-the-container.md`, placed **immediately before `## 6. Tear down`** (Task 9 Step 10 adds its probe section in the same place, after this one). Add a line saying the names are generated from real output because the exporter mangles names.
+
+Copy the **full label sets**, not just the family names. The exporter adds
+`otel_scope_name`, `otel_scope_schema_url` and `otel_scope_version` to every
+series, and emits a `target_info` series carrying a per-process random
+`service_instance_id`. Both are defaults of `PrometheusMetricReader`
+(`scope_info_enabled=True`, `disable_target_info=False`) and both will show up
+in anyone's dashboard, so the table has to show them.
 
 - [ ] **Step 8: Full suite and linters**
 
 Run: `task test`
-Expected: PASS, 0 warnings, **355 passed**. If the new dependency emits an import-time warning, add a `filterwarnings` entry scoped to that exact message with a comment naming the upstream cause — never a bare `ignore`.
+Expected: PASS, 0 warnings, **360 passed**. If the new dependency emits an import-time warning, add a `filterwarnings` entry scoped to that exact message with a comment naming the upstream cause — never a bare `ignore`.
 
 Run: `task lint`
 Expected: `All checks passed!` and `Success: no issues found`. If `mypy --strict` flags the OTel imports as untyped, add `# type: ignore[import-untyped]` on those lines only (Global Constraint 11). `prometheus_client` ships `py.typed` and must not get one.
@@ -2648,6 +2838,12 @@ def test_service_exposes_its_queue() -> None:
 
 
 class _StubMonitor:
+    """A monitor whose one check is FAILING but which has succeeded before.
+
+    That combination is the interesting one: dependency_up must read 0 and
+    last_success must still carry a timestamp.
+    """
+
     def snapshot(self) -> ReadinessSnapshot:
         return ReadinessSnapshot(
             checks=(
@@ -2663,6 +2859,9 @@ class _StubMonitor:
             )
         )
 
+    def last_pass(self) -> dict[str, datetime]:
+        return {"s3_l2": datetime(2026, 9, 21, 12, 0, tzinfo=UTC)}
+
 
 def test_dependency_gauges_export_every_check() -> None:
     """§7.4: every check is exported so failures are visible before a probe flips."""
@@ -2672,6 +2871,9 @@ def test_dependency_gauges_export_every_check() -> None:
     assert "radar_dependency_up" in body
     assert 'name="s3_l2"' in body
     assert "radar_dependency_check_duration_seconds" in body
+    # Retained: s3_l2 is FAILING and its last success must still be exported,
+    # because "how long has it been down?" is the question this answers.
+    assert "radar_dependency_last_success_timestamp_seconds" in body, body[:3000]
 
 
 def test_queue_gauges_export() -> None:
@@ -2732,12 +2934,24 @@ In `service/src/radar_service/service.py`, inside `class RadarService`, directly
 
 - [ ] **Step 4: Add §7.4's observable gauges**
 
-Append to `service/src/radar_service/metrics.py`, with these added to the imports:
+Append to `service/src/radar_service/metrics.py`. Two import edits first, both
+exactly as written — `metrics.py` already has `from collections.abc import
+Callable` and a block of `opentelemetry` imports, and adding either name on a
+fresh line is a `ruff` `I001` failure (enabled, Global Constraint 9).
+
+Merge `Iterable` into the existing `collections.abc` line:
 
 ```python
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
+```
 
+and add the `opentelemetry.metrics` line **between** `...exporter.prometheus`
+and `...sdk.metrics`, which is where alphabetical order puts it:
+
+```python
+from opentelemetry.exporter.prometheus import PrometheusMetricReader
 from opentelemetry.metrics import CallbackOptions, Observation
+from opentelemetry.sdk.metrics import MeterProvider
 ```
 
 `Iterable[Observation]` return annotations are **required**, not optional:
@@ -2749,6 +2963,12 @@ their type from `callbacks`.
 ```python
 def register_observables(provider: MeterProvider, monitor: Any, queue: Any) -> None:
     """§7.4's dependency and queue gauges, read at scrape time.
+
+    `monitor` must expose `snapshot()` and `last_pass()`; `queue` must expose
+    `depth`, `capacity` and `busy`. Both are typed `Any` rather than given an
+    interface: there is one implementation of each and no test double that
+    needs one, so an interface here would be a boundary with nothing on the
+    other side.
 
     Observable rather than recorded: every value here is derived from state
     that already exists -- the monitor's latched snapshot and the queue's
@@ -2762,6 +2982,13 @@ def register_observables(provider: MeterProvider, monitor: Any, queue: Any) -> N
     """
     meter = provider.get_meter(_NAMESPACE)
 
+    # Two callbacks call snapshot() per scrape (_last_success reads the
+    # retained map instead). snapshot() advances the /ready hysteresis latch,
+    # which is safe -- the latch is a function of the queue's monotonic marks
+    # and the previous verdict, so an extra evaluation only lets a transition
+    # fire at the earliest instant its condition already holds -- but it is
+    # why these are two calls and not six.
+
     def _up(_options: CallbackOptions) -> Iterable[Observation]:
         for check in monitor.snapshot().checks:
             yield Observation(
@@ -2774,12 +3001,13 @@ def register_observables(provider: MeterProvider, monitor: Any, queue: Any) -> N
             yield Observation(check.latency_ms / 1000.0, {"name": check.name})
 
     def _last_success(_options: CallbackOptions) -> Iterable[Observation]:
-        for check in monitor.snapshot().checks:
-            # checked_at on a PASSING check is by definition the last time it
-            # succeeded; a failing one reports nothing rather than a stale
-            # timestamp dressed as a success.
-            if check.passing():
-                yield Observation(check.checked_at.timestamp(), {"name": check.name})
+        # RETAINED across failures, read from the monitor rather than off the
+        # current result. "How long has this dependency been down?" is the
+        # only question this gauge answers, so dropping the series the moment
+        # a check starts failing removes it exactly when it is needed --
+        # §7.4's example shows it beside radar_dependency_up{s3_l2} 0.
+        for name, when in monitor.last_pass().items():
+            yield Observation(when.timestamp(), {"name": name})
 
     meter.create_observable_gauge(
         f"{_NAMESPACE}_dependency_up",
@@ -2893,16 +3121,25 @@ Run: `cd service && uv run pytest tests/test_readiness_wiring.py -q`
 Expected: PASS — 5 passed.
 
 Run: `task test`
-Expected: PASS, 0 warnings, **360 passed**.
+Expected: PASS, 0 warnings, **365 passed**.
 
 - [ ] **Step 8: Extend the smoke test**
 
 In `taskfile.yml`, inside `smoke:wire`, add these **three** commands immediately after the `min_dbz` line. `/ready` is polled rather than read once: the monitor bootstraps on a background thread and a PNG render takes ~40s under emulation, so a single immediate read would race it.
 
+**The budget is 180 seconds, not 90.** Bootstrap measures ~25 s natively
+(`pyart_import` ~10 s, `cartopy_cache` ~2 s, `smoke_render` ~12 s, S3 ~1 s).
+Under the `linux/amd64` emulation this image runs on, `.claude/CLAUDE.md`'s own
+10–16 s → ~40 s ratio puts that at roughly 60–75 s, and the startup smoke
+render competes for CPU with the L2 wire render earlier in this block, so a
+90-second budget would flake on a constrained runner rather than fail honestly.
+180 s costs nothing when the service is healthy — the loop breaks on the first
+success.
+
 ```yaml
-        for i in $(seq 1 90); do
+        for i in $(seq 1 180); do
           curl -sf http://localhost:{{.PORT}}/ready | grep -q '"status":"ready"' && break
-          [ "$i" = "90" ] && { echo "  FAIL /ready never became ready"; curl -s http://localhost:{{.PORT}}/ready; exit 1; }
+          [ "$i" = "180" ] && { echo "  FAIL /ready never became ready"; curl -s http://localhost:{{.PORT}}/ready; exit 1; }
           sleep 1
         done
         echo "  ok  /ready reports ready"
@@ -2914,7 +3151,8 @@ The `/metrics` assertion targets `radar_dependency_up`, which an observable gaug
 
 - [ ] **Step 9: Update `.claude/CLAUDE.md`**
 
-Replace the numbered smoke-check list's tail so it reads (checks 1–8 unchanged):
+**Append** these three items after the existing item 8 — do not replace item 8,
+which is the 500-pixel check and is the one that matters:
 
 ```markdown
 9. **`/ready` reports `ready`** once the monitor has bootstrapped, and
@@ -2922,7 +3160,18 @@ Replace the numbered smoke-check list's tail so it reads (checks 1–8 unchanged
 11. **`/metrics` exports the dependency gauges**
 ```
 
-Change the sentence "It builds the image, starts the container, runs five wire-level checks" to "runs eight wire-level checks". In the "Not yet built" section, replace the contents with:
+Then two sentence fixes in the same file, both currently wrong and both made
+worse by the three new items:
+
+- line 79: "runs five wire-level checks" → "runs eight wire-level checks"
+- line 81: "Ten checks, all of which must pass:" → "Eleven checks, all of
+  which must pass:" (it already said Ten over an eight-item list)
+
+And one outside it: `taskfile.yml:63`'s comment "Five wire-level checks, then
+the viewer" → "Eight wire-level checks, then the viewer". Add `taskfile.yml`
+to this task's Files list if it is not already there — it is, for Step 8.
+
+In the "Not yet built" section, replace the contents with:
 
 ```markdown
 The Go client module (`github.com/jacaudi/radar/client`) that both parents
@@ -2987,6 +3236,13 @@ readinessProbe:
 | `READY_CACHE_SECONDS` | `30` | Refresher interval for network checks. A result older than 3× this is reported `stale` and counts as failing. |
 | `READY_FAIL_ON_QUEUE_FULL` | `true` | Whether sustained saturation flips readiness. |
 | `READY_QUEUE_SATURATED_SECONDS` | `15` | Hysteresis window, in **both** directions. |
+
+**On the `render_queue` denominator.** The check's detail reads
+`"<depth>/<capacity> queued"`, and `capacity` is `RENDER_WORKERS +
+RENDER_QUEUE_DEPTH` — total admitted work in flight, not the queue depth
+alone. At the defaults that is `12`, not `8`. `radar_render_queue_capacity`
+carries the same number, so an alert written against `RENDER_QUEUE_DEPTH`
+would be wrong by the worker count.
 
 **Single-replica deployments must set `READY_FAIL_ON_QUEUE_FULL=false`.**
 There is no sibling to shed to, so withdrawing the only endpoint turns a
@@ -3070,8 +3326,11 @@ way in Task 5's `bootstrap()`, `refresh()` and both static-retry tests.
 and neither declares an `s3_errors_total`. `smoke_fixture_path()` is defined in Task 4 and used in Tasks 4 and 9.
 
 **4. Test counts.** Recounted from this document: every "tests added" figure
-is the number of `def test_` in that task's test block (9, 7, 10, 3, 10, 11,
+is the number of `def test_` in that task's test block (10, 8, 10, 3, 13, 11,
 6, 5, 5), and every running total in a task's `Expected:` line is copied from
-the header table rather than derived again. Task 3 carries ten because it adds
-`test_cartopy_cache_fails_instead_of_downloading_a_missing_layer`, the proof
-that the check resolves from the cache rather than fetching a missing layer.
+the header table rather than derived again. Three tasks grew against the
+previous revision, each for a defect this plan now guards: Task 2's empty
+document (`all()` over nothing is True), Task 3's cold cartopy cache (a check
+that downloads what it cannot find), Task 5's un-bootstrapped monitor, its
+vanishing `bootstrap` entry, and its retained last-pass timestamp, and Task
+1's `_VALID_SOURCES` drift guard.

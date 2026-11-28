@@ -3,6 +3,7 @@ package httpretry
 import (
 	"bytes"
 	"context"
+	"crypto/tls"
 	"errors"
 	"io"
 	"math/rand/v2"
@@ -12,15 +13,18 @@ import (
 )
 
 // Transport wraps a base http.RoundTripper with bounded retry-with-backoff
-// for transient failures. Retries are GET-safe (network error, 5xx, 408,
-// 429). Non-transient failures (4xx other than 408/429) and successes are
-// returned immediately.
+// for transient failures. Retries are GET-safe. How many attempts a response
+// gets comes from attemptsFor, keyed on status alone: a network error, 500,
+// 408 and 429 get four attempts, 503 gets two, and everything else (every
+// success, 502, 504, 501, 505 and the rest) gets one and is returned
+// immediately.
 type Transport struct {
 	// Base is the underlying transport. Defaults to http.DefaultTransport.
 	Base http.RoundTripper
 
-	// InitialBackoff is the wait before the first retry. Subsequent retries
-	// double the wait up to MaxBackoff. Defaults to 1s.
+	// InitialBackoff is the upper bound of the wait before the first retry; the
+	// wait itself is jittered. Subsequent retries double the bound up to
+	// MaxBackoff. Defaults to 1s.
 	InitialBackoff time.Duration
 
 	// MaxBackoff caps the per-retry wait. Defaults to 30s.
@@ -28,9 +32,13 @@ type Transport struct {
 
 	// PerAttemptTimeout, if > 0, bounds each individual request attempt.
 	// Each attempt's context is derived from the parent request context
-	// with this deadline; on expiry the attempt fails with
-	// context.DeadlineExceeded and the retry loop tries again. The overall
-	// budget is therefore PerAttemptTimeout * attemptsFor(...) + total backoff,
+	// with this deadline. If it expires while waiting for the response
+	// headers the attempt fails with context.DeadlineExceeded and the retry
+	// loop tries again. The deadline keeps running over the body read, because
+	// the context is released only when the body is closed, and a timeout
+	// during the body read is returned to the caller and NOT retried: the
+	// value must therefore cover headers plus body. The overall
+	// budget is PerAttemptTimeout * attemptsFor(...) + total backoff,
 	// rather than one shared deadline. This is the standard fix for
 	// "Client.Timeout exceeded while awaiting headers" — a single slow
 	// attempt can no longer starve subsequent attempts of budget.
@@ -185,8 +193,11 @@ func attemptsFor(resp *http.Response, err error) int {
 	if err != nil {
 		// Network errors (connection refused, EOF, DNS failure, a
 		// per-attempt deadline) all surface as non-nil err and are
-		// transient. ErrSchemeMismatch is deterministic.
-		if errors.Is(err, http.ErrSchemeMismatch) {
+		// transient. A server answering an HTTPS request in plain HTTP is
+		// deterministic: ErrSchemeMismatch is what net/http reports after
+		// RoundTrip returns, and isHTTPToHTTPS recognises the form a
+		// RoundTripper actually sees.
+		if errors.Is(err, http.ErrSchemeMismatch) || isHTTPToHTTPS(err) {
 			return 1
 		}
 		return 4
@@ -222,6 +233,15 @@ func attemptsFor(resp *http.Response, err error) int {
 	// very likely still rendering), every 3xx, 401, 403, 501, 505, and
 	// every 2xx.
 	return 1
+}
+
+// isHTTPToHTTPS reports whether err is the TLS layer's view of a server that
+// answered an HTTPS request in plain HTTP. net/http turns it into
+// ErrSchemeMismatch only in Client.send, after RoundTrip has returned, so a
+// RoundTripper sees this form instead.
+func isHTTPToHTTPS(err error) bool {
+	var rhe tls.RecordHeaderError
+	return errors.As(err, &rhe) && string(rhe.RecordHeader[:]) == "HTTP/"
 }
 
 // backoffFor returns the wait duration before retry attempt+1. Honors a

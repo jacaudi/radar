@@ -1,7 +1,9 @@
 package httpretry
 
 import (
+	"bytes"
 	"context"
+	"crypto/tls"
 	"errors"
 	"io"
 	"net/http"
@@ -87,6 +89,8 @@ func TestAttemptsFor_EveryRowOfTheTable(t *testing.T) {
 		{"default row: 505", 505, nil, 1},
 		{"network error is transient", 0, errors.New("connection refused"), 4},
 		{"scheme mismatch is deterministic", 0, http.ErrSchemeMismatch, 1},
+		{"an HTTPS client answered in plain HTTP is deterministic", 0,
+			tls.RecordHeaderError{RecordHeader: [5]byte{'H', 'T', 'T', 'P', '/'}}, 1},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -306,7 +310,9 @@ func TestRoundTrip_PerAttemptTimeoutRetriesAfterSlowAttempt(t *testing.T) {
 // A per-attempt deadline surfaces as a network error, which the table gives
 // 4 attempts.
 func TestRoundTrip_PerAttemptTimeoutGivesUpAfterTheBudget(t *testing.T) {
+	var requests atomic.Int32
 	srv := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		requests.Add(1)
 		<-r.Context().Done()
 	}))
 	defer srv.Close()
@@ -317,7 +323,17 @@ func TestRoundTrip_PerAttemptTimeoutGivesUpAfterTheBudget(t *testing.T) {
 		MaxBackoff:        5 * time.Millisecond,
 		PerAttemptTimeout: 30 * time.Millisecond,
 	}}
-	req, _ := http.NewRequestWithContext(t.Context(), http.MethodGet, srv.URL, http.NoBody)
+	// Backstop: the client has no Timeout by design, so a regression in the
+	// per-attempt deadline would hang until go test's own timeout. The
+	// backstop is WithCancel plus AfterFunc, NOT WithTimeout: a deadline here
+	// would surface as context.DeadlineExceeded and satisfy the assertion
+	// below, turning the regression into a false pass. Cancellation surfaces
+	// as context.Canceled, which fails it.
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	defer time.AfterFunc(20*time.Second, cancel).Stop()
+
+	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, srv.URL, http.NoBody)
 	resp, err := client.Do(req)
 	if resp != nil {
 		defer func() { _ = resp.Body.Close() }()
@@ -329,11 +345,17 @@ func TestRoundTrip_PerAttemptTimeoutGivesUpAfterTheBudget(t *testing.T) {
 		!errors.Is(err, context.DeadlineExceeded) {
 		t.Errorf("err = %v, want context.DeadlineExceeded", err)
 	}
+	if got := requests.Load(); got != 4 {
+		t.Errorf("server saw %d requests, want 4 (the table gives a network error four attempts)", got)
+	}
 }
 
 func TestRoundTrip_PerAttemptTimeoutBodyReadableAfterReturn(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		_, _ = w.Write([]byte("hello"))
+		// Larger than any socket buffer: a body that fits in one is already
+		// in the client's memory when RoundTrip returns, so cancelling the
+		// per-attempt context early could not truncate it.
+		_, _ = w.Write(bytes.Repeat([]byte("x"), 1<<20))
 	}))
 	defer srv.Close()
 
@@ -352,8 +374,8 @@ func TestRoundTrip_PerAttemptTimeoutBodyReadableAfterReturn(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ReadAll: %v", err)
 	}
-	if string(body) != "hello" {
-		t.Errorf("body = %q, want hello", body)
+	if len(body) != 1<<20 {
+		t.Errorf("read %d bytes, want %d", len(body), 1<<20)
 	}
 	if err := resp.Body.Close(); err != nil {
 		t.Errorf("Close: %v", err)

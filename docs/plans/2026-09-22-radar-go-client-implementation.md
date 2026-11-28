@@ -48,7 +48,10 @@ During execution the controller ruled that the plan's literal code beat `~/.conf
 | `libpanic` ×2 — `panic` in library code | The panic moves into `mustParseSites`, which tricorder exempts by name. `loadSites` stays a lazy `sync.OnceValue`, as design §8 says | 1 |
 | `gochecknoglobals` on `loadSites` | One justified `//nolint:gochecknoglobals` — memoization needs one package-level value, and go-standards §5.4 names the pure `var x = f()` form | 1 |
 | `gochecknoglobals` on `sentinelForCode` | The map becomes the function `sentinelFor(code string) error`, a `switch` whose default is `ErrInternal`. Task 3's `len(sentinelForCode)` assertion is removed with it; the six-row and unrecognized-code tests already cover the mapping | 3 |
-| `gocyclo` — `RoundTrip` is 23, the limit is 15 | `RoundTrip` is split into unexported helpers in Task 6. The port is no longer line-diffable against DRAS inside that function; its behaviour, its exported surface and the plan's thirteen tests are unchanged | 6 |
+| `gocyclo` — `RoundTrip` is 23 as copied, the limit is 15 | Three blocks move out of `RoundTrip` unchanged into `bufferBody`, `attempt` and `sleep`, which lands it at 15. The port is no longer line-diffable against DRAS inside that function; its exported surface and the thirteen ported tests are unchanged | 6 |
+| `gocritic` `httpNoBody` — requests built with a nil body | Requests carry `http.NoBody`. The DRAS transport buffers any non-nil body, which would hide from `net/http` that the request is replayable, so `bufferBody` leaves `http.NoBody` alone — a fourteenth `httpretry` test covers it | 6, 7 |
+| go-standards §11.2 — package comments live in `doc.go` | `doc.go` for `package radar` and for `httpretry`, alongside the one `radarclient` already had | 1, 6 |
+| go-standards §8.1 — a `test-integration` task | `.taskfiles/go.yml` gains `test-integration`; `smoke:client` calls it | 11 |
 | `httptimeout` — `http.Client` with no `Timeout` | **Kept at zero**, with `//nolint:tricorder // httptimeout: …`. A single deadline shared across retries would let one slow attempt starve the budget; `httpretry.PerAttemptTimeout` bounds each attempt | 7 |
 | go-standards §15.1's `ResponseHeaderTimeout: 10s` | **Still zero.** Not lint-enforced. It would abort every PNG render (10–16 s before the first byte). This is the one place the branch knowingly departs from §15.1's template; the ruling below stands | 7 |
 | go-standards §8.6 fuzzing | The plan's ruling "no fuzz targets" is **withdrawn**: `decodeMetadata` decodes untrusted bytes, so Task 4 gains `FuzzDecodeMetadata`. The "no `goleak`" half stands on §8.6's own scope — this module starts no goroutines | 4 |
@@ -72,8 +75,8 @@ The text below has already been rewritten to these. They are listed so a stale r
 
 ### How to read the code blocks now
 
-1. **Tasks 1–5 and 7–11 carry code that was assembled, built, linted with `bin/custom-gcl` and run under `-race` in a scratch module on 2026-09-30: `0 issues.`** Transcribe it. If the lint gate reports a finding on transcribed code, that is a defect in this plan: fix the code to satisfy the linter, keep the behaviour, and say so in the report.
-2. **Task 6 is different.** Its two files are copied from DRAS, which has never been linted under this config, and the restructured result was not pre-verified. Its Step 7a lists every finding class measured on the DRAS originals and the resolution for each. The builder adapts the code until `task go:lint` reports `0 issues.`
+1. **Every task carries code that was assembled, built, linted with `bin/custom-gcl` and run under `-race` in a scratch module on 2026-09-30: `0 issues.` across all three packages, 54 tests green.** Transcribe it. If the lint gate reports a finding on transcribed code, that is a defect in this plan: fix the code to satisfy the linter, keep the behaviour, and say so in the report.
+2. **Task 6 works in two phases.** Its two files are copied from DRAS, which has never been linted under this config. Step 5's hunks reach a transport that is correct and tested; Step 7a then replaces `transport.go` with the lint-clean form, given in full, test-first for the one behaviour it adds.
 3. **Tests keep every assertion.** A builder may change *how* a test does something to satisfy a finding — `t.Context()`, `bytes.Equal`, `exec.CommandContext`, `http.NoBody`, closing a response body, a helper's parameter order — and must not change *what* it asserts: no deleted case, no loosened bound, no added skip, no renamed test.
 4. **Suppression.** A `//nolint` is allowed only where this plan names it, or for `errcheck` on a read-only `Close` or a best-effort drain (go-standards §4.4), always as `//nolint:<linter> // <why>`. For a tricorder rule the form is `//nolint:tricorder // <rule>: <why>`. Every `//nolint` a builder adds is listed in its report. **Nobody edits `.golangci.yml` or `.custom-gcl.yml` after Task 1, and nobody adds an exclusion.**
 5. **Counting tests.** The Baseline table counts `func Test` declarations. Count them with `grep -c '^--- PASS: Test'` over `go test -v` output; Task 4's fuzz target and Task 7's example print their own `--- PASS:` lines and are not in the table.
@@ -81,15 +84,16 @@ The text below has already been rewritten to these. They are listed so a stale r
 ### Measured, 2026-09-30
 
 - `golangci-lint custom` with the `path:` plugin builds `bin/custom-gcl` (v2.14.0 + tricorder) in 10.5 s; it clones golangci-lint over the network.
-- With Tasks 1–5 and 7–11 as written below: `bin/custom-gcl run . ./radarclient/...` → `0 issues.`; `go vet -tags integration` clean; `go test -race` green for the root package and for every `radarclient` test that does not depend on Task 6's table; `go mod tidy -diff` exit 0; `govulncheck` → `No vulnerabilities found.`; `FuzzDecodeMetadata` ran 1.8 M executions in 10 s with no failure.
-- `internal/httpretry` as copied from DRAS: 30 findings (Task 6 Step 7a).
+- With every task as written below: `bin/custom-gcl run . ./radarclient/... ./internal/...` → `0 issues.`; `go vet -tags integration` clean; `go test -race` green for all three packages, 54 `Test` functions; `go mod tidy -diff` exit 0; `govulncheck` → `No vulnerabilities found.`; `FuzzDecodeMetadata` ran 11.9 M executions in 30 s with no failure.
+- An independent reviewer then carried out Tasks 1–9, Task 10's Go half and Task 11 Steps 1–5 literally, one commit state at a time. That found what linting the assembled module could not: at Task 5's commit `GeoJSONOption` was named nowhere and `iface` reported it unused (fixed by Task 5's zero-value subtest), and Task 6's first split of `RoundTrip` stopped at 16.
+- `internal/httpretry` as copied from DRAS: 30 findings; after Step 3 and Step 5, the remainder are all in `transport.go` (Task 6 Step 7a).
 - go-tricorder is unpublished (no remote, no tags), so `.custom-gcl.yml` uses `path:` to the local checkout, as its README instructs until `v0.1.0` exists. That absolute path is machine-specific and is a follow-up to flip on publication.
 
 ### Follow-ups this amendment does not do
 
 - `.taskfiles/repo.yml` (hadolint, yamllint, actionlint) and a Python taskfile — the rest of the github-actions-align contract.
 - A repository `README.md` (go-standards §11.1); none exists today.
-- Replacing `.custom-gcl.yml`'s `path:` with `version: v0.1.0` once go-tricorder is published.
+- Replacing `.custom-gcl.yml`'s `path:` with `version: v0.1.0` once go-tricorder is published. Until then the gate is not pinned to a go-tricorder revision: `bin/custom-gcl` is built once per change to `.custom-gcl.yml` from whatever that checkout's HEAD is, and a later go-tricorder rule could report code that is clean today. Task 1 records the revision it built from.
 
 ---
 
@@ -159,12 +163,12 @@ Go test counts by task, cumulative, counted from the `func Test` declarations in
 | 3 | 4 | 11 |
 | 4 | 5 | 16 |
 | 5 | 5 | 21 |
-| 6 | 13 | 34 |
-| 7 | 16 | 50 |
-| 8 | 1 | 51 |
-| 9 | 1 | 52 |
-| 10 | 1 (+1 Python) | 53 |
-| 11 | 0 (1 more behind `//go:build integration`, so 54 declared, 53 run) | 53 |
+| 6 | 14 | 35 |
+| 7 | 16 | 51 |
+| 8 | 1 | 52 |
+| 9 | 1 | 53 |
+| 10 | 1 (+1 Python) | 54 |
+| 11 | 0 (1 more behind `//go:build integration`, so 55 declared, 54 run) | 54 |
 
 A *lower* count than the table is a stop; a higher one should be explained in the report. Count with `grep -c '^--- PASS: Test'`: Task 4's `FuzzDecodeMetadata` and Task 7's `ExampleClient_GeoJSON` print their own `--- PASS:` lines and are not in this table.
 
@@ -204,6 +208,7 @@ A *lower* count than the table is a stop; a higher one should be explained in th
 - Create: `.custom-gcl.yml`
 - Create: `.golangci.yml` (a copy of go-tricorder's baseline, one line changed)
 - Create: `.taskfiles/go.yml`
+- Create: `doc.go`
 - Create: `sites.go`
 - Create: `radarclient/doc.go`
 - Test: `sites_test.go`
@@ -258,6 +263,11 @@ Run: `rtk proxy sh -c "diff /Users/acaudill/Projects/github/go-tricorder/config/
 Expected: exactly one changed line, under `formatters.settings.goimports.local-prefixes` — `- github.com/jacaudi/go-tricorder` became `- github.com/jacaudi/radar`. `diff` exits 1 when files differ; that is the expected exit here. Any other difference means the copy was edited by hand: redo it.
 
 If `/Users/acaudill/Projects/github/go-tricorder/config/golangci.yml` does not exist, report BLOCKED. Do not write a linter config from memory.
+
+`path:` does not pin a revision of go-tricorder, so record which one this gate is built from.
+
+Run: `git -C /Users/acaudill/Projects/github/go-tricorder rev-parse --short HEAD`
+Expected: a short SHA. Put it in your report, together with whether `git -C /Users/acaudill/Projects/github/go-tricorder status --short` printed anything. Neither is a stop.
 
 - [ ] **Step 3: Create the Go taskfile**
 
@@ -388,7 +398,7 @@ Expected: FAIL — `undefined: loadSites` (and `undefined: siteTable` if the com
 
 - [ ] **Step 6: Write the implementation**
 
-Create `sites.go`:
+The package comment goes in its own file (go-standards §11.2). Create `doc.go`:
 
 ```go
 // Package radar embeds the WSR-88D site table and exposes lookups over it.
@@ -400,6 +410,12 @@ Create `sites.go`:
 // contain '.' or '..'"), so a radarclient/ package cannot embed it. package
 // radarclient in radarclient/ imports this package and re-exports NearestSite
 // and IsValidSite, so a consumer still imports exactly one package.
+package radar
+```
+
+Create `sites.go`:
+
+```go
 package radar
 
 import (
@@ -485,9 +501,6 @@ Create `radarclient/doc.go`:
 // Package radarclient is a Go client for the radar service's v1 wire
 // contract: GET /v1/scan/{site}, rendered as a PNG or as GeoJSON isobands,
 // under either the raw or the base64 encoding.
-//
-// The surface lands across later tasks; this file carries the package
-// comment and nothing else.
 package radarclient
 ```
 
@@ -595,7 +608,7 @@ ok  	github.com/jacaudi/radar	1.2s
 ?   	github.com/jacaudi/radar/radarclient	[no test files]
 ```
 
-`radarclient/doc.go` is a real `.go` file, so `./radarclient/...` matches a package that simply has no tests — `[no test files]`, not a "matched no packages" warning. If instead you see `lstat ./radarclient/: no such file or directory`, Step 8 was skipped.
+The timing varies, and reads `(cached)` if Step 7 already ran the same test. `radarclient/doc.go` is a real `.go` file, so `./radarclient/...` matches a package that simply has no tests — `[no test files]`, not a "matched no packages" warning. If instead you see `lstat ./radarclient/: no such file or directory`, Step 8 was skipped.
 
 Run: `task go:fmt:check`
 Expected: exit 0, no diff printed.
@@ -645,7 +658,7 @@ Expected: `bin/` and `.task/` do **not** appear — Step 9 ignored them.
 - [ ] **Step 15: Commit**
 
 ```bash
-git add go.mod .custom-gcl.yml .golangci.yml .taskfiles/go.yml sites.go sites_test.go radarclient/doc.go taskfile.yml .dockerignore .gitignore
+git add go.mod .custom-gcl.yml .golangci.yml .taskfiles/go.yml doc.go sites.go sites_test.go radarclient/doc.go taskfile.yml .dockerignore .gitignore
 git commit -m "feat(client): module skeleton, the embedded site table, the go-tricorder lint gate, and a two-language taskfile"
 ```
 
@@ -778,7 +791,7 @@ import (
 - [ ] **Step 2: Run the tests to verify they fail**
 
 Run: `go test .`
-Expected: FAIL to compile — `undefined: NearestSite`, `undefined: nearestIn`, `undefined: IsValidSite`, `undefined: haversineKM`, `undefined: loadSites` is NOT among them (Task 1 defined it).
+Expected: FAIL to compile — `undefined: NearestSite`, `undefined: nearestIn`, `undefined: IsValidSite`. `undefined: loadSites` is NOT among them (Task 1 defined it), and neither is `haversineKM`, which no test names.
 
 - [ ] **Step 3: Write the implementation**
 
@@ -1484,6 +1497,20 @@ func TestOptions_WritePresenceIntoTheQuery(t *testing.T) {
 			t.Errorf("min_dbz = %q, want 20", got)
 		}
 	})
+
+	t.Run("a zero-valued option writes nothing", func(t *testing.T) {
+		// Each concrete option type documents its zero value as a no-op.
+		q := url.Values{}
+		for _, opt := range []PNGOption{SharedOption{}, PNGOnlyOption{}} {
+			opt.applyPNG(q)
+		}
+		for _, opt := range []GeoJSONOption{SharedOption{}, GeoJSONOnlyOption{}} {
+			opt.applyGeoJSON(q)
+		}
+		if len(q) != 0 {
+			t.Errorf("query = %v, want empty", q)
+		}
+	})
 }
 
 func TestOptions_AbsentKeyWhenTheOptionIsNotCalled(t *testing.T) {
@@ -1746,6 +1773,7 @@ git commit -m "feat(client): functional options that write straight into url.Val
 **Kind:** rewrite — `internal/httpretry/transport.go` and `transport_test.go` are copied from `/Users/acaudill/Projects/github/dras/dras/internal/httpretry/` and then restructured. Both files are listed under `Files: Modify:` for the A/B comparison, with the DRAS originals as the comparator.
 
 **Files: Modify:** `internal/httpretry/transport.go` (copied from `dras/dras/internal/httpretry/transport.go`, 271 lines, then restructured) and `internal/httpretry/transport_test.go` (copied from the DRAS 380-line test file, then rewritten). Both are listed here rather than under Create because the A/B comparison treats the DRAS originals as the comparator.
+- Create: `internal/httpretry/doc.go` (Step 7a)
 - Modify: `.taskfiles/go.yml` (widen `GO_PKGS` and `GO_FMT_PATHS` — Step 2 below, after the directory exists)
 
 **Interfaces:**
@@ -1763,7 +1791,7 @@ First confirm the source is present and is the revision this task was written ag
 Run: `wc -l /Users/acaudill/Projects/github/dras/dras/internal/httpretry/*.go`
 Expected: `271` for `transport.go` and `380` for `transport_test.go`.
 
-**If that path does not exist, or is unreadable, or the line counts differ:** do NOT improvise a substitute and do NOT write the transport from scratch. Report `BLOCKED — the DRAS httpretry source is not at the expected path or has changed`, quoting what you found. Nothing has been edited at this point, so there is nothing to undo — which is why this step comes before the taskfile widening. The port's whole value is that it stays diffable against the original.
+**If that path does not exist, or is unreadable, or the line counts differ:** do NOT improvise a substitute and do NOT write the transport from scratch. Report `BLOCKED — the DRAS httpretry source is not at the expected path or has changed`, quoting what you found. Nothing has been edited at this point, so there is nothing to undo — which is why this step comes before the taskfile widening. The port's value is that its behaviour and its tests come from code already running in DRAS.
 
 Then:
 
@@ -1815,13 +1843,11 @@ Do **not** run `task go:lint` yet: the files copied from DRAS have never been li
 
 - [ ] **Step 3: Write the failing test for the table**
 
-Replace the whole of `internal/httpretry/transport_test.go` with the content below. This is the copied file with every `MaxAttempts:` line deleted, two tests rewritten, one renamed, and two new tests added. Write it out in full rather than editing hunk by hunk.
+Replace the whole of `internal/httpretry/transport_test.go` with the content below. This is the copied file with every `MaxAttempts:` line deleted, two tests rewritten, one renamed, two new tests added, and the gate's findings on the DRAS original (parameter order, `http.NoBody`, unclosed responses) already resolved. Write it out in full rather than editing hunk by hunk.
 
-Note the `defer func() { _ = resp.Body.Close() }()` form throughout. The
-baseline excludes `errcheck` for `_test.go` files, so this is a style choice
-rather than a lint requirement here; keep it as written. This file was NOT
-pre-verified against the gate — Step 7a lists what the linter will say about it
-(`newRequest`'s parameter order, `http.NoBody`, three discarded responses).
+This file passes the lint gate as written: the helper takes `ctx` first, every
+request carries `http.NoBody`, and a test that only inspects the error still
+closes a response if one came back.
 
 ```go
 package httpretry
@@ -1869,9 +1895,9 @@ func (f *fakeTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	}, nil
 }
 
-func newRequest(t *testing.T, ctx context.Context) *http.Request {
+func newRequest(ctx context.Context, t *testing.T) *http.Request {
 	t.Helper()
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://example.test/x", nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://example.test/x", http.NoBody)
 	if err != nil {
 		t.Fatalf("NewRequest: %v", err)
 	}
@@ -1949,7 +1975,7 @@ func TestRoundTrip_MixedSequencesUseTheBudgetOfTheLastResponse(t *testing.T) {
 				scripted[i] = roundTripResult{statusCode: s}
 			}
 			stub := &fakeTransport{scripted: scripted}
-			resp, err := fast(stub).RoundTrip(newRequest(t, t.Context()))
+			resp, err := fast(stub).RoundTrip(newRequest(t.Context(), t))
 			if err != nil {
 				t.Fatalf("unexpected error: %v", err)
 			}
@@ -1968,7 +1994,7 @@ func TestRoundTrip_SuccessOnFirstAttempt(t *testing.T) {
 	stub := &fakeTransport{scripted: []roundTripResult{
 		{statusCode: 200, body: "ok"},
 	}}
-	resp, err := fast(stub).RoundTrip(newRequest(t, t.Context()))
+	resp, err := fast(stub).RoundTrip(newRequest(t.Context(), t))
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -1981,17 +2007,16 @@ func TestRoundTrip_SuccessOnFirstAttempt(t *testing.T) {
 	}
 }
 
-// REWRITTEN from DRAS's TestRoundTrip_RetriesOn5xxThenSucceeds, which
-// scripted [503, 502, 200] and expected 3 calls. Under this table a 502 is
-// terminal and a 503 allows only one retry, so that sequence now stops at
-// the 502 — the old test encoded the stock policy this port abandons.
+// A 500 is retried within the table's budget. The script is all-500 on
+// purpose: [503, 502, 200] would stop at the 502, because a 502 is terminal
+// and a 503 allows only one retry.
 func TestRoundTrip_RetriesOn500ThenSucceeds(t *testing.T) {
 	stub := &fakeTransport{scripted: []roundTripResult{
 		{statusCode: 500, body: "internal"},
 		{statusCode: 500, body: "internal"},
 		{statusCode: 200, body: "ok"},
 	}}
-	resp, err := fast(stub).RoundTrip(newRequest(t, t.Context()))
+	resp, err := fast(stub).RoundTrip(newRequest(t.Context(), t))
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -2004,14 +2029,13 @@ func TestRoundTrip_RetriesOn500ThenSucceeds(t *testing.T) {
 	}
 }
 
-// REWRITTEN from DRAS's TestRoundTrip_GivesUpAfterMaxAttempts, which set
-// MaxAttempts: 3 — a field this port removes. The budget now comes from the
-// table: 500 allows 4 attempts.
+// The budget comes from the table, not from a field: 500 allows 4 attempts,
+// and the last response is what the caller sees.
 func TestRoundTrip_GivesUpAfterTheTableBudget(t *testing.T) {
 	stub := &fakeTransport{scripted: []roundTripResult{
 		{statusCode: 500}, {statusCode: 500}, {statusCode: 500}, {statusCode: 500},
 	}}
-	resp, err := fast(stub).RoundTrip(newRequest(t, t.Context()))
+	resp, err := fast(stub).RoundTrip(newRequest(t.Context(), t))
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -2031,7 +2055,7 @@ func TestRoundTrip_RetriesOnNetworkErrorThenSucceeds(t *testing.T) {
 		{err: netErr},
 		{statusCode: 200, body: "ok"},
 	}}
-	resp, err := fast(stub).RoundTrip(newRequest(t, t.Context()))
+	resp, err := fast(stub).RoundTrip(newRequest(t.Context(), t))
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -2048,7 +2072,7 @@ func TestRoundTrip_DoesNotRetryOn4xx(t *testing.T) {
 	stub := &fakeTransport{scripted: []roundTripResult{
 		{statusCode: 404, body: "not found"},
 	}}
-	resp, err := fast(stub).RoundTrip(newRequest(t, t.Context()))
+	resp, err := fast(stub).RoundTrip(newRequest(t.Context(), t))
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -2075,7 +2099,10 @@ func TestRoundTrip_HonorsContextCancellation(t *testing.T) {
 		time.Sleep(20 * time.Millisecond)
 		cancel()
 	}()
-	_, err := tr.RoundTrip(newRequest(t, ctx))
+	resp, err := tr.RoundTrip(newRequest(ctx, t))
+	if resp != nil {
+		defer func() { _ = resp.Body.Close() }()
+	}
 	if !errors.Is(err, context.Canceled) {
 		t.Errorf("expected context.Canceled, got %v", err)
 	}
@@ -2109,7 +2136,7 @@ func TestRoundTrip_PerAttemptTimeoutRetriesAfterSlowAttempt(t *testing.T) {
 		MaxBackoff:        5 * time.Millisecond,
 		PerAttemptTimeout: 50 * time.Millisecond,
 	}}
-	req, _ := http.NewRequestWithContext(t.Context(), http.MethodGet, srv.URL, nil)
+	req, _ := http.NewRequestWithContext(t.Context(), http.MethodGet, srv.URL, http.NoBody)
 	start := time.Now()
 	resp, err := client.Do(req)
 	if err != nil {
@@ -2128,9 +2155,8 @@ func TestRoundTrip_PerAttemptTimeoutRetriesAfterSlowAttempt(t *testing.T) {
 	}
 }
 
-// RENAMED from TestRoundTrip_PerAttemptTimeoutGivesUpAfterMaxAttempts: the
-// field it named no longer exists. A per-attempt deadline surfaces as a
-// network error, which the table gives 4 attempts.
+// A per-attempt deadline surfaces as a network error, which the table gives
+// 4 attempts.
 func TestRoundTrip_PerAttemptTimeoutGivesUpAfterTheBudget(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
 		<-r.Context().Done()
@@ -2143,8 +2169,11 @@ func TestRoundTrip_PerAttemptTimeoutGivesUpAfterTheBudget(t *testing.T) {
 		MaxBackoff:        5 * time.Millisecond,
 		PerAttemptTimeout: 30 * time.Millisecond,
 	}}
-	req, _ := http.NewRequestWithContext(t.Context(), http.MethodGet, srv.URL, nil)
-	_, err := client.Do(req)
+	req, _ := http.NewRequestWithContext(t.Context(), http.MethodGet, srv.URL, http.NoBody)
+	resp, err := client.Do(req)
+	if resp != nil {
+		defer func() { _ = resp.Body.Close() }()
+	}
 	if err == nil {
 		t.Fatal("expected error after all attempts time out")
 	}
@@ -2166,7 +2195,7 @@ func TestRoundTrip_PerAttemptTimeoutBodyReadableAfterReturn(t *testing.T) {
 		MaxBackoff:        5 * time.Millisecond,
 		PerAttemptTimeout: 1 * time.Second,
 	}
-	req, _ := http.NewRequestWithContext(t.Context(), http.MethodGet, srv.URL, nil)
+	req, _ := http.NewRequestWithContext(t.Context(), http.MethodGet, srv.URL, http.NoBody)
 	resp, err := tr.RoundTrip(req)
 	if err != nil {
 		t.Fatalf("RoundTrip: %v", err)
@@ -2198,7 +2227,10 @@ func TestRoundTrip_ParentCancelStopsRetriesNotPerAttempt(t *testing.T) {
 		time.Sleep(20 * time.Millisecond)
 		cancel()
 	}()
-	_, err := tr.RoundTrip(newRequest(t, ctx))
+	resp, err := tr.RoundTrip(newRequest(ctx, t))
+	if resp != nil {
+		defer func() { _ = resp.Body.Close() }()
+	}
 	if !errors.Is(err, context.Canceled) {
 		t.Errorf("expected context.Canceled, got %v", err)
 	}
@@ -2238,7 +2270,7 @@ func TestRoundTrip_EndToEndRecoversAlternatingFailures(t *testing.T) {
 		},
 		Timeout: 2 * time.Second,
 	}
-	req, _ := http.NewRequestWithContext(t.Context(), http.MethodGet, srv.URL, nil)
+	req, _ := http.NewRequestWithContext(t.Context(), http.MethodGet, srv.URL, http.NoBody)
 	resp, err := client.Do(req)
 	if err != nil {
 		t.Fatalf("Do: %v", err)
@@ -2407,33 +2439,350 @@ Expected: **no matches at all**, including inside comments — step 5(a)'s repla
 
 - [ ] **Step 7a: Bring the port up to the lint gate**
 
-Steps 3–7 produce a transport that is correct and tested. It is not yet lint-clean: DRAS ships no linter config, and this is the one task whose code was not pre-verified against the gate.
+Steps 3–7 produce a transport that is correct and tested, but not lint-clean: DRAS ships no linter config. Step 3's test file already passes the gate; `transport.go` does not.
 
 Run: `task go:lint`
-Expected at this point: findings, all under `internal/httpretry/`. Fix every one **in the code**, re-running `go test -race ./internal/...` after each change so the thirteen tests stay green. The classes measured on the DRAS originals on 2026-09-30, and the resolution for each:
+Expected: findings, all in `internal/httpretry/transport.go` — `gocyclo` on `RoundTrip` (19; the limit is 15), `errcheck` on the discarded `Close` and `io.Copy` results, `modernize` (`min`), `embeddedstructfieldcheck`. Do not fix them one by one: this step replaces the file with the form below, which was linted and run under `-race` on 2026-09-30.
 
-| Linter | Where | Resolution |
-|---|---|---|
-| `gocyclo` | `RoundTrip` (23; the limit is 15) | Split it into unexported helpers in the same file. Suggested seams: one helper that runs a **single attempt** (derives the per-attempt context, calls `Base.RoundTrip`, returns the response, the error and the cancel func), and one that **waits out the backoff** (computes `backoffFor`, sleeps on a timer, returns `ctx.Err()` if the parent context ends first). `RoundTrip` keeps the loop, the parent-cancel check and the `attemptsFor` terminal condition. Change no behaviour: same attempts, same backoff, same errors, same cancel-on-close. Each helper gets a doc comment. Do not add a field, a parameter that only one call site passes, or an exported name |
-| `errcheck` | `req.Body.Close()`, and `drainAndClose`'s `io.Copy` and `resp.Body.Close()` | These are a read-only close and a best-effort drain. Use go-standards §4.4's form: drop the `_ =` and write `//nolint:errcheck // <why>` on the line — `// read-only` for a close, `// best-effort drain; only connection reuse depends on it` for the copy |
-| `sloglint` ×2 | the `slog.Debug` block | Already deleted by Step 5(e) |
-| `gosec` G404 | the jitter line | Already suppressed by Step 5(h). The comment must stay in the `//nolint:gosec // G404: …` form |
-| `modernize` | two `if` clamps | Use the builtins `min` / `max` (Go 1.21, within the `go 1.25` ceiling) |
-| `embeddedstructfieldcheck` | the cancel-on-close body wrapper | Put one empty line between the embedded field and the regular fields |
-| `revive` `context-as-argument` | the test helper `newRequest(t, ctx)` | `ctx` goes first: `newRequest(ctx context.Context, t *testing.T)`, and update every call site. `thelper` accepts a `context.Context` ahead of `t` |
-| `gocritic` `httpNoBody` | `http.NewRequestWithContext(..., nil)` in the tests | Pass `http.NoBody` |
-| `bodyclose` | tests that discard the response: `_, err := tr.RoundTrip(...)`, `_, err := client.Do(req)` | Keep the response and close it when it is non-nil: `resp, err := …; if resp != nil { defer func() { _ = resp.Body.Close() }() }`. The assertions on `err` are unchanged |
-| `usetesting` | `context.Background()` in tests | Already `t.Context()` in Step 3's file |
-| `godoclint` / `revive` `exported` | any exported name without a doc comment | Add one, starting with the name |
-| `godot` | a top-level comment not ending in a period | Add the period |
+The replacement also changes one behaviour, so that comes test-first. Every request this module makes now carries `http.NoBody` rather than a nil body (the gate's `httpNoBody` rule), and the DRAS code buffers any non-nil body — which would replace `http.NoBody` with a reader and hide from `net/http` that the request is replayable.
 
-Anything not in this table: read the message, fix the code, and name the linter and the fix in the report. If a finding cannot be fixed without changing behaviour or without a `//nolint` this table does not grant, **stop and report BLOCKED** with the finding's text.
+Append to `internal/httpretry/transport_test.go`:
+
+```go
+// roundTripFunc adapts a function to http.RoundTripper.
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(req *http.Request) (*http.Response, error) { return f(req) }
+
+// http.NoBody must reach the base transport as http.NoBody. Buffering it
+// would hand net/http a non-nil body with no GetBody, which switches off the
+// standard library's transparent retry on a stale keep-alive connection and
+// spends one of this transport's attempts instead.
+func TestRoundTrip_NoBodyIsNotBuffered(t *testing.T) {
+	var seen io.ReadCloser
+	base := roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		seen = req.Body
+		return &http.Response{
+			StatusCode: http.StatusOK,
+			Body:       io.NopCloser(strings.NewReader("ok")),
+			Header:     make(http.Header),
+			Request:    req,
+		}, nil
+	})
+	resp, err := fast(base).RoundTrip(newRequest(t.Context(), t))
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if seen != http.NoBody {
+		t.Errorf("base transport saw body %T, want http.NoBody untouched", seen)
+	}
+}
+```
+
+Run: `go test ./internal/... -run TestRoundTrip_NoBodyIsNotBuffered`
+Expected: FAIL — `base transport saw body io.nopCloserWriterTo, want http.NoBody untouched`.
+
+The package comment moves to its own file (go-standards §11.2). Create `internal/httpretry/doc.go`:
+
+```go
+// Package httpretry provides an http.RoundTripper that retries transient
+// failures with exponential backoff and jitter, on a per-status attempt
+// budget.
+//
+// It is a port of dras/internal/httpretry, restructured: DRAS carried a
+// single global attempt cap, which cannot express "503 queue_full gets 2
+// attempts and 500 internal gets 4". attemptsFor is the table; the loop's
+// terminal condition reads it. See the design's §6.1 and §6.2.
+//
+// All requests this module makes are GETs; retrying GETs is always safe.
+package httpretry
+```
+
+Then replace the whole of `internal/httpretry/transport.go` with:
+
+```go
+package httpretry
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"io"
+	"math/rand/v2"
+	"net/http"
+	"strconv"
+	"time"
+)
+
+// Transport wraps a base http.RoundTripper with bounded retry-with-backoff
+// for transient failures. Retries are GET-safe (network error, 5xx, 408,
+// 429). Non-transient failures (4xx other than 408/429) and successes are
+// returned immediately.
+type Transport struct {
+	// Base is the underlying transport. Defaults to http.DefaultTransport.
+	Base http.RoundTripper
+
+	// InitialBackoff is the wait before the first retry. Subsequent retries
+	// double the wait up to MaxBackoff. Defaults to 1s.
+	InitialBackoff time.Duration
+
+	// MaxBackoff caps the per-retry wait. Defaults to 30s.
+	MaxBackoff time.Duration
+
+	// PerAttemptTimeout, if > 0, bounds each individual request attempt.
+	// Each attempt's context is derived from the parent request context
+	// with this deadline; on expiry the attempt fails with
+	// context.DeadlineExceeded and the retry loop tries again. The overall
+	// budget is therefore PerAttemptTimeout * attemptsFor(...) + total backoff,
+	// rather than one shared deadline. This is the standard fix for
+	// "Client.Timeout exceeded while awaiting headers" — a single slow
+	// attempt can no longer starve subsequent attempts of budget.
+	//
+	// Set this instead of http.Client.Timeout: the latter applies a single
+	// deadline to the entire round-trip including all retries, which
+	// defeats the retry loop when an individual attempt is slow.
+	PerAttemptTimeout time.Duration
+}
+
+// RoundTrip executes req with retry-on-transient-failure. The request body
+// is buffered up front so it can be replayed on each attempt. Context
+// cancellation aborts the retry loop immediately.
+//
+// When PerAttemptTimeout > 0, each attempt runs under its own derived
+// context with that deadline. The returned response's Body wraps the
+// per-attempt cancel so closing the body releases the timer; callers must
+// close the body as usual.
+func (t *Transport) RoundTrip(req *http.Request) (*http.Response, error) {
+	base := t.Base
+	if base == nil {
+		base = http.DefaultTransport
+	}
+	initial := t.InitialBackoff
+	if initial <= 0 {
+		initial = 1 * time.Second
+	}
+	maxBackoff := t.MaxBackoff
+	if maxBackoff <= 0 {
+		maxBackoff = 30 * time.Second
+	}
+
+	// Buffer the body so we can reset it on each attempt.
+	bodyBytes, err := bufferBody(req)
+	if err != nil {
+		return nil, err
+	}
+
+	for attempt := 1; ; attempt++ {
+		// Bail before issuing if the parent context is already done.
+		if err := req.Context().Err(); err != nil {
+			return nil, err
+		}
+
+		resp, cancel, lastErr := t.attempt(base, req, bodyBytes)
+
+		// Parent-context cancellation must not be retried — the caller
+		// gave up. Per-attempt deadlines are retryable (treated as a
+		// transient slow attempt) and fall through to the attempt table.
+		if pErr := req.Context().Err(); pErr != nil {
+			drainAndClose(resp)
+			if cancel != nil {
+				cancel()
+			}
+			return nil, pErr
+		}
+
+		// The budget is read from the response that JUST arrived: after
+		// attempt n with response r, retry iff n < attemptsFor(r). A 503 at
+		// attempt >= 2 therefore always terminates.
+		isLast := attempt >= attemptsFor(resp, lastErr)
+		if isLast {
+			// Terminal: success, non-transient error, or out of attempts.
+			// Wrap the body so closing it releases the per-attempt
+			// context timer; callers already close response bodies.
+			if resp != nil && cancel != nil {
+				resp.Body = &cancelOnClose{ReadCloser: resp.Body, cancel: cancel}
+			} else if cancel != nil {
+				cancel()
+			}
+			return resp, lastErr
+		}
+
+		// Compute wait before next attempt; honor Retry-After if present.
+		wait := backoffFor(attempt, initial, maxBackoff, resp)
+
+		// Drain and close any previous response body so the connection
+		// can be reused, then release the per-attempt context.
+		drainAndClose(resp)
+		if cancel != nil {
+			cancel()
+		}
+
+		if err := sleep(req.Context(), wait); err != nil {
+			return nil, err
+		}
+	}
+}
+
+// attempt issues one request. When PerAttemptTimeout is set the attempt gets
+// its own deadline, derived from the parent request context; otherwise the
+// parent context is reused and the returned cancel func is nil.
+func (t *Transport) attempt(base http.RoundTripper, req *http.Request, bodyBytes []byte) (*http.Response, context.CancelFunc, error) {
+	attemptReq := req
+	var cancel context.CancelFunc
+	if t.PerAttemptTimeout > 0 {
+		var attemptCtx context.Context
+		attemptCtx, cancel = context.WithTimeout(req.Context(), t.PerAttemptTimeout)
+		attemptReq = req.WithContext(attemptCtx)
+	}
+	if bodyBytes != nil {
+		attemptReq.Body = io.NopCloser(bytes.NewReader(bodyBytes))
+	}
+	resp, err := base.RoundTrip(attemptReq)
+	return resp, cancel, err
+}
+
+// sleep waits out the backoff, returning ctx.Err() if the parent context
+// ends first.
+func sleep(ctx context.Context, wait time.Duration) error {
+	timer := time.NewTimer(wait)
+	select {
+	case <-timer.C:
+		return nil
+	case <-ctx.Done():
+		timer.Stop()
+		return ctx.Err()
+	}
+}
+
+// drainAndClose discards and closes a response body, ignoring errors. The
+// drain lets the underlying connection return to the pool for reuse.
+func drainAndClose(resp *http.Response) {
+	if resp == nil || resp.Body == nil {
+		return
+	}
+	io.Copy(io.Discard, resp.Body) //nolint:errcheck // best-effort drain; only connection reuse depends on it
+	resp.Body.Close()              //nolint:errcheck // read-only
+}
+
+// cancelOnClose wraps a response body so that Close() also cancels the
+// per-attempt context. The caller's normal "defer resp.Body.Close()" then
+// releases the timer; without this the timer would leak until it fires
+// (bounded by PerAttemptTimeout but still ugly).
+type cancelOnClose struct {
+	io.ReadCloser
+
+	cancel context.CancelFunc
+}
+
+func (c *cancelOnClose) Close() error {
+	err := c.ReadCloser.Close()
+	c.cancel()
+	return err
+}
+
+// attemptsFor returns the TOTAL number of attempts permitted for the
+// (resp, err) pair just received, INCLUDING the attempt that produced it.
+// 1 means "do not retry". This is the design's §6.2 table, keyed on status
+// alone so the transport never parses a body.
+func attemptsFor(resp *http.Response, err error) int {
+	if err != nil {
+		// Network errors (connection refused, EOF, DNS failure, a
+		// per-attempt deadline) all surface as non-nil err and are
+		// transient. ErrSchemeMismatch is deterministic.
+		if errors.Is(err, http.ErrSchemeMismatch) {
+			return 1
+		}
+		return 4
+	}
+	if resp == nil {
+		return 1
+	}
+	switch resp.StatusCode {
+	case http.StatusRequestTimeout, // 408 — transient
+		http.StatusTooManyRequests,     // 429 — transient
+		http.StatusInternalServerError: // 500 internal
+		// 500 is NOT uniformly transient: "internal" also covers an
+		// oversized payload (service.py:161-163) and an unparseable
+		// volume stamp. 4 attempts is the parent design's settled number,
+		// kept because genuinely transient S3 and render-resource
+		// failures share the code and a status-only transport cannot
+		// separate them without body sniffing. A cost accepted with open
+		// eyes.
+		return 4
+	case http.StatusServiceUnavailable: // 503 queue_full
+		// 2, not 4. Four attempts against RENDER_QUEUE_TIMEOUT=10 is
+		// 4x10 + 3x2 ~= 46s, which defeats the service's fail-fast
+		// contract. A 503 from an ingress is not queue_full and also gets
+		// 2 — the conservative direction.
+		return 2
+	}
+	// The default row. Everything not named above is deterministic from
+	// this client's point of view: 400 (unknown_site, unsupported), 404
+	// (no_recent_scan), 502 (decode_failed — DISCOVERY_TTL_SECONDS=30 pins
+	// the same ScanRef, so an immediate retry replays the same failing
+	// bytes), 504 (an ingress emits it when its upstream timeout is
+	// shorter than a 10-16s render; retrying re-renders a scan that is
+	// very likely still rendering), every 3xx, 401, 403, 501, 505, and
+	// every 2xx.
+	return 1
+}
+
+// backoffFor returns the wait duration before retry attempt+1. Honors a
+// Retry-After response header (in seconds) when present. Otherwise uses
+// exponential backoff with full jitter capped at maxBackoff.
+func backoffFor(attempt int, initial, maxBackoff time.Duration, resp *http.Response) time.Duration {
+	if resp != nil {
+		if ra := resp.Header.Get("Retry-After"); ra != "" {
+			if secs, err := strconv.Atoi(ra); err == nil && secs >= 0 {
+				return min(time.Duration(secs)*time.Second, maxBackoff)
+			}
+		}
+	}
+	// Exponential: initial, 2*initial, 4*initial, ... capped at max.
+	d := initial << (attempt - 1)
+	if d <= 0 || d > maxBackoff {
+		d = maxBackoff
+	}
+	// Full-jitter (AWS-style): pick uniform in [0, d). This avoids the
+	// thundering-herd pattern where every client retries at exactly the
+	// same multiple of the backoff base.
+	jitterNs := rand.Int64N(int64(d)) //nolint:gosec // G404: backoff jitter, not crypto
+	return time.Duration(jitterNs)
+}
+
+// bufferBody reads and closes the request body so it can be replayed on each
+// attempt. A request with no body — nil or http.NoBody — yields nil and is
+// left untouched: replacing http.NoBody with a reader would hide from
+// net/http that the request is replayable.
+func bufferBody(req *http.Request) ([]byte, error) {
+	if req.Body == nil || req.Body == http.NoBody {
+		return nil, nil
+	}
+	bodyBytes, err := io.ReadAll(req.Body)
+	req.Body.Close() //nolint:errcheck // read-only
+	if err != nil {
+		return nil, err
+	}
+	return bodyBytes, nil
+}
+```
+
+What this changes relative to Step 5's result, so the diff against DRAS stays explicable:
+
+- `RoundTrip` keeps the loop, the parent-cancel check and the `attemptsFor` terminal condition. Three blocks move out of it unchanged: `bufferBody` (the up-front body read), `attempt` (one request under its per-attempt deadline) and `sleep` (the backoff wait). That takes its complexity from 19 to 15.
+- `bufferBody` leaves `http.NoBody` alone — the one behaviour change, covered by the test above.
+- The three discarded results use go-standards §4.4's form, `//nolint:errcheck // <why>`, instead of `_ =`.
+- `backoffFor` clamps with the builtin `min`; `cancelOnClose` has an empty line after its embedded field; the package comment is in `doc.go`.
+
+Run: `go test -race -v ./internal/... 2>&1 | grep -c '^--- PASS: Test'`
+Expected: `14` — Step 6's thirteen plus `TestRoundTrip_NoBodyIsNotBuffered`.
 
 Run: `task go:lint`
 Expected: `0 issues.`
 
-Run: `go test -race -v ./internal/... 2>&1 | grep -c '^--- PASS: Test'`
-Expected: `13` — the same thirteen as Step 6, none renamed, none removed.
+Run Step 7's `grep` again.
+Expected: still no matches.
 
 - [ ] **Step 8: Verify lint and the whole suite**
 
@@ -2441,7 +2790,7 @@ Run: `task go:lint`
 Expected: exit 0, no findings.
 
 Run: `task go:test`
-Expected: `ok` for all three packages, 34 Go tests total (2 + 5 in `radar`, 14 in `radarclient`, 13 in `httpretry`).
+Expected: `ok` for all three packages, 35 Go tests total (2 + 5 in `radar`, 14 in `radarclient`, 14 in `httpretry`).
 
 - [ ] **Step 9: Commit**
 
@@ -3017,7 +3366,7 @@ func TestReExports_MatchTheRootPackage(t *testing.T) {
 - [ ] **Step 3: Run the tests to verify they fail**
 
 Run: `go test ./radarclient/...`
-Expected: FAIL — `undefined: New`, `undefined: Config`, `undefined: Client`, `undefined: DefaultTimeout`, `undefined: IsValidSite`.
+Expected: FAIL to compile — `undefined:` errors naming symbols this task introduces (`New`, `Config`, `Client`, `DefaultTimeout`, `IsValidSite`, `NormalizeSite`, `NearestSite`). The compiler prints the first few and then `too many errors`; which ones it prints varies.
 
 - [ ] **Step 4: Write the site re-exports**
 
@@ -3714,11 +4063,11 @@ import (
 )
 
 func mustNotCompile(c *radarclient.Client) {
-	// WithRangeKM is a PNGOption. GeoJSON takes GeoJSONOption. The compiler
+	// WithRangeKM returns a PNGOnlyOption. GeoJSON takes GeoJSONOption. The compiler
 	// must reject this:
-	//   cannot use radarclient.WithRangeKM(230) (value of interface type
-	//   radarclient.PNGOption) as radarclient.GeoJSONOption value in
-	//   argument to c.GeoJSON: radarclient.PNGOption does not implement
+	//   cannot use radarclient.WithRangeKM(230) (value of struct type
+	//   radarclient.PNGOnlyOption) as radarclient.GeoJSONOption value in
+	//   argument to c.GeoJSON: radarclient.PNGOnlyOption does not implement
 	//   radarclient.GeoJSONOption (missing method applyGeoJSON)
 	_, _ = c.GeoJSON(context.Background(), "TLX", radarclient.WithRangeKM(230))
 }
@@ -3948,6 +4297,7 @@ git commit -m "test: pin the metadata envelope contract with a fixture both suit
 **Files:**
 - Create: `radarclient/client_integration_test.go`
 - Modify: `taskfile.yml` (add `smoke:client`, wire it into `smoke`)
+- Modify: `.taskfiles/go.yml` (add `test-integration`)
 - Modify: `.claude/CLAUDE.md` (Step 7a)
 
 **Interfaces:**
@@ -4146,7 +4496,7 @@ Expected: exit 0.
 
 A test that skips is not a test. Point it at a port with nothing listening and confirm it FAILS rather than skipping or passing:
 
-Run: `RADAR_BASE_URL=http://127.0.0.1:9 RADAR_SITE=KSGF go test -tags integration -count=1 -timeout 2m -run TestIntegration ./radarclient/...`
+Run: `RADAR_BASE_URL=http://127.0.0.1:9 RADAR_SITE=KSGF go test -tags integration -count=1 -v -timeout 2m -run TestIntegration ./radarclient/...`
 Expected: FAIL in roughly 15 seconds. **Four of the five subtests fail**, each reporting a dial failure such as `PNG: radar GET /v1/scan/KSGF: dial tcp 127.0.0.1:9: connect: connection refused` (a network error gets 4 attempts, hence the ~15s). The fifth, `the local allowlist guard still fires`, **passes** — correctly, because it never leaves the process. A mixed result is the right red state here, not a wrong one. Port 9 is `discard`: reserved, and never listening.
 
 Run: `go test -tags integration -count=1 -v -run TestIntegration ./radarclient/...`
@@ -4154,7 +4504,24 @@ Expected: `ok`, with `--- SKIP` and `RADAR_BASE_URL is unset; run via task smoke
 
 - [ ] **Step 5: Add the taskfile leg**
 
-Edit `taskfile.yml`. Add this task after `smoke:wire`:
+go-standards §8.1: a repository with integration tests has a `test-integration` task in `.taskfiles/go.yml`. Edit `.taskfiles/go.yml`, adding this task directly after `test:`:
+
+```yaml
+  test-integration:
+    desc: Run the integration tests against the service at RADAR_BASE_URL
+    cmds:
+      # Reads RADAR_BASE_URL and RADAR_SITE from the environment; the test
+      # skips without them. -timeout bounds the whole LEG, and go test's 10m
+      # default is not enough: five subtests make six network calls between
+      # them, and a single pathological call is 4 attempts at the 180s
+      # per-attempt deadline plus backoff (~12 minutes). 15m is a backstop
+      # against a hung container, not a budget anyone should reach.
+      - go test -tags integration -count=1 -v -timeout 15m -run TestIntegration ./radarclient/...
+```
+
+It is deliberately not part of `go:ci`: it needs a running service.
+
+Then edit `taskfile.yml`. Add this task after `smoke:wire`:
 
 ```yaml
   smoke:client:
@@ -4171,12 +4538,10 @@ Edit `taskfile.yml`. Add this task after `smoke:wire`:
       - |
         set -e
         echo "== client =="
-        # -timeout bounds the whole LEG, and go test's 10m default is not
-        # enough: five subtests make six network calls between them, and a
-        # single pathological call is 4 attempts at the 180s per-attempt
-        # deadline plus backoff (~12 minutes). 15m is a backstop against a
-        # hung container, not a budget anyone should reach.
-        go test -tags integration -count=1 -v -timeout 15m -run TestIntegration ./radarclient/...
+        # A shell call, not `- task: go:test-integration`: a task invoked that
+        # way does not inherit this task's env (measured), and the test would
+        # skip.
+        task go:test-integration
 ```
 
 Then add the leg to the `smoke` task's command list, between `smoke:wire` and `smoke:viewer`:
@@ -4274,11 +4639,13 @@ onto a map" (re-wrap the paragraph at the file's existing width). Then change "T
    unsupported` decoded into `ErrUnsupported`, and the local site guard
 ```
 
-so the viewer check becomes 10 and the 500-pixel check becomes 11. In the paragraph that follows, "Check 10 is the one that matters" becomes "Check 11 is the one that matters", and "1–9 all pass" becomes "1–10 all pass".
+so the viewer check becomes 10 and the 500-pixel check becomes 11. In the paragraph that follows, "Check 10 is the one that matters" becomes "Check 11 is the one that matters", and "1–9 all pass" becomes "1–10 all pass" (in the file that phrase is split across a line break: `1–9` ends one line and `all pass` begins the next).
 
-5. **Not yet built** — delete the clause `The Go client module (`github.com/jacaudi/radar/client`) that both parents import, ` so the sentence begins `OTLP metric push and traces …`.
+5. **Unit tests** — in the sentence that begins `` `service/tests/`, 28 modules. ``, change `28 modules` to `29 modules`: Task 10 added `test_metadata_contract.py`.
 
-Run: `grep -nE "radar/client[^a-z]|Ten checks|Check 10 is" .claude/CLAUDE.md`
+6. **Not yet built** — delete the clause `The Go client module (`github.com/jacaudi/radar/client`) that both parents import, ` so the sentence begins `OTLP metric push and traces …`.
+
+Run: `grep -nE "radar/client[^a-z]|Ten checks|Check 10 is|28 modules" .claude/CLAUDE.md`
 Expected: no matches.
 
 - [ ] **Step 8: Final gate**
@@ -4298,7 +4665,7 @@ Expected: no output — every Go file is already formatted. The scope matters: `
 - [ ] **Step 9: Commit**
 
 ```bash
-git add radarclient/client_integration_test.go taskfile.yml .claude/CLAUDE.md
+git add radarclient/client_integration_test.go taskfile.yml .taskfiles/go.yml .claude/CLAUDE.md
 git commit -m "test(client): an integration leg on task smoke, against the real container"
 ```
 
@@ -4306,8 +4673,8 @@ git commit -m "test(client): an integration leg on task smoke, against the real 
 
 ## Self-review notes
 
-**Amended 2026-09-30.** See "Amendment 2026-09-30" at the top: the lint gate is go-tricorder's baseline, the client directory is `radarclient/`, option constructors return concrete types, and Tasks 1–5 and 7–11 were re-verified at `0 issues.` in a scratch module. Task 6 is adapted by its builder (Step 7a).
+**Amended 2026-09-30.** See "Amendment 2026-09-30" at the top: the lint gate is go-tricorder's baseline, the client directory is `radarclient/`, option constructors return concrete types, and every task's code was re-verified at `0 issues.` in a scratch module and then executed task by task by an independent reviewer.
 
-**Spec coverage.** §2 layout → Tasks 1, 3-7; §2.1 embed → Task 1; §2.2's `.dockerignore` → Task 1 Step 12 (the module-zip size and the shared-tag policy stay follow-ups, as §11 says); §3 surface → Task 7; §3.1 validation → Task 7; §3.2 the 60s default → Task 7; §3.3 the three departures → Task 7 (`Scan.Data` as `[]byte`, `Transport` not `HTTPClient`, no `MediaType` field); §4 options → Task 5; §4.1 mechanism → Task 5; §4.2 no client-side ranges → Global Constraint 11; §4.3 `center` in / `view` out → Task 5 and Global Constraint 12; §5 errors → Tasks 3 and 7; §5.2 decode order → Task 7; §5.3 transport faults → Task 7; §5.4 the local guard → Task 7; §6.1 the port → Task 6; §6.2 the table → Tasks 6 and 8; §6.3 the stack → Task 7; §7 metadata → Task 4; §8 sites → Tasks 1 and 2; §9.1-§9.8 → Tasks 4-11 in order; §10 repository integration → Tasks 1 and 11.
+**Spec coverage.** §2 layout → Tasks 1, 3-7; §2.1 embed → Task 1; §2.2's `.dockerignore` → Task 1 Step 13 (the module-zip size and the shared-tag policy stay follow-ups, as §11 says); §3 surface → Task 7; §3.1 validation → Task 7; §3.2 the 60s default → Task 7; §3.3 the three departures → Task 7 (`Scan.Data` as `[]byte`, `Transport` not `HTTPClient`, no `MediaType` field); §4 options → Task 5; §4.1 mechanism → Task 5; §4.2 no client-side ranges → Global Constraint 11; §4.3 `center` in / `view` out → Task 5 and Global Constraint 12; §5 errors → Tasks 3 and 7; §5.2 decode order → Task 7; §5.3 transport faults → Task 7; §5.4 the local guard → Task 7; §6.1 the port → Task 6; §6.2 the table → Tasks 6 and 8; §6.3 the stack → Task 7; §7 metadata → Task 4; §8 sites → Tasks 1 and 2; §9.1-§9.8 → Tasks 4-11 in order; §10 repository integration → Tasks 1 and 11.
 
 **Not built here, and why.** The Go client's *consumers* — the DRAS and Stormglass adapters, and the `replace` / `go.work` wiring that lets them compile against this module — are §10 migration work in two other repositories, outside this branch. §11's follow-ups (module-zip size, the shared `vX.Y.Z` tag policy, Stormglass's `package radar` import-alias collision) are recorded there and unchanged by this plan.

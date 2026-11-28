@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import json
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import Any
 
 from radar_service.sites import Site
@@ -90,9 +90,19 @@ class RenderOptions:
 def _iso_z(value: datetime) -> str:
     """RFC3339 with a Z suffix rather than +00:00.
 
-    Every datetime reaching here is tz-aware UTC; the sources guarantee it.
+    The Z is an ASSERTION that the value is UTC, so this is the one place
+    that checks it. strftime formats wall-clock fields and ignores tzinfo
+    entirely, so stamping Z unconditionally turns a naive datetime into an
+    ambiguous timestamp and a non-UTC aware one into a timestamp wrong by
+    its offset -- emitted as an authoritative observation time with no
+    error anywhere downstream. Both decoders (pyart's volume start,
+    NEXRADLevel3File's product times) are exactly the kind of library
+    surface that can hand back a naive datetime, and this is the single
+    funnel every datetime in the envelope passes through.
     """
-    return value.strftime("%Y-%m-%dT%H:%M:%SZ")
+    if value.tzinfo is None or value.utcoffset() is None:
+        raise ValueError(f"naive datetime reached Metadata serialization: {value!r}")
+    return value.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
 @dataclass(frozen=True)
@@ -150,7 +160,10 @@ class Metadata:
             "scan_time": _iso_z(self.scan_time),
             "elevation_deg": self.elevation_deg,
             "vcp": self.vcp,
-            "bbox": self.bbox,
+            # A copy: bbox is the one mutable field on a frozen dataclass,
+            # and returning it by reference would let a caller mutate a
+            # "frozen" Metadata after the fact.
+            "bbox": None if self.bbox is None else list(self.bbox),
             "data_age_seconds": self.data_age_seconds,
             "complete": self.complete,
             "service_version": self.service_version,

@@ -123,6 +123,37 @@ def build_app(config: Config | None = None, service: _Servable | None = None) ->
             "uptime_seconds": round(time.monotonic() - app.state.started_at, 3),
         }
 
+    # None until main.run() starts the monitor. A service still importing
+    # pyart is genuinely not ready, and saying so beats a 500.
+    app.state.readiness = None
+
+    @app.get("/ready")
+    async def ready() -> Response:
+        """Readiness, with every upstream dependency enumerated.
+
+        Distinct from /health in kind, not degree: /health is liveness and
+        touches nothing; this reports whether the replica should receive
+        traffic, which includes shedding under sustained queue saturation.
+        Never wire a container healthcheck or a restart policy to it.
+        """
+        monitor = app.state.readiness
+        if monitor is None:
+            document: dict[str, object] = {
+                "status": "not_ready",
+                "version": VERSION,
+                "checks": [],
+            }
+        else:
+            document = monitor.snapshot().to_dict(VERSION)
+
+        return JSONResponse(
+            status_code=200 if document["status"] == "ready" else 503,
+            content=document,
+            # A cached readiness answer is worse than none: a probe would act
+            # on a verdict the service has already contradicted.
+            headers={"Cache-Control": "no-store"},
+        )
+
     # NOT `async def`. RadarService.serve() is fully synchronous: it performs
     # S3 discovery and then blocks on the render queue for seconds. On the
     # event loop that would stall every other request, including /health and

@@ -806,7 +806,7 @@ dependency-free. Sink 1 is optional, remote, and OTLP.
 |---|---|---|
 | Logs | single-line JSON on stdout | OTLP logs → collector |
 | Metrics | `GET /metrics`, Prometheus text | OTLP metrics → collector |
-| Traces | completed spans as single-line JSON on stdout | OTLP spans → collector |
+| Traces | completed spans as single-line JSON on stdout, at `DEBUG` | OTLP spans → collector |
 
 Traces are the one signal with no *scrapeable* local sink — you cannot expose
 a span the way `/metrics` exposes a counter. Their sink 0 is instead the same
@@ -844,7 +844,10 @@ by line.
   reattached to the JSON handler at startup with propagation disabled on their
   own handlers. This is the most common way a "structured logging" service
   ends up emitting plaintext lines in production, so it is an explicit
-  requirement with a test, not an assumption.
+  requirement with a test, not an assumption. The same wiring **floors their
+  level at `WARNING`** (uvicorn's access log excepted, which stays at `INFO`),
+  so `LOG_LEVEL=DEBUG` stays usable instead of drowning in botocore — see
+  §8.3.
 - **No format knob.** Single-line JSON is the contract, not a preference.
   `LOG_LEVEL` is the only logging control.
 - **Trace correlation fields are always populated.** Spans are created whether
@@ -945,18 +948,28 @@ OTel's stock `ConsoleSpanExporter` is unusable for this — it pretty-prints
 multi-line JSON, which breaks the one-event-per-line contract in §8.1. A small
 `JsonLinesSpanExporter` replaces it.
 
-**Volume control**, because eight spans per request is real noise in a stream
-people actually read:
+**Span lines are `DEBUG`-level, emitted on the `radar.trace` logger.** They do
+not appear at the default `LOG_LEVEL=INFO`; `LOG_LEVEL=DEBUG` is the only
+control, and there is no separate knob.
 
-| `TRACE_SPANS_TO_STDOUT` | Behavior |
-|---|---|
-| `root` (default) | one line per request — the server span only: outcome, total duration, key attributes |
-| `all` | every span; a fully reconstructable tree with no collector |
-| `off` | no span lines; correlation IDs on ordinary log records remain |
+This is the right level for two reasons. Eight span lines per request is real
+noise in a stream people actually read. And a per-request summary at `INFO`
+would duplicate what is already there — the `render complete` record in §8.1
+carries duration, cache outcome, and `data_age_seconds` for exactly that
+purpose. The spans add the *decomposition*, which is a debugging concern.
 
-The default gives a useful one-line-per-request summary at negligible cost.
-`all` is what you set when you are debugging and have no collector to hand —
-which is exactly the situation sink 0 exists for.
+So traces' sink 0 is **available without a collector but off at the default
+level**, which is a deliberate asymmetry with logs and metrics: turning it on
+costs one env var and no infrastructure, and it is what you reach for when you
+are debugging a slow render and have no collector to hand.
+
+**`LOG_LEVEL=DEBUG` must stay usable**, which it is not if it also unleashes
+botocore. Noisy third-party loggers — `botocore`, `urllib3`, `matplotlib`,
+`pyart` — are floored at `WARNING` regardless of `LOG_LEVEL`, so raising the
+level surfaces this service's own detail and its span tree without drowning
+them. Uvicorn's access log stays at `INFO`. This pairs with the
+third-party-logger capture in §8.1: the same wiring that forces their *format*
+also pins their *level*.
 
 ### 8.4 Sink-1 failure semantics
 
@@ -1016,10 +1029,11 @@ Standard OTel environment variables are honored rather than reinvented, and
 | `OTEL_EXPORT_TIMEOUT` | `10000` | per-export timeout, ms |
 | `OTEL_QUEUE_SIZE` | `2048` | per-signal bounded queue; drop-oldest past this |
 | `OTEL_TRACES_SAMPLER` | `parentbased_always_on` | standard OTel sampler selection |
-| `TRACE_SPANS_TO_STDOUT` | `root` | trace sink 0 verbosity: `root`, `all`, or `off` (§8.3) |
 
-`TRACE_SPANS_TO_STDOUT` is independent of `ENABLE_OTEL` — sink 0 works with no
-collector configured, which is the point of it.
+Trace sink 0 has no variable of its own: span lines are `DEBUG` records on the
+`radar.trace` logger, so `LOG_LEVEL=DEBUG` turns them on (§8.3). It is
+independent of `ENABLE_OTEL` — sink 0 works with no collector configured,
+which is the point of it.
 
 `ENABLE_OTEL=true` with no `OTEL_EXPORTER_OTLP_ENDPOINT` **is** a startup
 failure — it is a contradictory configuration, not a remote outage, and §8.4's
@@ -1068,8 +1082,9 @@ tolerance is for the latter.
   tuning can survive.
 - **Observability.** Every stdout line parses as JSON with no multi-line
   records, including on an exception path (traceback flattened) and for
-  uvicorn's access log, Py-ART, and botocore; `TRACE_SPANS_TO_STDOUT=all`
-  produces a span tree that reconstructs from stdout alone; sink 1 failures
+  uvicorn's access log, Py-ART, and botocore; no span lines appear at
+  `LOG_LEVEL=INFO` and `LOG_LEVEL=DEBUG` produces a span tree that
+  reconstructs from stdout alone without botocore flooding it; sink 1 failures
   never surface to a caller — an unreachable collector with `ENABLE_OTEL=true`
   starts, serves, keeps `/ready` green, and increments
   `radar_otel_export_failures_total`; `ENABLE_OTEL=true` with no endpoint

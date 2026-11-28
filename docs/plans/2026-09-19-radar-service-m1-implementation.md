@@ -168,10 +168,11 @@ build-backend = "hatchling.build"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/radar_service"]
-# sites.json lives at the repo root so a Go consumer can go:embed it. Ship a
-# copy inside the package too, or an installed wheel has no site table.
-[tool.hatch.build.targets.wheel.force-include]
-"../sites.json" = "radar_service/sites.json"
+# NOTE: the wheel force-include of ../sites.json is added by Task 2, together
+# with sites.json itself. Hatchling validates forced includes on every build,
+# including the editable install `uv sync` performs, so declaring it here --
+# before Task 2 generates the file -- makes `uv sync`, `task test` and
+# `task lint` fail with FileNotFoundError for the whole of Task 1.
 
 [dependency-groups]
 dev = [
@@ -417,6 +418,7 @@ The Level II chunks bucket is keyed on the 4-char ICAO (`KATX/…`) and Level II
 - Create: `sites.json` (repository root)
 - Create: `service/scripts/build_sites.py`
 - Create: `service/src/radar_service/sites.py`
+- Modify: `service/pyproject.toml` (add the wheel force-include deferred from Task 1)
 - Test: `service/tests/test_sites.py`
 
 **Interfaces:**
@@ -551,6 +553,23 @@ print(sum(1 for s in d if not s['icao'].startswith('K')))
 "
 ```
 Expected: `163`; the five named sites show ICAOs `KATX`, `KTLX`, `TJUA`, `PGUA`, `PHWA`; the non-K count is `13`.
+
+- [ ] **Step 3b: Add the wheel force-include deferred from Task 1**
+
+`sites.json` now exists, so the packaging rule that depends on it can finally be
+declared. Task 1 left a `NOTE:` comment in its place. In `service/pyproject.toml`,
+replace the six-line `# NOTE: the wheel force-include ...` comment block under
+`[tool.hatch.build.targets.wheel]` with:
+
+```toml
+# sites.json lives at the repo root so a Go consumer can go:embed it. Ship a
+# copy inside the package too, or an installed wheel has no site table.
+[tool.hatch.build.targets.wheel.force-include]
+"../sites.json" = "radar_service/sites.json"
+```
+
+Run: `uv sync --project service`
+Expected: succeeds. Hatchling resolves `../sites.json` because Step 2 created it.
 
 - [ ] **Step 4: Write the failing test**
 
@@ -785,7 +804,7 @@ Expected: ruff clean, `mypy src` reports `Success: no issues found`.
 - [ ] **Step 9: Commit**
 
 ```bash
-git add sites.json service/scripts/build_sites.py service/src/radar_service/sites.py service/tests/test_sites.py
+git add sites.json service/scripts/build_sites.py service/src/radar_service/sites.py service/pyproject.toml service/tests/test_sites.py
 git commit -m "feat(task-2): site table with both ICAO and 3-char code forms"
 ```
 

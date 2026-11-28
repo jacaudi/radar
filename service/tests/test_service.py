@@ -102,6 +102,7 @@ class RecordingRenderer:
     name = "png"
     media_type = "image/png"
     accepts_view_options = True
+    accepts_min_dbz = True
 
     def __init__(self) -> None:
         self.scan = None
@@ -117,6 +118,7 @@ class FakeRenderer:
     name = "png"
     media_type = "image/png"
     accepts_view_options = True
+    accepts_min_dbz = False
 
     def __init__(self, payload: bytes = b"PNGDATA") -> None:
         self.payload = payload

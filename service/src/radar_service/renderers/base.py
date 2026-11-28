@@ -46,6 +46,11 @@ class Renderer(Protocol):
     name: str
     media_type: str
     accepts_view_options: bool
+    # The mirror of accepts_view_options. A renderer declares which
+    # per-request knobs it honours, so the service can reject the rest
+    # loudly instead of silently ignoring them -- and a third renderer
+    # answers both questions for itself rather than editing a sibling.
+    accepts_min_dbz: bool
 
     def render(self, scan: DecodedScan, opts: RenderOptions, config: Config) -> RenderResult:
         """Render one scan. Raises ServiceError on failure."""

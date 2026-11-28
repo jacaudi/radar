@@ -37,6 +37,7 @@ class GeoJsonRenderer:
     name = "geojson"
     media_type = "application/geo+json"
     accepts_view_options = False
+    accepts_min_dbz = True
 
     def __init__(self, style: RenderStyle | None = None) -> None:
         self._style = style if style is not None else RenderStyle.from_env()

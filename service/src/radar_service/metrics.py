@@ -17,9 +17,9 @@ from __future__ import annotations
 import threading
 from collections.abc import Callable
 from dataclasses import dataclass
-from typing import Any
 
 from opentelemetry.exporter.prometheus import PrometheusMetricReader
+from opentelemetry.metrics import Counter, Histogram
 from opentelemetry.sdk.metrics import MeterProvider
 from opentelemetry.sdk.metrics.view import ExplicitBucketHistogramAggregation, View
 from opentelemetry.sdk.resources import SERVICE_NAME, SERVICE_VERSION, Resource
@@ -60,8 +60,8 @@ class Instruments:
     name whose meaning would not survive the move.
     """
 
-    requests_total: Any
-    render_duration: Any
+    requests_total: Counter
+    render_duration: Histogram
 
 
 def build_meter_provider() -> tuple[MeterProvider, Callable[[], bytes]]:

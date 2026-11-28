@@ -169,7 +169,8 @@ smoke test and asserts that pixels were painted. See `tools/viewer/README.md`.
 
 ## 6. Exported metric names
 
-Generated from real `/metrics` output, not copied from the design. The
+Names below are taken from real `/metrics` output rather than from the
+design, because the exporter mangles them. The
 exporter mangles names (`_resolve_metric_name` → prefix + `sanitize_full_name`,
 `map_unit()`, `_populate_counter_family` appending `_total`), so every
 `radar_*` name in the design is intent, not contract.
@@ -191,6 +192,15 @@ series whose `service_instance_id` is random per process. Both are
 | `radar_render_queue_depth` | gauge | — |
 | `radar_render_queue_capacity` | gauge | — |
 | `radar_render_workers_busy` | gauge | — |
+
+**A family appears only once something has recorded on it.** The exporter
+emits no series for a synchronous instrument with no observations, so a
+process that has served no scan exposes neither `radar_requests_total` nor
+`radar_render_duration_seconds`. The `radar_dependency_*` and
+`radar_render_*` gauges are observable — they are read at scrape time — so
+they appear as soon as the readiness monitor is running. An otherwise idle
+service therefore exposes the gauges and `target_info` alone, and that is
+healthy, not broken.
 
 `radar_render_duration_seconds` measures **the whole request**, not just the
 render: it is recorded around `service.serve()`, so a cache hit lands in the

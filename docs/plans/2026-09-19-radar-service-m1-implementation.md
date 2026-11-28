@@ -1759,7 +1759,7 @@ class Metadata:
 - [ ] **Step 4: Run it to verify it passes**
 
 Run: `cd service && uv run pytest tests/test_model.py -v`
-Expected: PASS — 8 passed.
+Expected: PASS — 11 passed.
 
 - [ ] **Step 5: Full suite, lint, type-check**
 

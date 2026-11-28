@@ -1,7 +1,8 @@
 import gzip
 import io
 from collections.abc import Iterator
-from datetime import UTC, datetime
+from dataclasses import replace
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -62,7 +63,7 @@ def default_figure() -> Iterator[tuple[Figure, Any]]:
     Shared by the layout tests below because a render takes seconds. They
     read the figure and never change it.
     """
-    fig, ax = _render_figure(_decode_l2(), RenderOptions(), RenderStyle(), None)
+    fig, ax = _render_figure(_decode_l2(), RenderOptions(), RenderStyle())
     fig.canvas.draw()
     yield fig, ax
     plt.close(fig)
@@ -203,7 +204,7 @@ def test_no_latitude_longitude_grid_is_drawn(l3_scan: DecodedScan) -> None:
     of 30-45N, 110-76W. TLX is inside it and KATX is not, so one site got lines
     and labels and the other got neither; and the labels land outside the map
     frame, where the strips under the map cut them off."""
-    fig, ax = _render_figure(l3_scan, RenderOptions(), RenderStyle(), None)
+    fig, ax = _render_figure(l3_scan, RenderOptions(), RenderStyle())
     try:
         fig.canvas.draw()
         gridliners = [artist for artist in ax.artists if isinstance(artist, Gridliner)]
@@ -241,6 +242,23 @@ def test_water_reaches_the_bottom_edge_of_the_map(default_figure: tuple[Figure, 
     corner = pixels[bottom - 30 : bottom, left : left + 30, :3]
     water = [int(basemap.WATER_COLOR[i : i + 2], 16) for i in (1, 3, 5)]
     assert (corner == water).all(), f"corner colours: {np.unique(corner.reshape(-1, 3), axis=0)}"
+
+
+@pytest.mark.parametrize("show_footer", [True, False], ids=["footer", "title"])
+def test_the_image_does_not_depend_on_when_it_was_rendered(
+    l2_scan: DecodedScan, show_footer: bool
+) -> None:
+    """The PNG is cached, so anything time-relative drawn into it is wrong for
+    every later caller. The footer (or, with the footer off, the title) once
+    printed the scan's age at render start: "age 3s" on an image the header
+    called 38.8s old, and still "age 3s" on every cache hit after. Live age is
+    the X-Radar-Metadata header's job."""
+    renderer = PngRenderer(RenderStyle(show_footer=show_footer))
+    opts = RenderOptions(width=400, height=400)
+    now = datetime.now(UTC)
+    fresh = renderer.render(replace(l2_scan, uploaded_at=now), opts, Config())
+    stale = renderer.render(replace(l2_scan, uploaded_at=now - timedelta(hours=1)), opts, Config())
+    assert fresh.payload == stale.payload
 
 
 def test_clutter_filter_changes_the_output(l2_scan: DecodedScan) -> None:

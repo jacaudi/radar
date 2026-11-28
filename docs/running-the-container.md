@@ -84,6 +84,10 @@ it: the dBZ colour bar, 50 px, spanning the map frame, and the footer line,
 8% of the height. `RENDER_SHOW_COLORBAR=false` and `RENDER_SHOW_FOOTER=false`
 each remove one.
 
+The image carries the scan time, never an age: it is cached, so an age drawn
+into it would be frozen at render time. For how old the data is, read
+`data_age_seconds` in the header, which is recomputed on every request.
+
 **Timing:** a PNG took ~40 s here. The 10–16 s figure is native; the rest is
 Rosetta translating x86 numpy and matplotlib. Hence `--max-time 120`.
 

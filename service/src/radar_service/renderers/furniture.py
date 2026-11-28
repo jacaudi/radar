@@ -226,13 +226,14 @@ def add_north_arrow(ax: Any) -> None:
 def add_footer(
     footer_ax: Any,
     scan: DecodedScan,
-    data_age_seconds: float | None,
     service_version: str,
 ) -> None:
     """Render the metadata strip below the radar plot.
 
     Single line, center-aligned. Format:
-      ``KATX • 0.5° base reflectivity • 2026-05-03 19:12 UTC • age 12s • radar v9.9.9``
+      ``KATX • 0.5° base reflectivity • 2026-05-03 19:12 UTC • radar v9.9.9``
+
+    No age: the image is cached, so it would be frozen at render time.
     """
     footer_ax.set_facecolor("white")
     footer_ax.set_xticks([])
@@ -240,11 +241,10 @@ def add_footer(
     for spine in footer_ax.spines.values():
         spine.set_visible(False)
 
-    age_part = f"age {round(data_age_seconds)}s" if data_age_seconds is not None else "age unknown"
     when = scan.scan_time.strftime("%Y-%m-%d %H:%M UTC")
     text = (
         f"{scan.site.code}  •  {scan.elevation_deg:.1f}° base reflectivity  "
-        f"•  {when}  •  {age_part}  •  radar v{service_version}"
+        f"•  {when}  •  radar v{service_version}"
     )
     footer_ax.text(
         0.5,

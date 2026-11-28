@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import io
 import math
-from datetime import UTC, datetime
 from typing import Any
 
 import cartopy.crs as ccrs  # type: ignore[import-untyped]
@@ -25,25 +24,18 @@ from radar_service.renderers.style import RenderStyle
 from radar_service.version import VERSION
 
 
-def render_base_reflectivity(
-    scan: DecodedScan,
-    opts: RenderOptions,
-    style: RenderStyle,
-    *,
-    data_age_seconds: float | None = None,
-) -> bytes:
+def render_base_reflectivity(scan: DecodedScan, opts: RenderOptions, style: RenderStyle) -> bytes:
     """Render the lowest-tilt base reflectivity as a PPI on a Cartopy basemap.
 
     Returns PNG bytes exactly ``opts.width`` wide. ``opts.height`` is the
     height of the MAP: the colour bar and the footer each add a strip beneath
     it when switched on (``_strip_heights``).
 
-    When ``data_age_seconds`` is provided, the axes title is overridden to
-    show both the volume start time (``scan.scan_time``) and the freshest
-    chunk's age at render time, so callers can see "+Δ Ns" at a glance.
-    When ``None``, Py-ART's default title is left intact.
+    The image depends on the scan and the request, never on the clock: it is
+    cached, so an age drawn into it would be wrong for every later caller.
+    Live age is ``data_age_seconds`` in the ``X-Radar-Metadata`` header.
     """
-    fig, _ax = _render_figure(scan, opts, style, data_age_seconds)
+    fig, _ax = _render_figure(scan, opts, style)
     try:
         buf = io.BytesIO()
         # IMPORTANT: do NOT pass bbox_inches="tight" — it crops to content
@@ -75,7 +67,6 @@ def _render_figure(
     scan: DecodedScan,
     opts: RenderOptions,
     style: RenderStyle,
-    data_age_seconds: float | None,
 ) -> tuple[Figure, Axes]:
     """Build the matplotlib figure + axes for a render.
 
@@ -228,16 +219,15 @@ def _render_figure(
             add_grid_lines=False,
         )
 
-        # Override Py-ART's default title to surface both the volume start time
-        # and the freshest-chunk age — answers "is this image stale?" at a glance.
-        # MUST come after plot_ppi_map, which sets its own title via title_flag=True.
-        if data_age_seconds is not None and not style.show_footer:
-            ax.set_title(
-                f"{scan.site.code} {scan.elevation_deg:.1f} Deg. "
-                f"{scan.scan_time.isoformat()}  +Δ {data_age_seconds:.0f}s"
-            )
-        elif style.show_footer:
+        # Override Py-ART's default title: with the footer off, the scan time
+        # moves here. MUST come after plot_ppi_map, which sets its own title
+        # via title_flag=True.
+        if style.show_footer:
             ax.set_title("")  # suppress Py-ART's auto title
+        else:
+            ax.set_title(
+                f"{scan.site.code} {scan.elevation_deg:.1f} Deg. {scan.scan_time.isoformat()}"
+            )
 
         if style.show_cities:
             basemap.add_cities(
@@ -269,12 +259,7 @@ def _render_figure(
             furniture.add_north_arrow(ax)
 
         if style.show_footer and footer_ax is not None:
-            furniture.add_footer(
-                footer_ax,
-                scan,
-                data_age_seconds,
-                service_version=VERSION,
-            )
+            furniture.add_footer(footer_ax, scan, service_version=VERSION)
 
         return fig, ax
     except BaseException:
@@ -299,9 +284,8 @@ class PngRenderer:
         self._style = style if style is not None else RenderStyle.from_env()
 
     def render(self, scan: DecodedScan, opts: RenderOptions, config: Config) -> RenderResult:
-        age = max(0.0, (datetime.now(UTC) - scan.uploaded_at).total_seconds())
         try:
-            png = render_base_reflectivity(scan, opts, self._style, data_age_seconds=age)
+            png = render_base_reflectivity(scan, opts, self._style)
             bbox = _data_bbox(scan)
         except ServiceError:
             raise

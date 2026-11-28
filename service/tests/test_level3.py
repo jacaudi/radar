@@ -128,3 +128,12 @@ def test_registry_exposes_both_names() -> None:
     from radar_service import sources
 
     assert "l3" in sources.SOURCE_NAMES
+
+
+def test_build_sources_builds_only_what_exists() -> None:
+    from radar_service import sources
+    from radar_service.config import Config
+
+    # Task 6 adds "l2" here once level2.py exists -- this assertion is meant
+    # to fail then, prompting that builder to update it.
+    assert sorted(sources.build_sources(Config())) == ["l3"]

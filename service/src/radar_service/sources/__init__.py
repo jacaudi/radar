@@ -12,16 +12,16 @@ DEFAULT_SOURCE = "l2"
 
 
 def build_sources(config: Config) -> dict[str, Source]:
-    """Construct every source from configuration."""
-    # Task 6 creates level2.py. Until then this module does not exist, and
-    # mypy --strict, which resolves radar_service as an installed package via
-    # the editable .pth rather than through mypy_path, reports the missing
-    # submodule as import-untyped rather than import-not-found. Task 6 must
-    # delete this ignore -- mypy reports it unused once level2.py exists.
-    from radar_service.sources.level2 import Level2Source  # type: ignore[import-untyped]
+    """Construct every source from configuration.
 
+    Task 6 adds the "l2" entry along with level2.py. Until then this builds
+    the sources that exist: a forward import of a module the next task
+    creates would make this function raise ImportError on every call, and
+    would need a type: ignore that someone has to remember to delete.
+    SOURCE_NAMES still advertises both, because it is the wire contract the
+    HTTP layer validates against and it does not change between tasks.
+    """
     return {
-        "l2": Level2Source(bucket=config.s3_bucket_l2, region=config.aws_region),
         "l3": Level3Source(bucket=config.s3_bucket_l3, region=config.aws_region),
     }
 

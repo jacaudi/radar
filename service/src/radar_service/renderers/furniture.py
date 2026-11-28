@@ -32,6 +32,11 @@ _COLORBAR_BAR_IN = 0.26
 _COLORBAR_UNIT_IN = 0.45
 _COLORBAR_TICK_STEP = 10
 
+# The footer's strip under the colour bar, in inches for the same reason: one
+# line of 12 pt text. 88 px at the default dpi, as when it was 8% of the default
+# map height, but no longer 16 px under a 200 px map.
+FOOTER_STRIP_IN = 0.88
+
 
 def colorbar_ticks(vmin: float, vmax: float, bar_width_in: float) -> list[int]:
     """Every tenth dBZ on the scale, short of the bar's right end.
@@ -230,10 +235,10 @@ def add_footer(
 ) -> None:
     """Render the metadata strip below the radar plot.
 
-    Single line, center-aligned. Format:
-      ``KATX • 0.5° base reflectivity • 2026-05-03 19:12 UTC • radar v9.9.9``
-
-    No age: the image is cached, so it would be frozen at render time.
+    Single line, center-aligned, 12 pt. The longest of ``footer_lines`` that
+    fits the strip's width, so a narrow image drops fields instead of cutting
+    both ends off. No age: the image is cached, so it would be frozen at render
+    time.
     """
     footer_ax.set_facecolor("white")
     footer_ax.set_xticks([])
@@ -241,18 +246,44 @@ def add_footer(
     for spine in footer_ax.spines.values():
         spine.set_visible(False)
 
-    when = scan.scan_time.strftime("%Y-%m-%d %H:%M UTC")
-    text = (
-        f"{scan.site.code}  •  {scan.elevation_deg:.1f}° base reflectivity  "
-        f"•  {when}  •  radar v{service_version}"
-    )
-    footer_ax.text(
+    lines = footer_lines(scan, service_version)
+    text = footer_ax.text(
         0.5,
         0.5,
-        text,
+        lines[0],
         ha="center",
         va="center",
         fontsize=12,
         color="#333",
         transform=footer_ax.transAxes,
     )
+    renderer = footer_ax.figure.canvas.get_renderer()
+    room = (
+        footer_ax.get_window_extent(renderer).width - 2 * _FOOTER_MARGIN_IN * footer_ax.figure.dpi
+    )
+    for line in lines:
+        text.set_text(line)
+        if text.get_window_extent(renderer).width <= room:
+            break
+
+
+# Clear space kept at each end of the footer line.
+_FOOTER_MARGIN_IN = 0.10
+
+
+def footer_lines(scan: DecodedScan, service_version: str) -> list[str]:
+    """The footer line, longest first, each form dropping one more field.
+
+    Every form keeps the site and the scan time; the last, for the narrowest
+    images, keeps nothing else.
+    """
+    site = scan.site.code
+    when = scan.scan_time.strftime("%Y-%m-%d %H:%M UTC")
+    elevation = f"{scan.elevation_deg:.1f}°"
+    return [
+        f"{site}  •  {elevation} base reflectivity  •  {when}  •  radar v{service_version}",
+        f"{site}  •  {elevation} base reflectivity  •  {when}",
+        f"{site}  •  {elevation}  •  {when}",
+        f"{site}  •  {when}",
+        f"{site}  {scan.scan_time.strftime('%H:%M UTC')}",
+    ]

@@ -48,18 +48,15 @@ def render_base_reflectivity(scan: DecodedScan, opts: RenderOptions, style: Rend
         plt.close(fig)
 
 
-# The footer strip, as a fraction of the requested (map) height.
-_FOOTER_HEIGHT_FRAC = 0.08
-
-
 def _strip_heights(opts: RenderOptions, style: RenderStyle) -> tuple[int, int]:
     """Pixel heights of the (colour bar, footer) strips under the map.
 
     The requested height is the map's. Each strip that is switched on adds
     its own height beneath it, so the two are independent: either can be off.
+    Both are sized in inches, for their text, so neither depends on the map.
     """
     colorbar_px = round(furniture.COLORBAR_STRIP_IN * style.dpi) if style.show_colorbar else 0
-    footer_px = round(opts.height * _FOOTER_HEIGHT_FRAC) if style.show_footer else 0
+    footer_px = round(furniture.FOOTER_STRIP_IN * style.dpi) if style.show_footer else 0
     return colorbar_px, footer_px
 
 

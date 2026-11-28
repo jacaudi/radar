@@ -113,10 +113,9 @@ def test_dimensions_match_the_requested_width(l2_scan: DecodedScan) -> None:
         (RenderStyle(show_colorbar=False, show_footer=True), (0, 88)),
         (RenderStyle(show_colorbar=True, show_footer=False), (50, 0)),
         (RenderStyle(show_colorbar=False, show_footer=False), (0, 0)),
-        # The colour bar strip is sized for its text, which is set in points:
-        # at twice the dpi the same text needs twice the pixels. The footer
-        # strip is a fraction of the requested height and does not move.
-        (RenderStyle(dpi=200), (100, 88)),
+        # Both strips are sized for their text, which is set in points: at
+        # twice the dpi the same text needs twice the pixels.
+        (RenderStyle(dpi=200), (100, 176)),
     ],
 )
 def test_each_strip_under_the_map_adds_its_own_height(
@@ -125,6 +124,56 @@ def test_each_strip_under_the_map_adds_its_own_height(
     """The requested height is the MAP's. The colour bar and the footer each
     add a strip beneath it, and each can be switched off on its own."""
     assert png._strip_heights(RenderOptions(width=1000, height=1100), style) == want
+
+
+def test_a_short_map_keeps_a_footer_strip_tall_enough_for_its_text() -> None:
+    """The footer strip was 8% of the map: 16 px at height=200, under one line
+    of 12 pt text."""
+    assert png._strip_heights(RenderOptions(width=200, height=200), RenderStyle()) == (50, 88)
+
+
+def _footer_text(fig: Figure) -> Any:
+    """The footer's one line: the text in the axes that carries no other."""
+    for axes in fig.axes:
+        if len(axes.texts) == 1 and "UTC" in axes.texts[0].get_text():
+            return axes.texts[0]
+    raise AssertionError("no footer line")
+
+
+def test_the_footer_line_fits_every_allowed_width(l2_scan: DecodedScan) -> None:
+    """One 12 pt line measured 606 px, so at width=400 both ends were cut off,
+    and width may be as small as 200. Fields are dropped as the width falls;
+    the site and the scan time survive at every width."""
+    when = l2_scan.scan_time.strftime("%H:%M UTC")
+    for width in range(200, 1001, 50):
+        fig = plt.figure(figsize=(width / 100, furniture.FOOTER_STRIP_IN), dpi=100)
+        try:
+            furniture.add_footer(fig.add_axes((0, 0, 1, 1)), l2_scan, service_version="0.1.0")
+            fig.canvas.draw()
+            line = _footer_text(fig)
+            box = line.get_window_extent(fig.canvas.get_renderer())
+            assert box.x0 >= 0 and box.x1 <= width, (width, line.get_text())
+            assert l2_scan.site.code in line.get_text(), (width, line.get_text())
+            assert when in line.get_text(), (width, line.get_text())
+        finally:
+            plt.close(fig)
+
+
+def test_a_wide_footer_keeps_every_field(default_figure: tuple[Figure, Any]) -> None:
+    fig, _ax = default_figure
+    text = _footer_text(fig).get_text()
+    assert "base reflectivity" in text and "radar v" in text, text
+
+
+def test_the_footer_of_a_200_px_render_is_inside_the_image(l2_scan: DecodedScan) -> None:
+    fig, _ax = _render_figure(l2_scan, RenderOptions(width=200, height=200), RenderStyle())
+    try:
+        fig.canvas.draw()
+        box = _footer_text(fig).get_window_extent(fig.canvas.get_renderer())
+        width, height = fig.canvas.get_width_height()
+        assert box.x0 >= 0 and box.x1 <= width and box.y0 >= 0 and box.y1 <= height, box
+    finally:
+        plt.close(fig)
 
 
 def test_the_default_image_is_the_map_plus_both_strips(

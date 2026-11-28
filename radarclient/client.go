@@ -242,7 +242,7 @@ func (c *Client) do(ctx context.Context, site string, q url.Values) (*Scan, erro
 	path := "/v1/scan/" + url.PathEscape(normalized)
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.baseURL+path+"?"+q.Encode(), http.NoBody)
 	if err != nil {
-		return nil, c.wrapTransport(path, err)
+		return nil, wrapTransport(path, err)
 	}
 	if c.userAgent != "" {
 		req.Header.Set("User-Agent", c.userAgent)
@@ -250,7 +250,7 @@ func (c *Client) do(ctx context.Context, site string, q url.Values) (*Scan, erro
 
 	resp, err := c.http.Do(req)
 	if err != nil {
-		return nil, c.wrapTransport(path, err)
+		return nil, wrapTransport(path, err)
 	}
 	defer func() {
 		// Bounded: the drain exists only to let the connection return to
@@ -286,11 +286,18 @@ func (c *Client) do(ctx context.Context, site string, q url.Values) (*Scan, erro
 // chain the way Stormglass's app-level scrubber does would take
 // errors.Is(err, context.DeadlineExceeded) and every other transport
 // predicate away from both consumers.
-func (c *Client) wrapTransport(path string, err error) error {
+func wrapTransport(path string, err error) error {
 	var urlErr *url.Error
 	if errors.As(err, &urlErr) {
 		err = urlErr.Err
 	}
+	return pathError(path, err)
+}
+
+// pathError is the one place the "radar GET <path>: " lead is spelled. Every
+// failure that is not an *APIError carries it: the method and the path, and
+// never the request URL (design §5.3).
+func pathError(path string, err error) error {
 	return fmt.Errorf("radar %s %s: %w", http.MethodGet, path, err)
 }
 
@@ -342,15 +349,15 @@ func statusText(status int) string {
 func decodeRawScan(path string, resp *http.Response) (*Scan, error) {
 	raw := resp.Header.Get("X-Radar-Metadata")
 	if raw == "" {
-		return nil, fmt.Errorf("radar %s %s: response carries no X-Radar-Metadata header", http.MethodGet, path)
+		return nil, pathError(path, errors.New("response carries no X-Radar-Metadata header"))
 	}
 	md, err := decodeMetadata([]byte(raw))
 	if err != nil {
-		return nil, fmt.Errorf("radar %s %s: %w", http.MethodGet, path, err)
+		return nil, pathError(path, err)
 	}
 	data, err := io.ReadAll(resp.Body)
 	if err != nil {
-		return nil, fmt.Errorf("radar %s %s: read body: %w", http.MethodGet, path, err)
+		return nil, pathError(path, fmt.Errorf("read body: %w", err))
 	}
 	return &Scan{Data: data, Metadata: md}, nil
 }
@@ -361,18 +368,18 @@ func decodeBase64Scan(path string, resp *http.Response) (*Scan, error) {
 		Metadata json.RawMessage `json:"metadata"`
 	}
 	if err := json.NewDecoder(resp.Body).Decode(&envelope); err != nil {
-		return nil, fmt.Errorf("radar %s %s: decode base64 envelope: %w", http.MethodGet, path, err)
+		return nil, pathError(path, fmt.Errorf("decode base64 envelope: %w", err))
 	}
 	if len(envelope.Metadata) == 0 {
-		return nil, fmt.Errorf("radar %s %s: base64 envelope carries no metadata member", http.MethodGet, path)
+		return nil, pathError(path, errors.New("base64 envelope carries no metadata member"))
 	}
 	md, err := decodeMetadata(envelope.Metadata)
 	if err != nil {
-		return nil, fmt.Errorf("radar %s %s: %w", http.MethodGet, path, err)
+		return nil, pathError(path, err)
 	}
 	data, err := base64.StdEncoding.DecodeString(envelope.Data)
 	if err != nil {
-		return nil, fmt.Errorf("radar %s %s: decode base64 data: %w", http.MethodGet, path, err)
+		return nil, pathError(path, fmt.Errorf("decode base64 data: %w", err))
 	}
 	return &Scan{Data: data, Metadata: md}, nil
 }

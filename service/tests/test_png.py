@@ -8,6 +8,7 @@ from typing import Any
 import matplotlib.pyplot as plt
 import numpy as np
 import pytest
+from cartopy.mpl.gridliner import Gridliner  # type: ignore[import-untyped]
 from matplotlib.figure import Figure
 from PIL import Image
 
@@ -195,6 +196,22 @@ def test_colour_bar_ticks_leave_the_right_end_for_the_unit(
     vmin: float, vmax: float, bar_width_in: float, want: list[int]
 ) -> None:
     assert furniture.colorbar_ticks(vmin, vmax, bar_width_in) == want
+
+
+def test_no_latitude_longitude_grid_is_drawn(l3_scan: DecodedScan) -> None:
+    """Py-ART draws a grid unless told not to, and only inside its default box
+    of 30-45N, 110-76W. TLX is inside it and KATX is not, so one site got lines
+    and labels and the other got neither; and the labels land outside the map
+    frame, where the strips under the map cut them off."""
+    fig, ax = _render_figure(l3_scan, RenderOptions(), RenderStyle(), None)
+    try:
+        fig.canvas.draw()
+        gridliners = [artist for artist in ax.artists if isinstance(artist, Gridliner)]
+        # A GeoAxes keeps its two axis objects hidden; Py-ART's grid labels
+        # were drawn by switching them on.
+        assert (gridliners, ax.xaxis.get_visible(), ax.yaxis.get_visible()) == ([], False, False)
+    finally:
+        plt.close(fig)
 
 
 def test_water_reaches_the_bottom_edge_of_the_map(default_figure: tuple[Figure, Any]) -> None:

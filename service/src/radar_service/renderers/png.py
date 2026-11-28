@@ -222,6 +222,10 @@ def _render_figure(
             vmax=style.vmax,
             cmap=style.cmap,
             embellish=False,  # We add our own basemap features above.
+            # Py-ART's grid defaults to 30-45N, 110-76W, so it appeared on
+            # some sites and not others, with labels outside the map frame.
+            # For this projection it also draws the whole canvas once first.
+            add_grid_lines=False,
         )
 
         # Override Py-ART's default title to surface both the volume start time

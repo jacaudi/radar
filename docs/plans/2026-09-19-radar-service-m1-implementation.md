@@ -2202,11 +2202,16 @@ DEFAULT_SOURCE = "l2"
 
 
 def build_sources(config: Config) -> dict[str, Source]:
-    """Construct every source from configuration."""
-    from radar_service.sources.level2 import Level2Source
+    """Construct every source from configuration.
 
+    Task 6 adds the "l2" entry along with level2.py. Until then this builds
+    the sources that exist: a forward import of a module the next task
+    creates would make this function raise ImportError on every call, and
+    would need a type: ignore that someone has to remember to delete.
+    SOURCE_NAMES still advertises both, because it is the wire contract the
+    HTTP layer validates against and it does not change between tasks.
+    """
     return {
-        "l2": Level2Source(bucket=config.s3_bucket_l2, region=config.aws_region),
         "l3": Level3Source(bucket=config.s3_bucket_l3, region=config.aws_region),
     }
 
@@ -2255,6 +2260,7 @@ Keyed on the **4-char ICAO**, not the 3-char code. Volumes cycle through slot di
 
 **Files:**
 - Create: `service/src/radar_service/sources/level2.py`
+- Modify: `service/src/radar_service/sources/__init__.py` (register the source; Task 5 deferred the entry)
 - Test: `service/tests/test_level2.py`
 
 **Interfaces:**
@@ -2745,6 +2751,36 @@ def _vcp(radar: Any) -> int:
         return 0
 ```
 
+- [ ] **Step 3b: Register the source**
+
+`level2.py` now exists, so the registry entry Task 5 deferred can be added.
+`level2.py` imports nothing from `radar_service.sources` itself, so this is a
+normal top-level import, not a lazy one.
+
+In `service/src/radar_service/sources/__init__.py`, add the import beside the
+Level III one:
+
+```python
+from radar_service.sources.level2 import Level2Source
+```
+
+and replace `build_sources`'s body and docstring with:
+
+```python
+    """Construct every source from configuration."""
+    return {
+        "l2": Level2Source(bucket=config.s3_bucket_l2, region=config.aws_region),
+        "l3": Level3Source(bucket=config.s3_bucket_l3, region=config.aws_region),
+    }
+```
+
+Run: `cd service && uv run python -c "
+from radar_service.config import Config
+from radar_service.sources import build_sources
+print(sorted(build_sources(Config())))
+"`
+Expected: `['l2', 'l3']`.
+
 - [ ] **Step 4: Run the test to verify it passes**
 
 Run: `cd service && uv run pytest tests/test_level2.py -v`
@@ -2762,7 +2798,9 @@ Expected: all pass; mypy clean.
 - [ ] **Step 6: Commit**
 
 ```bash
-git add service/src/radar_service/sources/level2.py service/tests/test_level2.py
+git add service/src/radar_service/sources/level2.py \
+        service/src/radar_service/sources/__init__.py \
+        service/tests/test_level2.py
 git commit -m "feat(task-6): Level II source with explicit sweep selection"
 ```
 

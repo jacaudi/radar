@@ -43,6 +43,9 @@ type Config struct {
 	// BaseURL is the service root, e.g. "http://radar:8080". Required.
 	// Trailing slashes are trimmed; a query or fragment is rejected.
 	//
+	// It must be the address that answers. The client does not follow
+	// redirects: a 3xx is returned as an *APIError carrying that status.
+	//
 	// Plain http:// is accepted because the service is deployed as an
 	// in-cluster sidecar, where TLS terminates elsewhere or not at all
 	// (go-standards §15 asks for that justification to be written down).
@@ -112,7 +115,11 @@ func New(cfg Config) (*Client, error) {
 	if parsed.Host == "" {
 		return nil, fmt.Errorf("radarclient.New: BaseURL has no host: %q", cfg.BaseURL)
 	}
-	if parsed.RawQuery != "" || parsed.Fragment != "" {
+	// On the string, not on parsed.RawQuery and parsed.Fragment: a bare
+	// trailing "?" or "#" leaves both of those empty and would get through.
+	// In a URL with a host, a literal "?" or "#" can only start a query or a
+	// fragment, so this is the same rule with no gap.
+	if strings.ContainsAny(cfg.BaseURL, "?#") {
 		return nil, fmt.Errorf("radarclient.New: BaseURL must not carry a query or fragment: %q", cfg.BaseURL)
 	}
 
@@ -127,12 +134,12 @@ func New(cfg Config) (*Client, error) {
 
 	// otelhttp on the OUTSIDE: every attempt then carries the same
 	// traceparent and exactly one client span is produced per call.
-	stack := otelhttp.NewTransport(&httpretry.Transport{
+	stack := otelhttp.NewTransport(noRedirectTransport{base: &httpretry.Transport{
 		Base:              base,
 		InitialBackoff:    1 * time.Second,
 		MaxBackoff:        30 * time.Second,
 		PerAttemptTimeout: perAttempt,
-	})
+	}})
 
 	return &Client{
 		baseURL:   strings.TrimRight(cfg.BaseURL, "/"),
@@ -142,6 +149,34 @@ func New(cfg Config) (*Client, error) {
 		// budget; the per-attempt deadline is the bound.
 		http: &http.Client{Transport: stack}, //nolint:tricorder // httptimeout: one deadline shared across retries would let a slow attempt starve the budget; httpretry.PerAttemptTimeout bounds each attempt
 	}, nil
+}
+
+// noRedirectTransport stops http.Client following redirects, by removing the
+// Location header from every 3xx response before the client sees it. The
+// client then returns the 3xx as it stands, and do reports it as a non-2xx.
+//
+// The service never redirects, so a 3xx means BaseURL names something that is
+// not the service: an ingress upgrading http to https, or an auth proxy
+// bouncing to a login page whose 200 would otherwise surface as a missing
+// metadata header.
+//
+// It is a transport and not http.Client.CheckRedirect because CheckRedirect
+// runs too late. net/http parses Location first and puts an unparseable value
+// into its error verbatim, userinfo and query included, so returning
+// http.ErrUseLastResponse still lets a redirect target reach error text.
+// With no Location there is nothing to parse.
+type noRedirectTransport struct {
+	base http.RoundTripper
+}
+
+func (t noRedirectTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	resp, err := t.base.RoundTrip(req)
+	// resp is nil on an error, and also when a consumer's Config.Transport
+	// breaks the contract by returning neither; net/http reports that case.
+	if resp != nil && resp.StatusCode >= 300 && resp.StatusCode <= 399 {
+		resp.Header.Del("Location")
+	}
+	return resp, err
 }
 
 // defaultBaseTransport clones http.DefaultTransport rather than using it, so
@@ -209,7 +244,7 @@ func (c *Client) do(ctx context.Context, site string, q url.Values) (*Scan, erro
 	path := "/v1/scan/" + url.PathEscape(normalized)
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.baseURL+path+"?"+q.Encode(), http.NoBody)
 	if err != nil {
-		return nil, c.wrapTransport(path, err)
+		return nil, wrapTransport(path, err)
 	}
 	if c.userAgent != "" {
 		req.Header.Set("User-Agent", c.userAgent)
@@ -217,7 +252,7 @@ func (c *Client) do(ctx context.Context, site string, q url.Values) (*Scan, erro
 
 	resp, err := c.http.Do(req)
 	if err != nil {
-		return nil, c.wrapTransport(path, err)
+		return nil, wrapTransport(path, err)
 	}
 	defer func() {
 		// Bounded: the drain exists only to let the connection return to
@@ -253,11 +288,18 @@ func (c *Client) do(ctx context.Context, site string, q url.Values) (*Scan, erro
 // chain the way Stormglass's app-level scrubber does would take
 // errors.Is(err, context.DeadlineExceeded) and every other transport
 // predicate away from both consumers.
-func (c *Client) wrapTransport(path string, err error) error {
+func wrapTransport(path string, err error) error {
 	var urlErr *url.Error
 	if errors.As(err, &urlErr) {
 		err = urlErr.Err
 	}
+	return pathError(path, err)
+}
+
+// pathError is the one place the "radar GET <path>: " lead is spelled. Every
+// failure that is not an *APIError carries it: the method and the path, and
+// never the request URL (design §5.3).
+func pathError(path string, err error) error {
 	return fmt.Errorf("radar %s %s: %w", http.MethodGet, path, err)
 }
 
@@ -271,8 +313,12 @@ func decodeAPIError(resp *http.Response) error {
 	// A body that cannot be read is handled exactly like one that is not the
 	// envelope: both leave envelope.Error empty.
 	if body, err := io.ReadAll(io.LimitReader(resp.Body, maxErrorBodyBytes)); err == nil {
-		err = json.Unmarshal(body, &envelope)
-		if err != nil {
+		// A member of the wrong JSON type is skipped and the rest still
+		// decodes, so a mistyped detail costs the detail and not the code.
+		// Any other failure means the body is not JSON, and whatever was
+		// decoded before it stopped is not trusted.
+		var typeErr *json.UnmarshalTypeError
+		if err := json.Unmarshal(body, &envelope); err != nil && !errors.As(err, &typeErr) {
 			envelope.Error = ""
 		}
 	}
@@ -289,8 +335,13 @@ func decodeAPIError(resp *http.Response) error {
 	}
 	// A code outside the closed set keeps its Code and unwraps to
 	// ErrInternal (APIError.Unwrap). Never a nil error, never a seventh
-	// sentinel invented at runtime.
-	return &APIError{Code: envelope.Error, Detail: envelope.Detail, Status: resp.StatusCode}
+	// sentinel invented at runtime. A detail that is empty, absent or of the
+	// wrong type falls back to the status text, as the branch above does.
+	return &APIError{
+		Code:   envelope.Error,
+		Detail: cmp.Or(envelope.Detail, statusText(resp.StatusCode)),
+		Status: resp.StatusCode,
+	}
 }
 
 func statusText(status int) string {
@@ -300,15 +351,15 @@ func statusText(status int) string {
 func decodeRawScan(path string, resp *http.Response) (*Scan, error) {
 	raw := resp.Header.Get("X-Radar-Metadata")
 	if raw == "" {
-		return nil, fmt.Errorf("radar %s %s: response carries no X-Radar-Metadata header", http.MethodGet, path)
+		return nil, pathError(path, errors.New("response carries no X-Radar-Metadata header"))
 	}
 	md, err := decodeMetadata([]byte(raw))
 	if err != nil {
-		return nil, fmt.Errorf("radar %s %s: %w", http.MethodGet, path, err)
+		return nil, pathError(path, err)
 	}
 	data, err := io.ReadAll(resp.Body)
 	if err != nil {
-		return nil, fmt.Errorf("radar %s %s: read body: %w", http.MethodGet, path, err)
+		return nil, pathError(path, fmt.Errorf("read body: %w", err))
 	}
 	return &Scan{Data: data, Metadata: md}, nil
 }
@@ -319,18 +370,18 @@ func decodeBase64Scan(path string, resp *http.Response) (*Scan, error) {
 		Metadata json.RawMessage `json:"metadata"`
 	}
 	if err := json.NewDecoder(resp.Body).Decode(&envelope); err != nil {
-		return nil, fmt.Errorf("radar %s %s: decode base64 envelope: %w", http.MethodGet, path, err)
+		return nil, pathError(path, fmt.Errorf("decode base64 envelope: %w", err))
 	}
 	if len(envelope.Metadata) == 0 {
-		return nil, fmt.Errorf("radar %s %s: base64 envelope carries no metadata member", http.MethodGet, path)
+		return nil, pathError(path, errors.New("base64 envelope carries no metadata member"))
 	}
 	md, err := decodeMetadata(envelope.Metadata)
 	if err != nil {
-		return nil, fmt.Errorf("radar %s %s: %w", http.MethodGet, path, err)
+		return nil, pathError(path, err)
 	}
 	data, err := base64.StdEncoding.DecodeString(envelope.Data)
 	if err != nil {
-		return nil, fmt.Errorf("radar %s %s: decode base64 data: %w", http.MethodGet, path, err)
+		return nil, pathError(path, fmt.Errorf("decode base64 data: %w", err))
 	}
 	return &Scan{Data: data, Metadata: md}, nil
 }

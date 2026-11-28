@@ -108,6 +108,63 @@ func TestAttemptsFor_EveryRowOfTheTable(t *testing.T) {
 	}
 }
 
+// An integer Retry-After is honoured as sent, and never beyond maxBackoff. The
+// two absurd rows are the ones that matter: seconds-to-nanoseconds overflows
+// int64 just above 9223372036, and a wrapped product is NEGATIVE, which min()
+// keeps and the timer treats as "retry now".
+func TestBackoffFor_HonoursAnIntegerRetryAfterUpToTheCap(t *testing.T) {
+	cases := []struct {
+		name       string
+		header     string
+		maxBackoff time.Duration
+		want       time.Duration
+	}{
+		{"an integer is honoured as sent", "2", 30 * time.Second, 2 * time.Second},
+		{"zero means retry now", "0", 30 * time.Second, 0},
+		{"exactly the cap is honoured", "30", 30 * time.Second, 30 * time.Second},
+		{"above the cap is capped", "120", 30 * time.Second, 30 * time.Second},
+		{"a sub-second cap still caps a whole second", "1", 500 * time.Millisecond, 500 * time.Millisecond},
+		{"the first value whose nanoseconds overflow is capped", "9223372037", 30 * time.Second, 30 * time.Second},
+		{"the largest int64 is capped", "9223372036854775807", 30 * time.Second, 30 * time.Second},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			resp := &http.Response{Header: http.Header{"Retry-After": []string{tc.header}}}
+			got := backoffFor(1, 1*time.Second, tc.maxBackoff, resp)
+			if got != tc.want {
+				t.Errorf("backoffFor(Retry-After: %s, max %v) = %v, want %v", tc.header, tc.maxBackoff, got, tc.want)
+			}
+		})
+	}
+}
+
+// A Retry-After that is not a non-negative integer of seconds is ignored, and
+// the wait is the jittered exponential one: uniform in [0, initial) on the
+// first retry. Every header here would land outside that range if it were
+// honoured, so a wait inside it means the header was not used.
+func TestBackoffFor_IgnoresARetryAfterItCannotUse(t *testing.T) {
+	const initial = 1 * time.Second
+	cases := []struct {
+		name   string
+		header string
+	}{
+		{"negative", "-5"},
+		{"fractional", "20.5"},
+		{"an HTTP-date", "Wed, 21 Oct 2015 07:28:00 GMT"},
+		{"beyond int64", "99999999999999999999"},
+		{"not a number", "soon"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			resp := &http.Response{Header: http.Header{"Retry-After": []string{tc.header}}}
+			got := backoffFor(1, initial, 30*time.Second, resp)
+			if got < 0 || got >= initial {
+				t.Errorf("backoffFor(Retry-After: %s) = %v, want the jittered wait in [0, %v)", tc.header, got, initial)
+			}
+		})
+	}
+}
+
 // Mixed sequences use the budget of the response that just arrived: after
 // attempt n with response r, retry iff n < attemptsFor(r). Design §6.2 rule 3.
 func TestRoundTrip_MixedSequencesUseTheBudgetOfTheLastResponse(t *testing.T) {

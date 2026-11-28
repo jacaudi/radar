@@ -117,14 +117,32 @@ func TestNew_RejectsANonHTTPScheme(t *testing.T) {
 	} else if !strings.Contains(err.Error(), "no host") {
 		t.Errorf("err = %v, want it to say the BaseURL has no host", err)
 	}
-	// A query or fragment would be silently dropped when the request URL is
-	// built from baseURL + path, so it is refused at wiring time.
-	for _, raw := range []string{"http://radar:8080?x=1", "http://radar:8080#frag"} {
-		if _, err := New(Config{BaseURL: raw}); err == nil {
-			t.Errorf("New accepted %q", raw)
-		} else if !strings.Contains(err.Error(), "must not carry a query or fragment") {
-			t.Errorf("New(%q) error = %v, want it to say the BaseURL must not carry a query or fragment", raw, err)
-		}
+}
+
+// The request URL is baseURL + path + "?" + query, so a "?" or "#" in BaseURL
+// swallows the path: after "?" the path becomes part of the query, after "#"
+// it is dropped as a fragment, and either way the request goes to "/" and
+// comes back 404. That holds for a bare trailing "?" or "#" too, which
+// url.Parse reports as an empty RawQuery and an empty Fragment, so the check
+// has to be on the string and not on the parsed fields.
+func TestNew_RejectsAQueryOrFragmentEvenAnEmptyOne(t *testing.T) {
+	for _, raw := range []string{
+		"http://radar:8080?x=1",
+		"http://radar:8080#frag",
+		"http://radar:8080?",
+		"http://radar:8080#",
+		"http://radar:8080/?",
+		"http://radar:8080/#",
+	} {
+		t.Run(raw, func(t *testing.T) {
+			_, err := New(Config{BaseURL: raw})
+			if err == nil {
+				t.Fatalf("New accepted %q", raw)
+			}
+			if !strings.Contains(err.Error(), "must not carry a query or fragment") {
+				t.Errorf("err = %v, want it to say the BaseURL must not carry a query or fragment", err)
+			}
+		})
 	}
 }
 
@@ -317,6 +335,64 @@ func TestErrors_EveryShapeOnANon2xx(t *testing.T) {
 	}
 }
 
+// The envelope's two members are decoded independently. A detail the client
+// cannot use — the wrong JSON type, empty, or absent — costs the detail and
+// nothing else: the code still selects its sentinel, and Detail falls back to
+// the status text. A code the client cannot use still means "internal".
+func TestErrors_AnUnusableDetailDoesNotCostTheCode(t *testing.T) {
+	cases := []struct {
+		name         string
+		status       int
+		body         string
+		wantCode     string
+		wantDetail   string
+		wantSentinel error
+	}{
+		{"a string detail is kept as sent", 400, `{"error":"unsupported","detail":"invalid width"}`,
+			"unsupported", "invalid width", ErrUnsupported},
+		{"a number detail", 404, `{"error":"no_recent_scan","detail":123}`,
+			"no_recent_scan", "Not Found", ErrNoRecentScan},
+		{"an object detail", 503, `{"error":"queue_full","detail":{"a":1}}`,
+			"queue_full", "Service Unavailable", ErrQueueFull},
+		{"a mistyped detail ahead of the code", 400, `{"detail":[1],"error":"unsupported"}`,
+			"unsupported", "Bad Request", ErrUnsupported},
+		{"an empty detail", 404, `{"error":"no_recent_scan","detail":""}`,
+			"no_recent_scan", "Not Found", ErrNoRecentScan},
+		{"no detail member", 502, `{"error":"decode_failed"}`,
+			"decode_failed", "Bad Gateway", ErrDecodeFailed},
+		{"a mistyped code is not a code", 404, `{"error":7,"detail":"x"}`,
+			"internal", "Not Found", ErrInternal},
+		{"a syntax error after a valid code", 404, `{"error":"no_recent_scan","detail":}`,
+			"internal", "Not Found", ErrInternal},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				// Retry-After: 0 keeps the retried 503 row fast.
+				w.Header().Set("Retry-After", "0")
+				w.WriteHeader(tc.status)
+				_, _ = w.Write([]byte(tc.body))
+			}))
+			defer srv.Close()
+
+			_, err := newTestClient(t, srv.URL).PNG(t.Context(), "TLX")
+			var apiErr *APIError
+			if !errors.As(err, &apiErr) {
+				t.Fatalf("errors.As did not yield *APIError; err = %v", err)
+			}
+			if apiErr.Code != tc.wantCode {
+				t.Errorf("Code = %q, want %q", apiErr.Code, tc.wantCode)
+			}
+			if apiErr.Detail != tc.wantDetail {
+				t.Errorf("Detail = %q, want %q", apiErr.Detail, tc.wantDetail)
+			}
+			if !errors.Is(err, tc.wantSentinel) {
+				t.Errorf("errors.Is(err, %v) = false; err = %v", tc.wantSentinel, err)
+			}
+		})
+	}
+}
+
 func TestTransportFaults_AreNotMappedOntoTheSixCodes(t *testing.T) {
 	cases := []struct {
 		name    string
@@ -498,6 +574,71 @@ func TestTransportError_UnwrapsToTheStdlibError(t *testing.T) {
 	}
 }
 
+// The client does not follow redirects. The service never sends one, so a 3xx
+// means BaseURL points at something that is not the service, and it comes back
+// as the non-envelope *APIError carrying its status.
+//
+// The last row is the reason the policy exists. net/http echoes an unparseable
+// Location into its error verbatim, and it parses the header BEFORE it
+// consults CheckRedirect, so nothing in http.Client can keep it out of the
+// error text.
+func TestRedirects_AreNotFollowedAndLocationNeverReachesTheError(t *testing.T) {
+	const malformed = "http://user:hunter2@internal.example:8443/%zz?token=abc"
+	cases := []struct {
+		name     string
+		status   int
+		location string
+	}{
+		{"301", http.StatusMovedPermanently, "/elsewhere"},
+		{"302", http.StatusFound, "/elsewhere"},
+		{"303", http.StatusSeeOther, "/elsewhere"},
+		{"307", http.StatusTemporaryRedirect, "/elsewhere"},
+		{"308", http.StatusPermanentRedirect, "/elsewhere"},
+		{"302 with an unparseable Location", http.StatusFound, malformed},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			rec := &recorder{}
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				rec.record(r)
+				if r.URL.Path == "/elsewhere" {
+					// A followed redirect lands here and the call SUCCEEDS,
+					// which is what makes following visible to the test.
+					w.Header().Set("X-Radar-Metadata", testEnvelope)
+					_, _ = w.Write(testPayload)
+					return
+				}
+				w.Header().Set("Location", tc.location)
+				w.WriteHeader(tc.status)
+			}))
+			defer srv.Close()
+
+			_, err := newTestClient(t, srv.URL).PNG(t.Context(), "TLX")
+			if err == nil {
+				t.Fatal("PNG succeeded; the redirect was followed")
+			}
+			if calls, _, _, _ := rec.snapshot(); calls != 1 {
+				t.Errorf("server saw %d requests, want 1 (the redirect target must not be requested)", calls)
+			}
+			var apiErr *APIError
+			if !errors.As(err, &apiErr) {
+				t.Fatalf("errors.As did not yield *APIError; err = %v", err)
+			}
+			if apiErr.Status != tc.status {
+				t.Errorf("Status = %d, want %d", apiErr.Status, tc.status)
+			}
+			if !errors.Is(err, ErrInternal) {
+				t.Errorf("errors.Is(err, ErrInternal) = false; err = %v", err)
+			}
+			for _, leak := range []string{"hunter2", "internal.example", "token=abc", "elsewhere"} {
+				if strings.Contains(err.Error(), leak) {
+					t.Errorf("error text leaks %q from the Location header: %v", leak, err)
+				}
+			}
+		})
+	}
+}
+
 // countingTransport records attempts and serves a scripted status sequence.
 type countingTransport struct {
 	calls    atomic.Int32
@@ -542,6 +683,28 @@ func TestConfigTransport_IsWrappedByRetryNotBypassedByIt(t *testing.T) {
 	}
 	if !bytes.Equal(scan.Data, testPayload) {
 		t.Errorf("Data = %q, want the payload", scan.Data)
+	}
+}
+
+// brokenTransport breaks the RoundTripper contract: no response and no error.
+type brokenTransport struct{}
+
+func (brokenTransport) RoundTrip(*http.Request) (*http.Response, error) {
+	var none *http.Response
+	return none, nil
+}
+
+// Config.Transport is the consumer's code. One that returns neither a
+// response nor an error is a bug, and net/http reports it as an error; the
+// transports this client wraps around it must hand that through rather than
+// dereference the missing response first.
+func TestConfigTransport_ANilResponseWithNoErrorIsAnErrorNotAPanic(t *testing.T) {
+	c, err := New(Config{BaseURL: "http://radar.internal:8080", Transport: brokenTransport{}})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	if _, err := c.PNG(t.Context(), "TLX"); err == nil {
+		t.Fatal("PNG succeeded with a transport that returned no response")
 	}
 }
 

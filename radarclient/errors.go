@@ -53,7 +53,7 @@ func sentinelFor(code string) error {
 // through, so Code "internal" can arrive with any 5xx, not only 500.
 type APIError struct {
 	Code   string // one of errors.py:22-31's six, or whatever the wire sent
-	Detail string // the service's short human string
+	Detail string // the service's short human string, or the HTTP status text when it sent none
 	Status int    // the HTTP status it arrived with
 }
 

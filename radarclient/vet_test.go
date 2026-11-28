@@ -9,21 +9,31 @@ import (
 )
 
 // The two option interfaces exist so that passing a PNG-only option to
-// GeoJSON is a COMPILE error rather than a 400 from the service
-// (service.py:200-218). Nothing else in the suite can assert that, because a
-// test that asserts a compile failure cannot itself compile.
+// GeoJSON, or min_dbz to PNG, is a COMPILE error rather than a 400 from the
+// service (service.py:200-218). Nothing else in the suite can assert that,
+// because a test that asserts a compile failure cannot itself compile.
 //
 // So: each directory under radarclient/testdata named here is a package that
 // must NOT build, and this test drives go vet at it and reads the message.
-func TestPNGOptionOnGeoJSONIsACompileError(t *testing.T) {
+//
+// One directory per route, never several in one package. Every conversion
+// reports "cannot convert", so a package holding two of them would keep
+// failing to build after one had started compiling.
+func TestMixingOptionFamiliesIsACompileError(t *testing.T) {
 	cases := []struct {
 		dir  string
 		want string
 	}{
-		// Passing the option straight through.
+		// Passing an option straight to the method of the other family.
 		{"badopts", "missing method applyGeoJSON"},
-		// Converting it into the other family first.
-		{"badconv", "cannot convert"},
+		{"badoptspng", "missing method applyPNG"},
+		// Converting it into the other family first. This is what distinct
+		// field names on the three option types prevent.
+		{"badconv", "PNGOnlyOption) to type radarclient.GeoJSONOnlyOption"},
+		{"badconvgeopng", "GeoJSONOnlyOption) to type radarclient.PNGOnlyOption"},
+		// Converting it into SharedOption, which both methods accept.
+		{"badconvpngshared", "PNGOnlyOption) to type radarclient.SharedOption"},
+		{"badconvgeoshared", "GeoJSONOnlyOption) to type radarclient.SharedOption"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.dir, func(t *testing.T) {

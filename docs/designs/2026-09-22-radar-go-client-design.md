@@ -10,8 +10,9 @@ client), §6 (the error model), §9 (the test plan), §10 (migration)
 
 > **Amended 2026-09-30 — go-standards.md is binding.** During execution the
 > plan's code was linted with go-tricorder's baseline (the config go-standards
-> §8.5 names) rather than stock `golangci-lint`, and four things in this
-> document changed as a result. The body below is left as approved; where it
+> §8.5 names) rather than stock `golangci-lint`, and items 1 to 4 below
+> changed in this document as a result; the items after them record what
+> changed later. The body below is left as approved; where it
 > disagrees with this note, this note wins. The full account is the
 > "Amendment 2026-09-30" section of
 > `docs/plans/2026-09-22-radar-go-client-implementation.md`.
@@ -50,6 +51,17 @@ client), §6 (the error model), §9 (the test plan), §10 (migration)
 >    retry policy, and one span with one `traceparent` per call needs
 >    `otelhttp` outside the retry layer, where a consumer cannot put it. The
 >    cost is one direct dependency and eight indirect ones in every consumer.
+> 7. **Changes from the follow-ups (2026-10-02).** The client does not follow
+>    redirects (§5.2, §6.3): a 3xx reaches the caller as the non-envelope
+>    `APIError` carrying its status, so `BaseURL` must be the address that
+>    answers. A transport removes `Location` from every 3xx response rather
+>    than setting `CheckRedirect`, because `net/http` parses that header
+>    before it consults `CheckRedirect` and puts an unparseable value into its
+>    error verbatim. `New` also rejects a bare trailing `?` or `#` (§3.1). On a
+>    non-2xx, a `detail` that is empty, absent or of the wrong JSON type falls
+>    back to the status text and no longer costs the code (§5.2). An integer
+>    `Retry-After` too large to convert is capped at `MaxBackoff` instead of
+>    overflowing into an immediate retry (§6.2).
 >
 > Unchanged, deliberately: `http.Client.Timeout` and `ResponseHeaderTimeout`
 > both stay zero (§6.3), the first with a justified `//nolint`.

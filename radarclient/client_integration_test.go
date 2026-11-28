@@ -6,7 +6,10 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"net/http"
 	"os"
+	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -40,6 +43,40 @@ func siteFor(t *testing.T) string {
 
 func newClient(t *testing.T) *radarclient.Client {
 	t.Helper()
+	// nil is the package default base transport.
+	return newClientVia(t, nil)
+}
+
+// wireRecorder is a base transport that remembers what the last attempt put
+// on the wire and what came back. Scan.Data is identical under both encodings
+// by design, which is exactly why the payload cannot show which exchange
+// happened; the query and the Content-Type can.
+type wireRecorder struct {
+	mu          sync.Mutex
+	encoding    string
+	contentType string
+}
+
+func (w *wireRecorder) RoundTrip(req *http.Request) (*http.Response, error) {
+	resp, err := http.DefaultTransport.RoundTrip(req)
+	if err != nil {
+		return nil, err
+	}
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.encoding = req.URL.Query().Get("encoding")
+	w.contentType = resp.Header.Get("Content-Type")
+	return resp, nil
+}
+
+func (w *wireRecorder) last() (encoding, contentType string) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.encoding, w.contentType
+}
+
+func newClientVia(t *testing.T, transport http.RoundTripper) *radarclient.Client {
+	t.Helper()
 	// 180s per attempt: a cold PNG render is 10-16s native and ~40s under
 	// Rosetta, and the container in `task smoke` runs linux/amd64. Only the
 	// PNG subtest is likely to be a cache hit — smoke:wire warms
@@ -51,6 +88,7 @@ func newClient(t *testing.T) *radarclient.Client {
 		BaseURL:   baseURL(t),
 		Timeout:   180 * time.Second,
 		UserAgent: "radar-smoke-client/1",
+		Transport: transport,
 	})
 	if err != nil {
 		t.Fatalf("New: %v", err)
@@ -103,19 +141,54 @@ func TestIntegration_PNGGeoJSONEncodingsAndAnErrorPath(t *testing.T) {
 	})
 
 	t.Run("base64 yields byte-identical data", func(t *testing.T) {
-		raw, err := c.GeoJSON(ctx, site, radarclient.WithSource(radarclient.SourceL2))
-		if err != nil {
-			t.Fatalf("GeoJSON raw: %v", err)
-		}
-		b64, err := c.GeoJSON(ctx, site,
-			radarclient.WithSource(radarclient.SourceL2),
-			radarclient.WithEncoding(radarclient.EncodingBase64))
-		if err != nil {
-			t.Fatalf("GeoJSON base64: %v", err)
+		wire := &wireRecorder{}
+		c := newClientVia(t, wire)
+
+		// The PAIR is tried twice. Discovery is cached for 30s and the Level
+		// II chunk count is part of the render's cache key, so a chunk that
+		// lands between the two calls makes the second one a newer scan:
+		// about one run in a thousand. A mismatch twice running is not that.
+		var raw, b64 *radarclient.Scan
+		for attempt := range 2 {
+			var err error
+			raw, err = c.GeoJSON(ctx, site, radarclient.WithSource(radarclient.SourceL2))
+			if err != nil {
+				t.Fatalf("GeoJSON raw: %v", err)
+			}
+			b64, err = c.GeoJSON(ctx, site,
+				radarclient.WithSource(radarclient.SourceL2),
+				radarclient.WithEncoding(radarclient.EncodingBase64))
+			if err != nil {
+				t.Fatalf("GeoJSON base64: %v", err)
+			}
+			if bytes.Equal(raw.Data, b64.Data) {
+				break
+			}
+			t.Logf("attempt %d: %d raw bytes vs %d base64 bytes; a new chunk may have landed between the calls",
+				attempt+1, len(raw.Data), len(b64.Data))
 		}
 		if !bytes.Equal(raw.Data, b64.Data) {
-			t.Errorf("encoding changed the payload: %d raw bytes vs %d base64 bytes",
+			t.Fatalf("encoding changed the payload twice running: %d raw bytes vs %d base64 bytes",
 				len(raw.Data), len(b64.Data))
+		}
+
+		// Equal payloads do not show that the base64 path ran: a client that
+		// dropped WithEncoding would fetch raw twice and compare equal. The
+		// last exchange on the wire is the second call's, and it must have
+		// asked for base64 and been answered with the JSON envelope.
+		encoding, contentType := wire.last()
+		if encoding != "base64" {
+			t.Errorf("the second request carried encoding=%q, want base64: WithEncoding did not reach the wire", encoding)
+		}
+		if !strings.HasPrefix(contentType, "application/json") {
+			t.Errorf("the second response was %q, want the application/json envelope", contentType)
+		}
+
+		// The same scan under both encodings, so the same identity. Only the
+		// identity: data_age_seconds grows between the two calls.
+		rm, bm := raw.Metadata, b64.Metadata
+		if bm.Format != "geojson" || bm.Site != rm.Site || bm.Product != rm.Product || !bm.ScanTime.Equal(rm.ScanTime) {
+			t.Errorf("base64 Metadata = %+v, want the same site, product and scan time as raw %+v", bm, rm)
 		}
 	})
 

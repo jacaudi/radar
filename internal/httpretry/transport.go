@@ -248,13 +248,20 @@ func isHTTPToHTTPS(err error) bool {
 }
 
 // backoffFor returns the wait duration before retry attempt+1. Honors a
-// Retry-After response header (in seconds) when present. Otherwise uses
-// exponential backoff with full jitter capped at maxBackoff.
+// Retry-After response header (a non-negative integer of seconds) when
+// present, up to maxBackoff. Otherwise uses exponential backoff with full
+// jitter capped at maxBackoff.
 func backoffFor(attempt int, initial, maxBackoff time.Duration, resp *http.Response) time.Duration {
 	if resp != nil {
 		if ra := resp.Header.Get("Retry-After"); ra != "" {
 			if secs, err := strconv.Atoi(ra); err == nil && secs >= 0 {
-				return min(time.Duration(secs)*time.Second, maxBackoff)
+				// Compare in whole seconds, before converting: the product
+				// secs*time.Second overflows int64 above 9223372036 and wraps
+				// negative, which a min() against maxBackoff would keep.
+				if time.Duration(secs) > maxBackoff/time.Second {
+					return maxBackoff
+				}
+				return time.Duration(secs) * time.Second
 			}
 		}
 	}

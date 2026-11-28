@@ -74,7 +74,7 @@ exact upstream messages so the next real warning still surfaces. Do not widen
 them to a bare `ignore`, and do not add `filterwarnings = ["error"]` —
 matplotlib and cartopy warn at import.
 
-The Go suite is 54 tests run with `-race` by `task go:test`, plus a fuzz target
+The Go suite is 61 tests run with `-race` by `task go:test`, plus a fuzz target
 and an example. One of them, `radarclient/vet_test.go`, shells out to `go vet`
 against packages under `radarclient/testdata/` that must not compile.
 

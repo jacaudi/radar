@@ -5023,6 +5023,7 @@ The pipeline: validate → discover (TTL-cached) → cache lookup → queue → 
 Create `service/tests/test_service.py`:
 
 ```python
+import threading
 from datetime import UTC, datetime, timedelta
 
 import pytest
@@ -5061,7 +5062,7 @@ class FakeSource:
         return ScanRef(
             source="l2", site=site, product=product, requested_product=product,
             identity=self.identity, scan_time=WHEN, uploaded_at=WHEN,
-            complete=True, locator=("k",),
+            complete=self.complete, locator=self.locator,
         )
 
     def download(self, ref):
@@ -5229,6 +5230,112 @@ def _geojson_factory(_name):
     )()
 
 
+@pytest.mark.parametrize(
+    "first,second",
+    [
+        ({"width": 400}, {"width": 401}),
+        ({"height": 400}, {"height": 401}),
+        ({"range_km": 100.0}, {"range_km": 200.0}),
+        ({"center_lat": 35.0, "center_lon": -97.0}, {"center_lat": 36.0, "center_lon": -97.0}),
+        ({"center_lat": 35.0, "center_lon": -97.0}, {"center_lat": 35.0, "center_lon": -98.0}),
+    ],
+    ids=["width", "height", "range_km", "center_lat", "center_lon"],
+)
+def test_every_render_option_is_part_of_the_cache_key(parts, first, second) -> None:
+    """One case per dimension.
+
+    A test that varies only width lets height, range_km and both centers be
+    deleted from the key with the suite still green -- measured: four
+    separate deletions each survived the whole file.
+    """
+    svc, source, renderer, _cache = parts
+    svc.serve(_req(opts=RenderOptions(**first)))
+    svc.serve(_req(opts=RenderOptions(**second)))
+    assert renderer.calls == 2
+
+
+def test_format_is_part_of_the_cache_key(parts) -> None:
+    """The worst single omission: a PNG and a GeoJSON request for the same
+    scan and options would share one entry, and the second caller would
+    receive PNG bytes under Content-Type: application/geo+json.
+    """
+    svc, _source, renderer, _cache = parts
+    png = svc.serve(_req(fmt="png"))
+    svc._renderer_factory = _geojson_factory  # type: ignore[attr-defined]
+    geojson = svc.serve(_req(fmt="geojson"))
+    assert png.media_type != geojson.media_type
+    assert geojson.cache_hit is False
+
+
+def test_a_growing_level2_volume_is_not_served_from_cache(parts) -> None:
+    """Same identity, more chunks: different bytes, so a different key.
+
+    A Level II identity is the volume-start stamp, constant for the whole
+    4-6 minute volume, while the chunk set grows throughout it.
+    """
+    svc, source, renderer, _cache = parts
+    source.complete = False
+    svc.serve(_req())
+    # Same identity; more chunks have landed.
+    source.locator = ("k", "k2")
+    source.complete = True
+    second = svc.serve(_req())
+    assert renderer.calls == 2
+    assert second.cache_hit is False
+
+
+def test_download_and_decode_run_inside_the_queue(parts) -> None:
+    """The bound only bounds if the expensive work is inside it.
+
+    Hoisting download and decode above submit() leaves the queue bounding
+    the render alone while an 8.5 MB fetch and a pyart decode run
+    unbounded -- measured: that inversion survived the whole file.
+    RenderQueue names its workers, so the thread name is the evidence.
+    """
+    svc, source, _renderer, _cache = parts
+    seen: dict[str, str] = {}
+
+    real_download = source.download
+    real_decode = source.decode
+
+    def download(ref):  # type: ignore[no-untyped-def]
+        seen["download"] = threading.current_thread().name
+        return real_download(ref)
+
+    def decode(raw, ref):  # type: ignore[no-untyped-def]
+        seen["decode"] = threading.current_thread().name
+        return real_decode(raw, ref)
+
+    source.download = download  # type: ignore[method-assign]
+    source.decode = decode  # type: ignore[method-assign]
+    svc.serve(_req())
+
+    assert seen["download"].startswith("radar-render")
+    assert seen["decode"].startswith("radar-render")
+
+
+def test_discovery_cache_expires(parts) -> None:
+    """Without a monotonic seam this cannot be written at all.
+
+    Measured: removing the TTL comparison entirely -- so a discovery
+    result is cached forever -- survived the whole file.
+    """
+    svc, source, _renderer, _cache = parts
+    ticks = [1000.0]
+    svc._monotonic = lambda: ticks[0]  # type: ignore[attr-defined]
+
+    svc.serve(_req())
+    assert source.latest_calls == 1
+
+    ticks[0] += svc._config.discovery_ttl_seconds - 1
+    svc.serve(_req())
+    assert source.latest_calls == 1, "still inside the TTL"
+
+    ticks[0] += 2
+    svc.serve(_req())
+    assert source.latest_calls == 2, "TTL expired, discovery must re-run"
+
+
 def test_png_only_options_are_rejected_for_geojson(parts) -> None:
     svc, _source, _renderer, _cache = parts
     svc._renderer_factory = _geojson_factory  # type: ignore[attr-defined]
@@ -5335,6 +5442,12 @@ class RadarService:
         queue: RenderQueue,
         renderer_factory: Callable[[str], Renderer] = get_renderer,
         clock: Callable[[], datetime] = lambda: datetime.now(UTC),
+        # A SECOND clock, deliberately. `clock` is a wall clock and answers
+        # "how old is this scan"; a wall clock must never drive a TTL,
+        # because an NTP step backwards would extend every entry. They are
+        # separate seams because they measure different things -- and
+        # without this one, no test can observe discovery expiring.
+        monotonic: Callable[[], float] = time.monotonic,
     ) -> None:
         self._config = config
         self._sources = sources
@@ -5342,6 +5455,7 @@ class RadarService:
         self._queue = queue
         self._renderer_factory = renderer_factory
         self._clock = clock
+        self._monotonic = monotonic
         self._discovery: dict[tuple[str, str, str], _Discovered] = {}
         self._discovery_lock = threading.Lock()
 
@@ -5433,7 +5547,7 @@ class RadarService:
     def _discover(self, source: Source, site: Site, product: str) -> ScanRef | None:
         ttl = self._config.discovery_ttl_seconds
         key = (source.name, site.code, product)
-        now = time.monotonic()
+        now = self._monotonic()
 
         if ttl > 0:
             with self._discovery_lock:
@@ -5506,6 +5620,18 @@ def _cache_key(ref: ScanRef, fmt: str, opts: RenderOptions) -> str:
             ref.requested_product,
             fmt,
             ref.identity,
+            # Volume PROGRESS, not just volume identity. A Level II
+            # identity is the volume-start stamp alone, but within that one
+            # identity the chunk set grows for 4-6 minutes and `complete`
+            # flips False->True. Without this, a caller arriving early
+            # renders 3 of 17 chunks and every later caller in the cycle is
+            # served that partial image -- with a `complete: false` that is
+            # no longer true -- because PayloadCache has no TTL, only LRU.
+            # level2.py justifies serving in-progress volumes on the premise
+            # that a partial render expires with the cache; this is what
+            # makes that premise true. Level III locators are always one
+            # key, so this is a constant there and costs nothing.
+            f"n{len(ref.locator)}",
             f"{opts.width}x{opts.height}",
             f"r{opts.range_km:.1f}",
             f"c{center[0]},{center[1]}",

@@ -15,11 +15,12 @@ which is why the service runs a single uvicorn worker permanently.
 from __future__ import annotations
 
 import threading
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass
+from typing import Any
 
 from opentelemetry.exporter.prometheus import PrometheusMetricReader
-from opentelemetry.metrics import Counter, Histogram
+from opentelemetry.metrics import CallbackOptions, Counter, Histogram, Observation
 from opentelemetry.sdk.metrics import MeterProvider
 from opentelemetry.sdk.metrics.view import ExplicitBucketHistogramAggregation, View
 from opentelemetry.sdk.resources import SERVICE_NAME, SERVICE_VERSION, Resource
@@ -123,3 +124,83 @@ def shared_metrics() -> tuple[MeterProvider, Callable[[], bytes], Instruments]:
             provider, render = build_meter_provider()
             _shared = (provider, render, build_instruments(provider))
         return _shared
+
+
+def register_observables(provider: MeterProvider, monitor: Any, queue: Any) -> None:
+    """§7.4's dependency and queue gauges, read at scrape time.
+
+    `monitor` must expose `snapshot()` and `last_pass()`; `queue` must expose
+    `depth`, `capacity` and `busy`. Both are typed `Any` rather than given an
+    interface: there is one implementation of each and no test double that
+    needs one, so an interface here would be a boundary with nothing on the
+    other side.
+
+    Observable rather than recorded: every value here is derived from state
+    that already exists -- the monitor's latched snapshot and the queue's
+    counters -- so recording them from the request path would keep the same
+    numbers in two places. snapshot() performs no I/O, so a scrape is cheap.
+
+    "Every check is exported to Prometheus so failures are visible before a
+    probe flips" (§7.4). The queue gauges matter most: they make saturation
+    alertable well before it would ever flip a probe, which is the outcome
+    readiness-based shedding is usually reached for in the first place.
+    """
+    meter = provider.get_meter(_NAMESPACE)
+
+    # Two callbacks call snapshot() per scrape (_last_success reads the
+    # retained map instead). snapshot() advances the /ready hysteresis latch,
+    # which is safe -- the latch is a function of the queue's monotonic marks
+    # and the previous verdict, so an extra evaluation only lets a transition
+    # fire at the earliest instant its condition already holds -- but it is
+    # why these are two calls and not six.
+
+    def _up(_options: CallbackOptions) -> Iterable[Observation]:
+        for check in monitor.snapshot().checks:
+            yield Observation(
+                1 if check.passing() else 0,
+                {"name": check.name, "kind": check.kind},
+            )
+
+    def _duration(_options: CallbackOptions) -> Iterable[Observation]:
+        for check in monitor.snapshot().checks:
+            yield Observation(check.latency_ms / 1000.0, {"name": check.name})
+
+    def _last_success(_options: CallbackOptions) -> Iterable[Observation]:
+        # RETAINED across failures, read from the monitor rather than off the
+        # current result. "How long has this dependency been down?" is the
+        # only question this gauge answers, so dropping the series the moment
+        # a check starts failing removes it exactly when it is needed --
+        # §7.4's example shows it beside radar_dependency_up{s3_l2} 0.
+        for name, when in monitor.last_pass().items():
+            yield Observation(when.timestamp(), {"name": name})
+
+    meter.create_observable_gauge(
+        f"{_NAMESPACE}_dependency_up",
+        callbacks=[_up],
+        description="1 when a readiness check passes, 0 when it fails",
+    )
+    meter.create_observable_gauge(
+        f"{_NAMESPACE}_dependency_check_duration_seconds",
+        callbacks=[_duration],
+        description="How long the latest evaluation of each check took",
+    )
+    meter.create_observable_gauge(
+        f"{_NAMESPACE}_dependency_last_success_timestamp_seconds",
+        callbacks=[_last_success],
+        description="Unix time of each check's most recent pass",
+    )
+    meter.create_observable_gauge(
+        f"{_NAMESPACE}_render_queue_depth",
+        callbacks=[lambda _o: [Observation(queue.depth)]],
+        description="Admitted render work not yet complete",
+    )
+    meter.create_observable_gauge(
+        f"{_NAMESPACE}_render_queue_capacity",
+        callbacks=[lambda _o: [Observation(queue.capacity)]],
+        description="Total admitted work the queue will hold",
+    )
+    meter.create_observable_gauge(
+        f"{_NAMESPACE}_render_workers_busy",
+        callbacks=[lambda _o: [Observation(queue.busy)]],
+        description="Render workers currently executing",
+    )

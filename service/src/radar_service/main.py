@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
+import atexit
 import logging
 
 import uvicorn
 
 from radar_service.app import build_app
 from radar_service.config import Config
+from radar_service.metrics import register_observables, shared_metrics
+from radar_service.readiness import ReadinessMonitor
 
 
 def run() -> None:
@@ -27,9 +30,23 @@ def run() -> None:
         config.render_workers,
         worst_case_mb,
     )
+
+    app = build_app(config)
+    # start() spawns a thread and returns: the static and startup checks take
+    # tens of seconds, and §7.4 prescribes a startup probe on /ready for
+    # exactly that. Blocking here would delay the listener bind, which no
+    # probe can observe.
+    monitor = ReadinessMonitor(config=config, queue=app.state.service.queue)
+    monitor.start()
+    app.state.readiness = monitor
+    register_observables(shared_metrics()[0], monitor, app.state.service.queue)
+    # The one real caller of stop(); the thread is a daemon, so this only
+    # shortens shutdown rather than enabling it.
+    atexit.register(monitor.stop)
+
     # Single worker: the cache and the render queue are in-process state.
     uvicorn.run(
-        build_app(config),
+        app,
         host="0.0.0.0",  # noqa: S104 - container-facing listener
         port=config.port,
         workers=1,

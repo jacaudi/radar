@@ -212,7 +212,73 @@ read p99 as render cost.
 last value for 5 minutes, so write alerts as
 `radar_dependency_up{kind!="startup"} == 0` rather than matching every series.
 
-## 7. Tear down
+## 7. Probes: `/health`, `/ready`, and `/metrics`
+
+`/health` is **liveness**: it touches no dependency, performs no I/O, and
+answers in milliseconds. The image's `HEALTHCHECK` uses it.
+
+`/ready` is **readiness**: `200` when every required check passes, `503`
+otherwise, with a body naming each dependency and why it failed.
+
+```bash
+curl -s http://localhost:8080/ready | jq '.status, (.checks[] | {name, status, detail})'
+```
+
+**Do not wire a container healthcheck or a restart policy to `/ready`.** It
+reports `not_ready` on sustained queue saturation by design — that is load
+shedding, so a Kubernetes readiness probe withdraws the replica and siblings
+absorb the traffic. A restart policy would instead kill a merely-busy
+container, destroying every in-flight render and making the next pod's
+overload worse.
+
+Py-ART and cartopy imports plus the startup smoke render take tens of
+seconds, so deployments need a **startup probe** on `/ready` with a generous
+failure threshold. The other two are specified rather than left to kubelet
+defaults, which would silently break the designed 15-second hysteresis — at
+`periodSeconds: 10, failureThreshold: 3` withdrawal lags to ~45 s and
+restoration to ~25 s:
+
+```yaml
+startupProbe:
+  httpGet: { path: /ready, port: 8080 }
+  periodSeconds: 5
+  failureThreshold: 30          # ~2.5 min for imports + smoke render
+livenessProbe:
+  httpGet: { path: /health, port: 8080 }
+  periodSeconds: 10
+  timeoutSeconds: 5
+  failureThreshold: 6           # ~1 min before a restart means something
+readinessProbe:
+  httpGet: { path: /ready, port: 8080 }
+  periodSeconds: 5
+  failureThreshold: 2
+  successThreshold: 1
+```
+
+### Readiness configuration
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `READY_REQUIRE_SOURCES` | `l2,l3` | Which source checks gate readiness. DRAS uses only Level II and Stormglass only Level III, so a Level III outage should not withdraw a DRAS-only deployment. A non-required check still runs and is still reported. |
+| `READY_CACHE_SECONDS` | `30` | Refresher interval for network checks. A result older than 3× this is reported `stale` and counts as failing. |
+| `READY_FAIL_ON_QUEUE_FULL` | `true` | Whether sustained saturation flips readiness. |
+| `READY_QUEUE_SATURATED_SECONDS` | `15` | Hysteresis window, in **both** directions. |
+
+**On the `render_queue` denominator.** The check's detail reads
+`"<depth>/<capacity> queued"`, and `capacity` is `RENDER_WORKERS +
+RENDER_QUEUE_DEPTH` — total admitted work in flight, not the queue depth
+alone. At the defaults that is `12`, not `8`. `radar_render_queue_capacity`
+carries the same number, so an alert written against `RENDER_QUEUE_DEPTH`
+would be wrong by the worker count.
+
+**Single-replica deployments must set `READY_FAIL_ON_QUEUE_FULL=false`.**
+There is no sibling to shed to, so withdrawing the only endpoint turns a
+slowdown into a hard outage. Raise the replica count and the default becomes
+correct again.
+
+`/metrics` serves Prometheus text exposition and requires nothing external.
+
+## 8. Tear down
 
 ```bash
 docker rm -f radar-dev

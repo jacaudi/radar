@@ -234,15 +234,35 @@ def build_app(config: Config | None = None, service: _Servable | None = None) ->
             min_dbz=min_dbz,
         )
 
+        started = time.monotonic()
+        instruments = request.app.state.metrics
         try:
             result = request.app.state.service.serve(scan_request)
         except ServiceError as exc:
+            # The error CODE is the outcome label. There is no separate S3
+            # counter: the handler cannot tell an S3 listing or download
+            # failure (which raises "internal") from an oversized payload
+            # (also "internal"), and "no_recent_scan" is not a failure of S3
+            # at all -- discovery succeeded and the radar was quiet.
+            # requests_total{source="l2",outcome="internal"} is the honest
+            # S3-failure signal.
+            instruments.requests_total.add(
+                1, {"source": source, "format": format, "outcome": exc.code}
+            )
             return _error(exc)
         except Exception:
             # Never leak the underlying message: it can carry bucket names
             # and keys. Log it server-side instead.
             _LOG.exception("unhandled error serving %s", site)
+            instruments.requests_total.add(
+                1, {"source": source, "format": format, "outcome": "internal"}
+            )
             return _error(ServiceError("internal", "internal error"))
+
+        instruments.requests_total.add(1, {"source": source, "format": format, "outcome": "ok"})
+        instruments.render_duration.record(
+            time.monotonic() - started, {"source": source, "format": format}
+        )
 
         header = result.metadata.to_header()
         if encoding == "base64":

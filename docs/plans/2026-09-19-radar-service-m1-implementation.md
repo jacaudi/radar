@@ -3993,7 +3993,14 @@ for `add_footer`.**
 
 Any `sweep=0` / `[0]` indexing stays; it is now correct for the stated reason.
 
-**(e) No change is needed for RhoHV.** DRAS already guards it correctly at `render.py:366` (`if "cross_correlation_ratio" in radar.fields:`) and there is exactly one read. Verify with `grep -n 'cross_correlation_ratio' service/src/radar_service/renderers/png.py` — expect one guarded occurrence. Level III scans carry reflectivity only, and the guard is what lets them render; leave it alone.
+**(e) Delete `matplotlib.use("Agg")`.** Step 1 copies `render.py` verbatim, so
+the call comes across with it. It does not belong here: `radar_service/__init__.py`
+is the one place the process sets its backend, and a parent package is imported
+before any submodule, so it has already run by the time this module loads. This
+line has tried to reappear in five separate modules across this plan; every copy
+is a contract duplicated across siblings.
+
+**(f) No change is needed for RhoHV.** DRAS already guards it correctly at `render.py:366` (`if "cross_correlation_ratio" in radar.fields:`) and there is exactly one read. Verify with `grep -n 'cross_correlation_ratio' service/src/radar_service/renderers/png.py` — expect one guarded occurrence. Level III scans carry reflectivity only, and the guard is what lets them render; leave it alone.
 
 - [ ] **Step 3: Append the `Renderer` wrapper to `png.py`**
 
@@ -4179,7 +4186,10 @@ Expected: all pass; mypy clean.
 - [ ] **Step 7: Commit**
 
 ```bash
-git add service/src/radar_service/renderers/png.py service/tests/test_png.py
+git add service/src/radar_service/renderers/png.py \
+        service/src/radar_service/renderers/__init__.py \
+        service/tests/test_png.py \
+        service/tests/test_geojson.py
 git commit -m "feat(task-9): PNG renderer across both sources"
 ```
 

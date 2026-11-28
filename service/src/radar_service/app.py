@@ -53,7 +53,17 @@ def build_app(config: Config | None = None, service: _Servable | None = None) ->
     cfg = config if config is not None else Config.from_env()
     svc: _Servable = service if service is not None else build_service(cfg)
 
-    app = FastAPI(title="radar", version=VERSION, docs_url=None, redoc_url=None)
+    # openapi_url=None as well as docs_url/redoc_url: disabling the two doc
+    # UIs leaves /openapi.json serving the full schema, which is a third
+    # public endpoint the contract never declared. Once a caller generates
+    # a client from it, it is part of the surface.
+    app = FastAPI(
+        title="radar",
+        version=VERSION,
+        docs_url=None,
+        redoc_url=None,
+        openapi_url=None,
+    )
     app.state.config = cfg
     app.state.service = svc
     app.state.started_at = time.monotonic()
@@ -76,11 +86,33 @@ def build_app(config: Config | None = None, service: _Servable | None = None) ->
     async def _http_handler(_r: Request, exc: StarletteHTTPException) -> Response:
         # A 404 from the router is an unknown ROUTE, not an unknown site;
         # unknown_site is raised by the service layer and never reaches here.
+        #
+        # DELIBERATE EXCEPTION TO THE SIX-CODE TABLE, documented because it
+        # is otherwise a contradiction: exc.status_code is passed through
+        # verbatim, so an unknown path answers 404 and a wrong method 405,
+        # while STATUS_FOR_CODE["unsupported"] is 400. These are TRANSPORT
+        # statuses from the router, not service errors -- coercing a
+        # router 404 to 400 would be worse HTTP, and a generated client
+        # should read the envelope's `error` field, which is always one of
+        # the six. The six-code table governs what the SERVICE raises.
         code = "unsupported" if exc.status_code < 500 else "internal"
         return JSONResponse(
             status_code=exc.status_code,
             content={"error": code, "detail": str(exc.detail)},
         )
+
+    @app.exception_handler(Exception)
+    async def _unhandled_handler(_r: Request, exc: Exception) -> Response:
+        """The route's try covers service.serve(); this covers everything else.
+
+        to_header(), to_dict(), b64encode and any handler or middleware
+        fault all sit OUTSIDE that try. Without this, Starlette's
+        ServerErrorMiddleware answers them with a plain-text
+        "Internal Server Error" -- a second error contract, on the one
+        layer that cannot be changed once a caller depends on it.
+        """
+        _LOG.exception("unhandled error outside the request handler")
+        return _error(ServiceError("internal", "internal error"))
 
     @app.get("/health")
     async def health() -> dict[str, object]:

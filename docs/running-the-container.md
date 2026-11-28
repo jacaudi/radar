@@ -69,7 +69,7 @@ curl -s --max-time 120 -D - -o katx.png \
 open katx.png
 ```
 
-Expect a ~300 KB `image/png`, 1000×1188, and a header like:
+Expect a ~300 KB `image/png`, 1000×1238, and a header like:
 
 ```
 content-type: image/png
@@ -78,6 +78,11 @@ x-radar-metadata: {"site":"ATX","icao":"KATX","source":"l2","product":"base_refl
   "bbox":[-125.77,44.92,-120.31,51.75],"data_age_seconds":42.6,"complete":false,
   "service_version":"development"}
 ```
+
+The requested `height` (default 1100) is the map's. Two strips are added under
+it: the dBZ colour bar, 50 px, spanning the map frame, and the footer line,
+8% of the height. `RENDER_SHOW_COLORBAR=false` and `RENDER_SHOW_FOOTER=false`
+each remove one.
 
 **Timing:** a PNG took ~40 s here. The 10–16 s figure is native; the rest is
 Rosetta translating x86 numpy and matplotlib. Hence `--max-time 120`.

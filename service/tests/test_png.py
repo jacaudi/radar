@@ -1,15 +1,22 @@
 import gzip
 import io
+from collections.abc import Iterator
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import Any
 
+import matplotlib.pyplot as plt
+import numpy as np
 import pytest
+from cartopy.mpl.gridliner import Gridliner  # type: ignore[import-untyped]
+from matplotlib.figure import Figure
 from PIL import Image
 
 from radar_service.config import Config
 from radar_service.fixtures import smoke_fixture_path
 from radar_service.model import DecodedScan, RenderOptions, ScanRef
-from radar_service.renderers.png import PngRenderer, render_base_reflectivity
+from radar_service.renderers import basemap, furniture, png
+from radar_service.renderers.png import PngRenderer, _render_figure, render_base_reflectivity
 from radar_service.renderers.style import RenderStyle
 from radar_service.sites import resolve
 
@@ -34,14 +41,39 @@ def _ref(source: str, site: str, product: str) -> ScanRef:
     )
 
 
-@pytest.fixture
-def l2_scan() -> DecodedScan:
+def _decode_l2() -> DecodedScan:
     from radar_service.sources.level2 import Level2Source
 
     raw = gzip.decompress((FIXTURES / "KATX_test.ar2v.gz").read_bytes())
     return Level2Source(bucket="b", region="us-east-1", client=object()).decode(
         raw, _ref("l2", "ATX", "base_reflectivity")
     )
+
+
+@pytest.fixture
+def l2_scan() -> DecodedScan:
+    return _decode_l2()
+
+
+@pytest.fixture(scope="module")
+def default_figure() -> Iterator[tuple[Figure, Any]]:
+    """One default render of the KATX fixture, drawn and left open.
+
+    Shared by the layout tests below because a render takes seconds. They
+    read the figure and never change it.
+    """
+    fig, ax = _render_figure(_decode_l2(), RenderOptions(), RenderStyle(), None)
+    fig.canvas.draw()
+    yield fig, ax
+    plt.close(fig)
+
+
+def _colorbar_axes(fig: Figure) -> Any:
+    """The axes that carries the "dBZ" unit: wherever the colour bar is."""
+    for axes in fig.axes:
+        if any(text.get_text() == "dBZ" for text in axes.texts):
+            return axes
+    raise AssertionError('no axes carries a "dBZ" label')
 
 
 @pytest.fixture
@@ -73,17 +105,127 @@ def test_dimensions_match_the_requested_width(l2_scan: DecodedScan) -> None:
     assert Image.open(io.BytesIO(result.payload)).width == 600
 
 
-def test_footer_adds_height_and_disabling_it_does_not(l2_scan: DecodedScan) -> None:
-    """Ported from DRAS's dimensions tests, against the new options split."""
-    opts = RenderOptions(width=600, height=650)
-    with_footer = Image.open(
-        io.BytesIO(render_base_reflectivity(l2_scan, opts, RenderStyle(show_footer=True)))
-    )
-    without = Image.open(
-        io.BytesIO(render_base_reflectivity(l2_scan, opts, RenderStyle(show_footer=False)))
-    )
-    assert without.height == 650
-    assert with_footer.height > without.height
+@pytest.mark.parametrize(
+    ("style", "want"),
+    [
+        (RenderStyle(show_colorbar=True, show_footer=True), (50, 88)),
+        (RenderStyle(show_colorbar=False, show_footer=True), (0, 88)),
+        (RenderStyle(show_colorbar=True, show_footer=False), (50, 0)),
+        (RenderStyle(show_colorbar=False, show_footer=False), (0, 0)),
+        # The colour bar strip is sized for its text, which is set in points:
+        # at twice the dpi the same text needs twice the pixels. The footer
+        # strip is a fraction of the requested height and does not move.
+        (RenderStyle(dpi=200), (100, 88)),
+    ],
+)
+def test_each_strip_under_the_map_adds_its_own_height(
+    style: RenderStyle, want: tuple[int, int]
+) -> None:
+    """The requested height is the MAP's. The colour bar and the footer each
+    add a strip beneath it, and each can be switched off on its own."""
+    assert png._strip_heights(RenderOptions(width=1000, height=1100), style) == want
+
+
+def test_the_default_image_is_the_map_plus_both_strips(
+    default_figure: tuple[Figure, Any],
+) -> None:
+    fig, _ax = default_figure
+    assert fig.canvas.get_width_height() == (1000, 1100 + 50 + 88)
+
+
+def test_the_colour_bar_sits_under_the_map_and_spans_its_frame(
+    default_figure: tuple[Figure, Any],
+) -> None:
+    fig, ax = default_figure
+    frame = ax.get_window_extent()
+    bar = _colorbar_axes(fig).get_window_extent()
+    assert bar.x0 == pytest.approx(frame.x0, abs=0.5)
+    assert bar.x1 == pytest.approx(frame.x1, abs=0.5)
+    # Figure pixels count up from the bottom: the bar's top is below the map's
+    # bottom edge.
+    assert bar.y1 <= frame.y0
+
+
+def test_nothing_is_drawn_over_the_map(default_figure: tuple[Figure, Any]) -> None:
+    """An inset colour bar hides whatever is under it; on KATX that was the
+    open water in the bottom-left corner."""
+    fig, ax = default_figure
+    frame = ax.get_window_extent()
+    assert ax.child_axes == []
+    for other in fig.axes:
+        if other is not ax:
+            assert not frame.overlaps(other.get_window_extent())
+
+
+def test_the_colour_bar_is_ticked_every_ten_dbz(default_figure: tuple[Figure, Any]) -> None:
+    fig, _ax = default_figure
+    assert list(_colorbar_axes(fig).get_xticks()) == [10, 20, 30, 40, 50, 60, 70]
+
+
+def test_the_unit_label_is_whole_and_clear_of_the_tick_labels(
+    default_figure: tuple[Figure, Any],
+) -> None:
+    """The label was once placed from the inset's position before the inset
+    had one. It landed at the map's right edge and the image cut it to "d"."""
+    fig, _ax = default_figure
+    renderer = fig.canvas.get_renderer()
+    bar = _colorbar_axes(fig)
+    unit = next(text for text in bar.texts if text.get_text() == "dBZ")
+    box = unit.get_window_extent(renderer)
+    width, height = fig.canvas.get_width_height()
+    assert box.x0 >= 0 and box.x1 <= width, f"the label spans x {box.x0:.0f}..{box.x1:.0f}"
+    assert box.y0 >= 0 and box.y1 <= height, f"the label spans y {box.y0:.0f}..{box.y1:.0f}"
+    for axes in fig.axes:
+        for label in axes.get_xticklabels():
+            if label.get_text():
+                assert not box.overlaps(label.get_window_extent(renderer)), label.get_text()
+
+
+@pytest.mark.parametrize(
+    ("vmin", "vmax", "bar_width_in", "want"),
+    [
+        (5.0, 75.0, 9.7, [10, 20, 30, 40, 50, 60, 70]),
+        # 70 would sit at the bar's right end, under the unit.
+        (5.0, 70.0, 9.7, [10, 20, 30, 40, 50, 60]),
+        (-20.0, 75.0, 9.7, [-20, -10, 0, 10, 20, 30, 40, 50, 60, 70]),
+        # A 200 px wide image: the unit takes the same inches of a short bar.
+        (5.0, 75.0, 1.7, [10, 20, 30, 40, 50]),
+    ],
+)
+def test_colour_bar_ticks_leave_the_right_end_for_the_unit(
+    vmin: float, vmax: float, bar_width_in: float, want: list[int]
+) -> None:
+    assert furniture.colorbar_ticks(vmin, vmax, bar_width_in) == want
+
+
+def test_no_latitude_longitude_grid_is_drawn(l3_scan: DecodedScan) -> None:
+    """Py-ART draws a grid unless told not to, and only inside its default box
+    of 30-45N, 110-76W. TLX is inside it and KATX is not, so one site got lines
+    and labels and the other got neither; and the labels land outside the map
+    frame, where the strips under the map cut them off."""
+    fig, ax = _render_figure(l3_scan, RenderOptions(), RenderStyle(), None)
+    try:
+        fig.canvas.draw()
+        gridliners = [artist for artist in ax.artists if isinstance(artist, Gridliner)]
+        # A GeoAxes keeps its two axis objects hidden; Py-ART's grid labels
+        # were drawn by switching them on.
+        assert (gridliners, ax.xaxis.get_visible(), ax.yaxis.get_visible()) == ([], False, False)
+    finally:
+        plt.close(fig)
+
+
+def test_water_reaches_the_bottom_edge_of_the_map(default_figure: tuple[Figure, Any]) -> None:
+    """KATX's default view has open Pacific in its bottom-left corner. The
+    water fill used to stop short of the frame there and leave it white."""
+    fig, ax = default_figure
+    pixels = np.asarray(fig.canvas.buffer_rgba())
+    frame = ax.get_window_extent()
+    # The buffer's rows count down from the top; the frame's count up.
+    left = round(frame.x0) + 4
+    bottom = pixels.shape[0] - round(frame.y0) - 4
+    corner = pixels[bottom - 30 : bottom, left : left + 30, :3]
+    water = [int(basemap.WATER_COLOR[i : i + 2], 16) for i in (1, 3, 5)]
+    assert (corner == water).all(), f"corner colours: {np.unique(corner.reshape(-1, 3), axis=0)}"
 
 
 def test_clutter_filter_changes_the_output(l2_scan: DecodedScan) -> None:

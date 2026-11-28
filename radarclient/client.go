@@ -115,7 +115,11 @@ func New(cfg Config) (*Client, error) {
 	if parsed.Host == "" {
 		return nil, fmt.Errorf("radarclient.New: BaseURL has no host: %q", cfg.BaseURL)
 	}
-	if parsed.RawQuery != "" || parsed.Fragment != "" {
+	// On the string, not on parsed.RawQuery and parsed.Fragment: a bare
+	// trailing "?" or "#" leaves both of those empty and would get through.
+	// In a URL with a host, a literal "?" or "#" can only start a query or a
+	// fragment, so this is the same rule with no gap.
+	if strings.ContainsAny(cfg.BaseURL, "?#") {
 		return nil, fmt.Errorf("radarclient.New: BaseURL must not carry a query or fragment: %q", cfg.BaseURL)
 	}
 

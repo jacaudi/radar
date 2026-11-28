@@ -117,14 +117,32 @@ func TestNew_RejectsANonHTTPScheme(t *testing.T) {
 	} else if !strings.Contains(err.Error(), "no host") {
 		t.Errorf("err = %v, want it to say the BaseURL has no host", err)
 	}
-	// A query or fragment would be silently dropped when the request URL is
-	// built from baseURL + path, so it is refused at wiring time.
-	for _, raw := range []string{"http://radar:8080?x=1", "http://radar:8080#frag"} {
-		if _, err := New(Config{BaseURL: raw}); err == nil {
-			t.Errorf("New accepted %q", raw)
-		} else if !strings.Contains(err.Error(), "must not carry a query or fragment") {
-			t.Errorf("New(%q) error = %v, want it to say the BaseURL must not carry a query or fragment", raw, err)
-		}
+}
+
+// The request URL is baseURL + path + "?" + query, so a "?" or "#" in BaseURL
+// swallows the path: after "?" the path becomes part of the query, after "#"
+// it is dropped as a fragment, and either way the request goes to "/" and
+// comes back 404. That holds for a bare trailing "?" or "#" too, which
+// url.Parse reports as an empty RawQuery and an empty Fragment, so the check
+// has to be on the string and not on the parsed fields.
+func TestNew_RejectsAQueryOrFragmentEvenAnEmptyOne(t *testing.T) {
+	for _, raw := range []string{
+		"http://radar:8080?x=1",
+		"http://radar:8080#frag",
+		"http://radar:8080?",
+		"http://radar:8080#",
+		"http://radar:8080/?",
+		"http://radar:8080/#",
+	} {
+		t.Run(raw, func(t *testing.T) {
+			_, err := New(Config{BaseURL: raw})
+			if err == nil {
+				t.Fatalf("New accepted %q", raw)
+			}
+			if !strings.Contains(err.Error(), "must not carry a query or fragment") {
+				t.Errorf("err = %v, want it to say the BaseURL must not carry a query or fragment", err)
+			}
+		})
 	}
 }
 

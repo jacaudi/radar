@@ -95,9 +95,11 @@ tasks:
     cmds:
       - defer: { task: smoke:down }
       - task: smoke:up
-      # Eight wire-level checks, then the viewer, which is the only one that
-      # can catch a response that is valid and still renders to a blank map.
+      # Eight wire-level checks, then the Go client against the same
+      # container, then the viewer — the only one that can catch a response
+      # that is valid and still renders to a blank map.
       - task: smoke:wire
+      - task: smoke:client
       - task: smoke:viewer
 
   smoke:up:
@@ -155,6 +157,25 @@ tasks:
         docker run --rm --platform linux/amd64 -e PORT=notanumber {{.IMAGE}} >/dev/null 2>&1 \
           && { echo "  FAIL bad config started"; exit 1; } \
           || echo "  ok  bad config exits non-zero"
+
+  smoke:client:
+    # NOT internal: the skip message in client_integration_test.go tells the reader
+    # to run `task smoke:client`, and an internal task refuses to run by
+    # name (exit 202). It still needs a container — start one with
+    # `task smoke:up` first, or just run `task smoke`.
+    desc: Drive the Go client against a container already running on PORT
+    env:
+      RADAR_BASE_URL: http://localhost:{{.PORT}}
+      # SITE is owned by the vars block; never hardcode it in the Go test.
+      RADAR_SITE: "{{.SITE}}"
+    cmds:
+      - |
+        set -e
+        echo "== client =="
+        # A shell call, not `- task: go:test-integration`: a task invoked that
+        # way does not inherit this task's env (measured), and the test would
+        # skip.
+        task go:test-integration
 
   smoke:viewer:
     internal: true

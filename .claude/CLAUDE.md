@@ -16,6 +16,11 @@ siblings.
 ```
 sites.json              163 NEXRAD sites. At the repo ROOT so a Go consumer can
                         go:embed it; force-included into the wheel by pyproject.
+go.mod, sites.go        package radar: the //go:embed of sites.json, NearestSite,
+                        IsValidSite. At the root because go:embed cannot reach ../.
+radarclient/            package radarclient: the Go client both parents import.
+internal/httpretry/     the retry transport, ported from dras; per-status attempts.
+.taskfiles/go.yml       the Go leg of the taskfile, included as `go:`.
 service/src/radar_service/
   main.py               entry point, run(). Reads config, then uvicorn.
   config.py             every env var and its validation. Read this first.
@@ -32,10 +37,11 @@ Dockerfile              linux/amd64 only. See docs/running-the-container.md.
 ## Commands
 
 ```bash
-task test     # uv run pytest -v
-task lint     # ruff check, ruff format --check, mypy src
-task fmt      # ruff format, ruff check --fix
-task sync     # uv sync
+task ci       # everything: py:lint, py:test, then go:ci — run before merging
+task test     # py:test (uv run pytest -v) then go:test (go test -race)
+task lint     # py:lint (ruff, mypy) then go:lint (bin/custom-gcl run)
+task fmt      # py:fmt then go:fmt
+task sync     # uv sync, then go mod download
 task build    # docker build --platform linux/amd64 -t radar:dev .
 task smoke    # the application smoke test — see Testing below
 task viewer   # animated map of N consecutive scans, served locally
@@ -45,6 +51,13 @@ Python is pinned `>=3.12,<3.13`, deps are uv-managed, and `uv.lock` **is
 committed** — it is the reproducible dependency set. Never invoke `python`,
 `pip`, or `pipx` directly; `uv` and `uvx` only.
 
+Go targets `go 1.25`. The Go package list is explicit — `GO_PKGS` in
+`.taskfiles/go.yml`, never `./...`, because `task smoke` puts `node_modules/`
+under the repo root. Lint runs through `bin/custom-gcl`: golangci-lint built
+with the go-tricorder plugin by `task go:gcl:build`, from `.custom-gcl.yml`.
+The stock `golangci-lint` cannot load `.golangci.yml`. Never edit either file
+to quiet a finding; fix the code.
+
 ## Testing
 
 Both layers are required. Neither substitutes for the other: the unit suite
@@ -53,14 +66,14 @@ packaged artifact works against real data.
 
 ### 1. Unit tests — TDD, and they must stay silent
 
-`service/tests/`, 28 modules. Write the failing test first; S3 is faked with
+`service/tests/`, 29 modules. Write the failing test first; S3 is faked with
 `moto`. The suite's convention is **pristine output**: `task test` passes with
 0 warnings, and four `filterwarnings` entries in `pyproject.toml` are scoped to
 exact upstream messages so the next real warning still surfaces. Do not widen
 them to a bare `ignore`, and do not add `filterwarnings = ["error"]` —
 matplotlib and cartopy warn at import.
 
-Merge gate: `task test` and `task lint` both clean, `mypy --strict` included.
+Merge gate: `task ci` clean: both languages' lint and tests, `mypy --strict` and `0 issues.` from `bin/custom-gcl` included.
 
 ### 2. Application smoke test — `task smoke`
 
@@ -76,10 +89,10 @@ So before calling packaging or any rendering change done:
 task smoke
 ```
 
-It builds the image, starts the container, runs eight wire-level checks and
-then renders real output onto a map, asserting on the pixels. It tears
-everything down even when a check fails. Ten checks, in run order, all of
-which must pass:
+It builds the image, starts the container, runs eight wire-level checks,
+drives the Go client against the same container, and then renders real output
+onto a map, asserting on the pixels. It tears everything down even when a check
+fails. Eleven checks, in run order, all of which must pass:
 
 1. `/health` returns 200
 2. **`/ready` reports `ready`** once the monitor has bootstrapped
@@ -90,11 +103,14 @@ which must pass:
 7. `?min_dbz=` is rejected on `format=png` rather than silently ignored
 8. A **bad env value exits non-zero** rather than starting — Global Constraint
    9, and the one Blocking finding of the M1 whole-branch review
-9. The viewer loads every frame with no page error, and the first frame's
-   GeoJSON is a FeatureCollection carrying features
-10. **At least 500 pixels are painted onto the map**
+9. **The Go client reads the same container**: a PNG, a GeoJSON
+   FeatureCollection, byte-identical data under base64, a real `400
+   unsupported` decoded into `ErrUnsupported`, and the local site guard
+10. The viewer loads every frame with no page error, and the first frame's
+    GeoJSON is a FeatureCollection carrying features
+11. **At least 500 pixels are painted onto the map**
 
-Check 10 is the one that matters, and the reason `tools/viewer` exists: 1–9
+Check 11 is the one that matters, and the reason `tools/viewer` exists: 1–10
 all pass on a response that is valid and still renders blank. A valid PNG of
 a blank map is still a broken render.
 
@@ -135,8 +151,7 @@ has the detail.
 
 ## Not yet built
 
-The Go client module (`github.com/jacaudi/radar/client`) that both parents
-import, OTLP metric push and traces (§8.2 Sink 1, §8.3), and the archiving
+OTLP metric push and traces (§8.2 Sink 1, §8.3), and the archiving
 subsystem (`ARCHIVE_URI`, and the `archive_dest` readiness check that appears
 only when it is set). Also deliberately out of scope for this milestone:
 `radar_render_queue_wait_seconds` (unimplementable without modifying

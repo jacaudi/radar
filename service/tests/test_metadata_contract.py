@@ -3,7 +3,7 @@
 service/tests/fixtures/metadata_envelope.json is committed and read by BOTH
 suites: this test asserts Metadata.to_dict() still produces it, and
 radarclient/contract_test.go asserts the Go decoder still reads it. A field added,
-removed or renamed in model.py fails here first.
+removed, renamed or re-typed in model.py fails here first.
 """
 
 from __future__ import annotations
@@ -45,3 +45,7 @@ def test_to_dict_matches_the_committed_fixture() -> None:
     )
     expected = json.loads(FIXTURE.read_text(encoding="utf-8"))
     assert metadata.to_dict() == expected
+    # == is blind to JSON types: 212.0 == 212 and 1 == True in Python, but
+    # "vcp": 212.0 or "complete": 1 on the wire would fail every Go decode.
+    # Comparing the serialized text is what pins the types.
+    assert json.dumps(metadata.to_dict(), sort_keys=True) == json.dumps(expected, sort_keys=True)

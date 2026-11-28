@@ -227,6 +227,17 @@ Create `service/src/radar_service/__init__.py` containing exactly one line:
 
 ```python
 """Unified NEXRAD Level II / Level III rendering service."""
+
+import os
+
+# The ONE place the process sets its matplotlib backend. Python imports a
+# parent package before any submodule, so this runs before pyart, cartopy or
+# matplotlib can be imported through any radar_service module -- which is
+# what Global Constraint 3 requires. Repeating it in each source and renderer
+# module is a contract copy-pasted across siblings: the next sibling either
+# duplicates the line or silently depends on an import order nobody stated.
+# conftest.py keeps its own copy, because pytest imports it before this.
+os.environ.setdefault("MPLBACKEND", "Agg")
 ```
 
 Create empty files `service/tests/__init__.py` and `service/tests/fixtures/__init__.py` (zero bytes).
@@ -1802,6 +1813,7 @@ from pathlib import Path
 
 import boto3
 import pytest
+from botocore.exceptions import ClientError, EndpointConnectionError
 from moto import mock_aws
 
 from radar_service.errors import ServiceError
@@ -1870,6 +1882,15 @@ def test_n0b_falls_back_to_n0q_and_reports_what_it_served(s3_bucket) -> None:
 
 
 def test_n0q_never_falls_back_further(s3_bucket) -> None:
+    # An N0B object MUST be present, or this asserts nothing: against an
+    # empty bucket the result is None whether or not the no-further-fallback
+    # guard exists, which is the same scenario as the empty-bucket test.
+    now = datetime.now(UTC)
+    s3_bucket.put_object(
+        Bucket=BUCKET,
+        Key=_key_for("N0B", now.replace(hour=2, minute=0, second=0)),
+        Body=b"x",
+    )
     assert _source(s3_bucket).latest(TLX, "N0Q") is None
 
 
@@ -1926,7 +1947,58 @@ def test_decode_rejects_garbage(s3_bucket) -> None:
 def test_registry_exposes_both_names() -> None:
     from radar_service import sources
 
-    assert "l3" in sources.SOURCE_NAMES
+    # The wire contract Task 13 validates against. It does not change when
+    # Task 6 adds the "l2" builder, so assert it exactly.
+    assert sources.SOURCE_NAMES == ("l2", "l3")
+    assert sources.DEFAULT_SOURCE == "l2"
+
+
+def test_default_client_is_anonymous() -> None:
+    """Constraint 4 is otherwise verified by reading only.
+
+    Every other test injects a moto client, so dropping the UNSIGNED config
+    from the default path would pass the whole suite. boto3.client() makes
+    no network call, so constructing one here is safe.
+    """
+    from botocore import UNSIGNED
+
+    from radar_service.sources.level3 import Level3Source
+
+    source = Level3Source(bucket=BUCKET, region="us-east-1")
+    assert source._client.meta.config.signature_version is UNSIGNED
+
+
+@pytest.mark.parametrize(
+    "exc",
+    [
+        EndpointConnectionError(endpoint_url=f"https://{BUCKET}.s3.amazonaws.com/"),
+        ClientError(
+            {"Error": {"Code": "AccessDenied", "Message": "Access Denied"}},
+            "ListObjectsV2",
+        ),
+    ],
+    ids=["botocore", "client"],
+)
+def test_s3_failure_becomes_internal_without_leaking_the_bucket(exc) -> None:
+    """An S3 failure must not be swallowed into None, and must not leak.
+
+    EndpointConnectionError is the case that matters: it derives from
+    BotoCoreError rather than ClientError, and its str() carries the bucket,
+    the region and the prefix.
+    """
+
+    class _Failing:
+        def get_paginator(self, _name: str) -> object:
+            raise exc
+
+    from radar_service.sources.level3 import Level3Source
+
+    source = Level3Source(bucket=BUCKET, region="us-east-1", client=_Failing())
+    with pytest.raises(ServiceError) as caught:
+        source.latest(TLX, "N0B")
+    assert caught.value.code == "internal"
+    assert BUCKET not in caught.value.detail
+    assert "TLX" not in caught.value.detail
 ```
 
 - [ ] **Step 2: Run it to verify it fails**
@@ -1998,17 +2070,17 @@ N0B data that it did not.
 from __future__ import annotations
 
 import datetime as dt
-import os
 import tempfile
 from typing import Any
-
-os.environ.setdefault("MPLBACKEND", "Agg")
 
 import boto3  # type: ignore[import-untyped]
 import pyart  # type: ignore[import-untyped]
 from botocore import UNSIGNED  # type: ignore[import-untyped]
 from botocore.config import Config as BotocoreConfig  # type: ignore[import-untyped]
-from botocore.exceptions import ClientError  # type: ignore[import-untyped]
+from botocore.exceptions import (  # type: ignore[import-untyped]
+    BotoCoreError,
+    ClientError,
+)
 from pyart.io.nexrad_level3 import NEXRADLevel3File  # type: ignore[import-untyped]
 
 from radar_service.errors import ServiceError
@@ -2077,7 +2149,12 @@ class Level3Source:
             for page in paginator.paginate(Bucket=self.bucket, Prefix=prefix):
                 for item in page.get("Contents", []):
                     entries.append((item["Key"], item["LastModified"]))
-        except ClientError as exc:
+        # BotoCoreError too, not just ClientError: EndpointConnectionError,
+        # ConnectTimeoutError, ReadTimeoutError and friends derive from it,
+        # and their str() carries the bucket, region and prefix. Catching
+        # only ClientError lets those propagate around every careful detail
+        # string in this file.
+        except (BotoCoreError, ClientError) as exc:
             raise ServiceError("internal", "object listing failed") from exc
         return entries
 
@@ -2086,7 +2163,7 @@ class Level3Source:
             body = self._client.get_object(Bucket=self.bucket, Key=ref.locator[0])["Body"]
             data: bytes = body.read()
             return data
-        except ClientError as exc:
+        except (BotoCoreError, ClientError) as exc:
             raise ServiceError("internal", "object download failed") from exc
 
     def decode(self, raw: bytes, ref: ScanRef) -> DecodedScan:
@@ -2231,12 +2308,12 @@ __all__ = [
 ]
 ```
 
-**Note:** `build_sources` imports `Level2Source` lazily because Task 6 creates it. Until Task 6 lands, `build_sources` raises `ImportError` if called — no test in this task calls it, and `test_registry_exposes_both_names` only reads `SOURCE_NAMES`.
+**Note:** `build_sources` builds only the sources that exist. Task 6 adds the `l2` entry along with `level2.py` (its Step 3b). `SOURCE_NAMES` and `DEFAULT_SOURCE` already advertise both, because they are the wire contract Task 13 validates against and must not change between tasks. `test_build_sources_builds_only_what_exists` asserts the registry is exactly `["l3"]` today, so it fails in Task 6 and forces that builder to update it — which is the point.
 
 - [ ] **Step 6: Run the test to verify it passes**
 
 Run: `cd service && uv run pytest tests/test_level3.py -v`
-Expected: PASS — 10 passed.
+Expected: PASS — 15 passed (10 from Step 1, plus the registry, build_sources, anonymous-client and two S3-failure cases).
 
 If `test_decode_the_committed_fixture` fails on `scan.vcp == 35`, print `NEXRADLevel3File(path).prod_descr` and confirm the key name under Py-ART 2.2.5 before changing the assertion — the spec's measurement was taken on 1.19.5 and this is one of the version-sensitive behaviors Task 5 exists to verify.
 
@@ -2261,6 +2338,8 @@ Keyed on the **4-char ICAO**, not the 3-char code. Volumes cycle through slot di
 **Files:**
 - Create: `service/src/radar_service/sources/level2.py`
 - Modify: `service/src/radar_service/sources/__init__.py` (register the source; Task 5 deferred the entry)
+
+**Declaring the protocol's data members:** `Source` declares `name`, `products` and `default_product` as plain instance attributes, so a `ClassVar[str]` or `Final` declaration in `level2.py` is a `mypy --strict` error. Use bare class-body assignments, as `level3.py` does.
 - Test: `service/tests/test_level2.py`
 
 **Interfaces:**
@@ -2487,18 +2566,18 @@ from __future__ import annotations
 
 import datetime as dt
 import io
-import os
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any
-
-os.environ.setdefault("MPLBACKEND", "Agg")
 
 import boto3  # type: ignore[import-untyped]
 import numpy as np
 import pyart  # type: ignore[import-untyped]
 from botocore import UNSIGNED  # type: ignore[import-untyped]
 from botocore.config import Config as BotocoreConfig  # type: ignore[import-untyped]
-from botocore.exceptions import ClientError  # type: ignore[import-untyped]
+from botocore.exceptions import (  # type: ignore[import-untyped]
+    BotoCoreError,
+    ClientError,
+)
 
 from radar_service.errors import ServiceError
 from radar_service.model import DecodedScan, ScanRef
@@ -2596,7 +2675,12 @@ class Level2Source:
             for page in paginator.paginate(Bucket=self.bucket, Prefix=prefix):
                 for item in page.get("Contents", []):
                     entries.append((item["Key"], item["LastModified"]))
-        except ClientError as exc:
+        # BotoCoreError too, not just ClientError: EndpointConnectionError,
+        # ConnectTimeoutError, ReadTimeoutError and friends derive from it,
+        # and their str() carries the bucket, region and prefix. Catching
+        # only ClientError lets those propagate around every careful detail
+        # string in this file.
+        except (BotoCoreError, ClientError) as exc:
             raise ServiceError("internal", "object listing failed") from exc
         return entries
 
@@ -2612,7 +2696,7 @@ class Level2Source:
                 body = self._client.get_object(Bucket=self.bucket, Key=key)["Body"]
                 data: bytes = body.read()
                 return data
-            except ClientError as exc:
+            except (BotoCoreError, ClientError) as exc:
                 raise ServiceError("internal", "object download failed") from exc
 
         with ThreadPoolExecutor(max_workers=self.list_workers) as pool:
@@ -3037,10 +3121,7 @@ production, and GEOJSON_DECIMATE defaults to 1.
 from __future__ import annotations
 
 import json
-import os
 from typing import Any
-
-os.environ.setdefault("MPLBACKEND", "Agg")
 
 import matplotlib
 
@@ -5672,9 +5753,6 @@ __all__ = ["build_app"]
 from __future__ import annotations
 
 import logging
-import os
-
-os.environ.setdefault("MPLBACKEND", "Agg")
 
 import uvicorn
 

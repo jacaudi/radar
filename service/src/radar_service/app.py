@@ -21,6 +21,7 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from radar_service.config import MAX_ENCODABLE_DBZ, MIN_ENCODABLE_DBZ, Config
 from radar_service.errors import STATUS_FOR_CODE, ServiceError
+from radar_service.metrics import shared_metrics
 from radar_service.model import (
     DEFAULT_HEIGHT,
     DEFAULT_RANGE_KM,
@@ -151,6 +152,24 @@ def build_app(config: Config | None = None, service: _Servable | None = None) ->
             content=document,
             # A cached readiness answer is worse than none: a probe would act
             # on a verdict the service has already contradicted.
+            headers={"Cache-Control": "no-store"},
+        )
+
+    _provider, render_metrics, instruments = shared_metrics()
+    app.state.metrics = instruments
+
+    # /health, /ready and /metrics are registered BEFORE /v1/scan/{site} and
+    # must stay that way: §7.6 mechanism 5 requires the probe routes to be
+    # ahead of, and exempt from, any middleware on the render path. There is
+    # no such middleware today, which is exactly why this comment exists --
+    # the first one added would otherwise silently make the probes wait behind
+    # a 40-second render.
+    @app.get("/metrics")
+    async def metrics() -> Response:
+        """Prometheus text exposition. Requires nothing external."""
+        return Response(
+            content=render_metrics(),
+            media_type="text/plain; version=0.0.4; charset=utf-8",
             headers={"Cache-Control": "no-store"},
         )
 

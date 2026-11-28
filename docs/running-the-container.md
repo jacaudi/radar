@@ -167,7 +167,42 @@ task viewer FRAMES=6   # lighter page
 `task smoke` runs the same viewer headlessly as this project's application
 smoke test and asserts that pixels were painted. See `tools/viewer/README.md`.
 
-## 6. Tear down
+## 6. Exported metric names
+
+Generated from real `/metrics` output, not copied from the design. The
+exporter mangles names (`_resolve_metric_name` → prefix + `sanitize_full_name`,
+`map_unit()`, `_populate_counter_family` appending `_total`), so every
+`radar_*` name in the design is intent, not contract.
+
+Every series also carries `otel_scope_name="radar"`, `otel_scope_schema_url=""`
+and `otel_scope_version=""`, and the exposition opens with a `target_info`
+series whose `service_instance_id` is random per process. Both are
+`PrometheusMetricReader` defaults (`scope_info_enabled=True`,
+`disable_target_info=False`) and both will appear in your dashboards.
+
+| Exported name | Type | Labels beyond `otel_scope_*` |
+|---|---|---|
+| `target_info` | gauge | `service_instance_id`, `service_name`, `service_version`, `telemetry_sdk_*` |
+| `radar_requests_total` | counter | `source`, `format`, `outcome` |
+| `radar_render_duration_seconds_bucket` / `_count` / `_sum` | histogram | `source`, `format`, `le` |
+| `radar_dependency_up` | gauge | `name`, `kind` |
+| `radar_dependency_check_duration_seconds` | gauge | `name` |
+| `radar_dependency_last_success_timestamp_seconds` | gauge | `name` |
+| `radar_render_queue_depth` | gauge | — |
+| `radar_render_queue_capacity` | gauge | — |
+| `radar_render_workers_busy` | gauge | — |
+
+`radar_render_duration_seconds` measures **the whole request**, not just the
+render: it is recorded around `service.serve()`, so a cache hit lands in the
+0.5s bucket beside a 14s cold render. Expect a bimodal distribution and do not
+read p99 as render cost.
+
+`radar_dependency_up{kind="startup",name="bootstrap"}` exists only during the
+~60s after a restart and then disappears. Prometheus holds a vanished gauge's
+last value for 5 minutes, so write alerts as
+`radar_dependency_up{kind!="startup"} == 0` rather than matching every series.
+
+## 7. Tear down
 
 ```bash
 docker rm -f radar-dev

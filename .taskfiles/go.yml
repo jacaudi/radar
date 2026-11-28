@@ -11,9 +11,9 @@ vars:
   # ("lstat ./internal/: no such file or directory", exit 1) — unlike a directory that merely
   # holds no .go files, which is a warning and exit 0. So this list names only what exists;
   # Task 6 widens it when it creates internal/.
-  GO_PKGS: ". ./radarclient/..."
+  GO_PKGS: ". ./radarclient/... ./internal/..."
   # The same set as files and directories, for the formatter. Widened alongside GO_PKGS.
-  GO_FMT_PATHS: "*.go radarclient"
+  GO_FMT_PATHS: "*.go radarclient internal"
 
 tasks:
   ci:

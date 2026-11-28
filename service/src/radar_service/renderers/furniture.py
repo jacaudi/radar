@@ -279,8 +279,11 @@ def scan_lines(scan: DecodedScan, service_version: str) -> list[str]:
     site = scan.site.code
     when = scan.scan_time.strftime("%Y-%m-%d %H:%M UTC")
     elevation = f"{scan.elevation_deg:.1f}°"
+    # "v" belongs before a version number only: not before "development", and
+    # not before a git tag that already carries its own.
+    version = f"v{service_version}" if service_version[:1].isdigit() else service_version
     return [
-        f"{site}  •  {elevation} base reflectivity  •  {when}  •  radar v{service_version}",
+        f"{site}  •  {elevation} base reflectivity  •  {when}  •  radar {version}",
         f"{site}  •  {elevation} base reflectivity  •  {when}",
         f"{site}  •  {elevation}  •  {when}",
         f"{site}  •  {when}",

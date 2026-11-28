@@ -187,7 +187,23 @@ def test_the_footer_line_fits_every_allowed_width(l2_scan: DecodedScan) -> None:
 def test_a_wide_footer_keeps_every_field(default_figure: tuple[Figure, Any]) -> None:
     fig, _ax = default_figure
     text = _footer_text(fig).get_text()
-    assert "base reflectivity" in text and "radar v" in text, text
+    assert "base reflectivity" in text and "radar " in text, text
+
+
+@pytest.mark.parametrize(
+    ("version", "want"),
+    [
+        ("0.1.0", "radar v0.1.0"),
+        # A git tag passed straight through must not become "vv0.2.0".
+        ("v0.2.0", "radar v0.2.0"),
+        # An image built without a release version printed "radar vdevelopment".
+        ("development", "radar development"),
+    ],
+)
+def test_the_footer_prefixes_v_only_to_a_version_number(
+    l2_scan: DecodedScan, version: str, want: str
+) -> None:
+    assert furniture.scan_lines(l2_scan, version)[0].endswith(f"•  {want}")
 
 
 def test_the_footer_of_a_200_px_render_is_inside_the_image(l2_scan: DecodedScan) -> None:

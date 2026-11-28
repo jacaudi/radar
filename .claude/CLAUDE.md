@@ -24,6 +24,8 @@ service/src/radar_service/
   sources/              level2.py, level3.py — the source seam.
   renderers/            png.py, geojson.py — the format seam.
 service/scripts/cartopy_cache.py   Natural Earth cache warmer, used by the Dockerfile.
+tools/viewer/           The application smoke test: a Leaflet/OSM map plus a
+                        Playwright driver that asserts pixels were painted.
 Dockerfile              linux/amd64 only. See docs/running-the-container.md.
 ```
 
@@ -34,6 +36,9 @@ task test     # uv run pytest -v
 task lint     # ruff check, ruff format --check, mypy src
 task fmt      # ruff format, ruff check --fix
 task sync     # uv sync
+task build    # docker build --platform linux/amd64 -t radar:dev .
+task smoke    # the application smoke test — see Testing below
+task viewer   # animated map of N consecutive scans, served locally
 ```
 
 Python is pinned `>=3.12,<3.13`, deps are uv-managed, and `uv.lock` **is
@@ -57,33 +62,46 @@ matplotlib and cartopy warn at import.
 
 Merge gate: `task test` and `task lint` both clean, `mypy --strict` included.
 
-### 2. Application smoke test — against the running container
+### 2. Application smoke test — `task smoke`
 
-A green unit suite has never once proven a render works. Before calling
-packaging or a rendering change done, build the image and exercise it for real:
+A green unit suite has never once proven a render works. Every rendering
+defect this service has had — an inverted colour scale, a green band parked
+below the clutter floor, 400 km of contours, radial wedges bridging data
+holes — shipped with the whole suite green, and every one was obvious the
+moment the output was drawn on a map.
+
+So before calling packaging or any rendering change done:
 
 ```bash
-docker build --platform linux/amd64 -t radar:dev .
-docker run -d --name radar-dev --platform linux/amd64 -p 8080:8080 \
-  --stop-timeout 60 radar:dev
+task smoke
 ```
 
-Then confirm all five, with actual output, not "looks right":
+It builds the image, starts the container, runs five wire-level checks and
+then renders real output onto a map, asserting on the pixels. It tears
+everything down even when a check fails. Ten checks, all of which must pass:
 
-1. `GET /health` returns 200.
-2. A **real PNG** comes back — check `file` reports the dimensions, and *look at
-   the image*; a valid PNG of a blank map is still a broken render.
-3. A **real GeoJSON** comes back — a FeatureCollection with isoband features
-   carrying `dbz_min`/`dbz_max`.
-4. One **error path** returns the envelope: `{"error": <code>, "detail": <text>}`
-   with a code from the closed set of six.
-5. A **bad env value exits non-zero** rather than starting:
-   `docker run --rm -e PORT=notanumber radar:dev; echo $?` → 1.
+1. `/health` returns 200
+2. A **real PNG** comes back for `format=png`
+3. A **real GeoJSON** FeatureCollection comes back, carrying features
+4. An **error path** returns the envelope with a code from the closed set
+5. A **bad env value exits non-zero** rather than starting — Global Constraint
+   9, and the one Blocking finding of the M1 whole-branch review
+6. `?min_dbz=` is rejected on `format=png` rather than silently ignored
+7. The viewer loads every frame with no page error
+8. **At least 500 pixels are painted onto the map**
 
-`docs/running-the-container.md` has the copy-pasteable commands and the expected
-output for each. Criterion 5 is not optional ceremony — a service that started
-green on bad config and then failed every request was the one Blocking finding
-of the M1 whole-branch review.
+Check 8 is the one that matters, and the reason `tools/viewer` exists: 1–7
+all pass on a response that is valid and still renders blank. A valid PNG of
+a blank map is still a broken render.
+
+**Look at `tools/viewer/viewer-smoke.png`** when anything surprises you.
+Reading the picture is what found every defect in that list; no assertion
+replaces it.
+
+For the animated view over several scans — which is how storm motion and
+edge artifacts become visible — use `task viewer`. It reads consecutive
+volumes through the public `Source.history()` API. `tools/viewer/README.md`
+has the detail.
 
 ## Constraints that bite
 

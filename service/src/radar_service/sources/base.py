@@ -29,6 +29,19 @@ class Source(Protocol):
         """
         ...
 
+    def history(self, site: Site, product: str, limit: int) -> list[ScanRef]:
+        """The most recent ``limit`` scans, OLDEST FIRST; [] if there are none.
+
+        latest() must equal history(..., 1)[-1]: both implementors derive one
+        from the other so a ranking rule cannot drift between them.
+
+        The request path never calls this -- the service serves the freshest
+        scan only. It exists for tools that need consecutive volumes, such as
+        tools/viewer, which would otherwise reach into a source's private
+        listing helper and freeze it into a second contract.
+        """
+        ...
+
     def download(self, ref: ScanRef) -> bytes:
         """Fetch the raw bytes ref points at."""
         ...

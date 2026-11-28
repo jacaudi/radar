@@ -1,0 +1,7 @@
+{
+  "name": "radar-viewer",
+  "private": true,
+  "type": "module",
+  "description": "Map viewer used as the radar service's application smoke test",
+  "dependencies": { "playwright": "^1.48" }
+}

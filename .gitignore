@@ -12,3 +12,7 @@ build/
 
 # Handoff prompts for fresh sessions — scaffolding, not a project artifact.
 docs/prompts/
+viewer artifacts
+tools/viewer/frames/
+tools/viewer/node_modules/
+tools/viewer/*.png

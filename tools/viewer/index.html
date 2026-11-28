@@ -1,0 +1,104 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>radar viewer</title>
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
+<style>
+  html,body{margin:0;height:100%;font:13px/1.4 system-ui,sans-serif;background:#111}
+  #map{position:absolute;inset:0}
+  #bar{position:absolute;z-index:1000;left:12px;bottom:12px;right:12px;background:rgba(20,20,22,.88);
+       color:#eee;padding:10px 14px;border-radius:8px;display:flex;gap:14px;align-items:center}
+  #bar button{font:inherit;padding:4px 12px;border-radius:5px;border:1px solid #555;
+              background:#2a2a2e;color:#eee;cursor:pointer}
+  #slider{flex:1}
+  #stamp{font-variant-numeric:tabular-nums;min-width:170px}
+  .legend{position:absolute;z-index:1000;right:12px;top:12px;background:rgba(20,20,22,.88);
+          color:#eee;padding:8px 10px;border-radius:8px}
+  .legend i{display:inline-block;width:14px;height:14px;margin-right:6px;vertical-align:-2px}
+</style>
+<div id="map"></div>
+<div class="legend" id="legend"></div>
+<div id="bar">
+  <button id="play">⏸ Pause</button>
+  <input type="range" id="slider" min="0" value="0">
+  <span id="stamp">loading…</span>
+</div>
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+<script>
+(async () => {
+  const meta = await (await fetch('frames/frames.json')).json();
+  const map = L.map('map', {zoomControl:true, preferCanvas:true}).setView([meta.lat, meta.lon], 7);
+  L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png',
+    {maxZoom:12, attribution:'&copy; OpenStreetMap contributors'}).addTo(map);
+  L.circleMarker([meta.lat, meta.lon],
+    {radius:5, color:'#000', weight:2, fillColor:'#fff', fillOpacity:1})
+    .addTo(map).bindTooltip(meta.icao);
+
+  // Frames carry simplestyle props from the service's GeoJSON renderer.
+  const style = f => ({color:f.properties.fill, weight:0,
+                       fillColor:f.properties.fill, fillOpacity:0.55});
+
+
+  // Range rings every 50 km, plus the 230 km RANGE_LIMIT_KM clip, so edge
+  // artifacts can be read against the distance they occur at.
+  for (const km of [50, 100, 150, 200, 230]) {
+    const limit = km === 230;
+    L.circle([meta.lat, meta.lon], {
+      radius: km * 1000, fill: false,
+      color: limit ? '#ff3b30' : '#111',
+      weight: limit ? 2 : 1,
+      opacity: limit ? 0.85 : 0.45,
+      dashArray: limit ? null : '4 6',
+      interactive: false,
+    }).addTo(map);
+    L.marker([meta.lat + km / 111.0, meta.lon], {
+      icon: L.divIcon({
+        className: '',
+        html: `<span style="font:11px/1 system-ui;color:${limit ? '#ff3b30' : '#333'};`
+            + `background:rgba(255,255,255,.75);padding:1px 4px;border-radius:3px;">`
+            + `${km} km${limit ? ' (clip)' : ''}</span>`,
+        iconSize: [60, 14], iconAnchor: [30, 7],
+      }),
+      interactive: false,
+    }).addTo(map);
+  }
+
+  window._map = map;   // inspection hook for playwright
+  const stamp = document.getElementById('stamp');
+  stamp.textContent = `loading 0/${meta.frames.length}…`;
+  const layers = [];
+  for (const [i, fr] of meta.frames.entries()) {
+    const gj = await (await fetch(`frames/${fr.file}`)).json();
+    layers.push(L.geoJSON(gj, {style}));
+    stamp.textContent = `loading ${i+1}/${meta.frames.length}…`;
+    if (i === 0) {
+      const seen = new Map();
+      gj.features.forEach(f => seen.set(f.properties.dbz_min, f.properties.fill));
+      document.getElementById('legend').innerHTML = '<b>dBZ</b><br>' +
+        [...seen.entries()].sort((a,b)=>b[0]-a[0])
+          .map(([d,c]) => `<i style="background:${c}"></i>${d}+`).join('<br>');
+    }
+  }
+
+  const slider = document.getElementById('slider');
+  slider.max = layers.length - 1;
+  let cur = -1;
+  const show = i => {
+    if (cur >= 0) map.removeLayer(layers[cur]);
+    cur = i; layers[i].addTo(map); slider.value = i;
+    const f = meta.frames[i];
+    stamp.textContent = `${meta.icao}  ${f.time}  ${i+1}/${layers.length}` +
+                        (f.complete ? '' : '  (partial)');
+  };
+  show(0);
+  window._ready = true;
+
+  let timer = null;
+  const tick = () => show((cur + 1) % layers.length);
+  const btn = document.getElementById('play');
+  const play = () => { timer = setInterval(tick, 450); btn.textContent = '⏸ Pause'; };
+  const stop = () => { clearInterval(timer); timer = null; btn.textContent = '▶ Play'; };
+  btn.onclick = () => timer ? stop() : play();
+  slider.oninput = () => { stop(); show(+slider.value); };
+  if (layers.length > 1) play(); else stop();
+})();
+</script>

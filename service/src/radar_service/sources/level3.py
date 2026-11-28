@@ -55,26 +55,43 @@ class Level3Source:
         )
 
     def latest(self, site: Site, product: str) -> ScanRef | None:
+        refs = self.history(site, product, 1)
+        return refs[-1] if refs else None
+
+    def history(self, site: Site, product: str, limit: int) -> list[ScanRef]:
+        """The most recent ``limit`` scans, OLDEST FIRST.
+
+        latest() is the last element of this, by construction: one ranking
+        rule and one ScanRef shape, so the two cannot disagree about which
+        scan is newest.
+        """
         if product not in self.products:
             raise ServiceError("unsupported", f"product {product!r} is not a Level III product")
+        if limit < 1:
+            raise ServiceError("unsupported", f"limit must be >= 1, got {limit}")
 
-        ref = self._latest_for(site, product, requested=product)
-        if ref is None and product == _FALLBACK_FROM:
+        refs = self._history_for(site, product, requested=product, limit=limit)
+        if not refs and product == _FALLBACK_FROM:
             # Level III product-selection rule, not a client concern.
-            ref = self._latest_for(site, _FALLBACK_TO, requested=_FALLBACK_FROM)
-        return ref
+            refs = self._history_for(site, _FALLBACK_TO, requested=_FALLBACK_FROM, limit=limit)
+        return refs
 
-    def _latest_for(self, site: Site, product: str, *, requested: str) -> ScanRef | None:
+    def _history_for(
+        self, site: Site, product: str, *, requested: str, limit: int
+    ) -> list[ScanRef]:
         now = dt.datetime.now(dt.UTC)
-        for day in (now, now - dt.timedelta(days=1)):
-            prefix = f"{site.code}_{product}_{day:%Y_%m_%d}"
-            entries = self._list(prefix)
-            if not entries:
-                continue
-            # Keys embed the scan timestamp, zero-padded, so lexical max is
-            # chronological max within a day prefix.
-            key, uploaded_at = max(entries, key=lambda kv: kv[0])
-            return ScanRef(
+        entries: list[tuple[str, dt.datetime]] = []
+        # Yesterday first: a request spanning local midnight needs both day
+        # prefixes, and keys sort chronologically across them.
+        for day in (now - dt.timedelta(days=1), now):
+            entries += self._list(f"{site.code}_{product}_{day:%Y_%m_%d}")
+        if not entries:
+            return []
+        # Keys embed the scan timestamp, zero-padded, so lexical order is
+        # chronological order.
+        entries.sort(key=lambda kv: kv[0])
+        return [
+            ScanRef(
                 source=self.name,
                 site=site,
                 product=product,
@@ -85,7 +102,8 @@ class Level3Source:
                 complete=True,  # a NIDS object is whole or absent
                 locator=(key,),
             )
-        return None
+            for key, uploaded_at in entries[-limit:]
+        ]
 
     def _list(self, prefix: str) -> list[tuple[str, dt.datetime]]:
         entries: list[tuple[str, dt.datetime]] = []

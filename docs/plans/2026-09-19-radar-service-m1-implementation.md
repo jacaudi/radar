@@ -5750,6 +5750,16 @@ class FakeService:
         self.last_request = request
         if self.error is not None:
             raise self.error
+        # Mirrors RadarService._reject_unsupported_options just enough that a
+        # test using this fake can observe whether the ROUTE computed
+        # supplied_png_params correctly. Without it the parametrized
+        # PNG-only test returns 200 for all six names regardless of route
+        # correctness -- the test would assert nothing.
+        if request.fmt == "geojson" and request.supplied_png_params:
+            raise ServiceError(
+                "unsupported",
+                f"{sorted(request.supplied_png_params)} are not supported for format 'geojson'",
+            )
         meta = Metadata(
             site="ATX", icao="KATX", source=request.source,
             product="base_reflectivity", requested_product="base_reflectivity",
@@ -5767,7 +5777,13 @@ class FakeService:
 def client_and_service():
     svc = FakeService()
     app = build_app(config=Config(), service=svc)
-    with TestClient(app) as client:
+    # raise_server_exceptions=False: a real HTTP client never raises a
+    # Python exception for a 5xx, it gets a response. Starlette's
+    # ServerErrorMiddleware always re-raises after invoking a registered
+    # Exception handler, so the default (True) would propagate the
+    # original error into the test instead of returning the 500 our
+    # handler built.
+    with TestClient(app, raise_server_exceptions=False) as client:
         yield client, svc
 
 

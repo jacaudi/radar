@@ -13,7 +13,7 @@ import tempfile
 import time
 from collections.abc import Callable
 from datetime import UTC, datetime
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from radar_service.fixtures import smoke_fixture_path
 from radar_service.readiness.model import CheckKind, CheckResult, CheckStatus
@@ -241,6 +241,63 @@ def check_smoke_render(config: Config) -> CheckResult:
         )
 
     return timed("smoke_render", "startup", True, run)
+
+
+def check_bucket(
+    name: str, bucket: str, region: str, required: bool, client: Any | None = None
+) -> CheckResult:
+    """An anonymous list against one bucket, MaxKeys=1.
+
+    Separate checks per bucket because the two fail independently and each
+    gates a different source (§7.3). The detail names the bucket and the
+    error: "s3 unavailable" is not actionable at 3am.
+    """
+
+    def run() -> str:
+        import boto3  # type: ignore[import-untyped]
+        from botocore import UNSIGNED  # type: ignore[import-untyped]
+        from botocore.config import Config as BotocoreConfig  # type: ignore[import-untyped]
+
+        s3 = client
+        if s3 is None:
+            # 2.5s each, one attempt: connect + read cannot exceed §7.2's
+            # 5-second budget. This runs on the refresher, never on a probe,
+            # but an unbounded connect would wedge the refresher and stale
+            # every result.
+            s3 = boto3.client(
+                "s3",
+                region_name=region,
+                config=BotocoreConfig(
+                    signature_version=UNSIGNED,
+                    connect_timeout=2.5,
+                    read_timeout=2.5,
+                    # total_max_attempts, NOT max_attempts: botocore counts
+                    # max_attempts as retries AFTER the initial request and
+                    # normalises it to total_max_attempts = value + 1
+                    # (botocore/args.py, _compute_retry_max_attempts). So
+                    # max_attempts=1 is two attempts and a 10s worst case,
+                    # double §7.2's 5-second budget. One attempt, 5s worst
+                    # case: connect 2.5 + read 2.5.
+                    retries={"total_max_attempts": 1},
+                ),
+            )
+        try:
+            s3.list_objects_v2(Bucket=bucket, MaxKeys=1)
+        except Exception as exc:
+            # The wrapper looks redundant -- timed() already turns any
+            # exception into a failed CheckResult -- but it is not: botocore
+            # does NOT put the bucket name in its message. Verified against
+            # moto: a missing bucket yields "NoSuchBucket: An error occurred
+            # (NoSuchBucket) when calling the ListObjectsV2 operation: The
+            # specified bucket does not exist", with no bucket anywhere in
+            # it. §7.2 requires the detail to name the bucket, and the two
+            # buckets fail independently, so without this the document cannot
+            # say WHICH one is down. The inner type name is kept because
+            # NoSuchBucket vs EndpointConnectionError is the actionable part.
+            raise RuntimeError(f"list {bucket}: {type(exc).__name__}: {exc}") from exc
+        return f"list {bucket} ok"
+
+    return timed(name, "network", required, run)
 
 
 # Document order, matching §7.2's example body. Each entry carries the NAME

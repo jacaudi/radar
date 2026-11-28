@@ -5771,6 +5771,78 @@ def client_and_service():
         yield client, svc
 
 
+@pytest.mark.parametrize(
+    "param,value",
+    [
+        ("width", "650"),
+        ("height", "650"),
+        ("range_km", "200"),
+        ("center_lat", "35.0"),
+        ("center_lon", "-97.0"),
+        ("view", "metro"),
+    ],
+)
+def test_every_png_only_param_is_rejected_for_geojson(client_and_service, param, value) -> None:
+    """All six names, not just one.
+
+    Measured: dropping height, range_km, center_lat and center_lon from
+    _PNG_ONLY_PARAMS survived the entire 39-test file. The live behaviour
+    was correct; nothing pinned it, and the regression is exactly the
+    silent ignoring the design forbids -- ?format=geojson&height=650
+    returning a default-geometry GeoJSON with a 200.
+    """
+    client, _svc = client_and_service
+    resp = client.get(f"/v1/scan/ATX?format=geojson&{param}={value}")
+    assert resp.status_code == 400
+    assert resp.json()["error"] == "unsupported"
+    assert param in resp.json()["detail"]
+
+
+def test_validation_errors_never_echo_the_submitted_value(client_and_service) -> None:
+    """The one place FastAPI most easily leaks caller input.
+
+    Measured: appending pydantic's `input` field to the reshaped detail
+    survived the whole file. The reshaping is correct today and uses only
+    `msg` and `loc`; this is what stops that changing.
+    """
+    client, _svc = client_and_service
+    resp = client.get("/v1/scan/ATX?center_lat=SENTINELVALUE")
+    assert resp.status_code == 400
+    assert "SENTINELVALUE" not in resp.text
+
+
+def test_openapi_schema_is_not_served(client_and_service) -> None:
+    """Disabling docs_url and redoc_url does not disable openapi_url.
+
+    A live /openapi.json is a third public endpoint the contract never
+    declared, and a schema a caller can generate a client from.
+    """
+    client, _svc = client_and_service
+    resp = client.get("/openapi.json")
+    assert resp.status_code == 404
+    assert resp.json()["error"] == "unsupported"
+
+
+def test_a_fault_outside_the_route_still_returns_the_envelope(
+    client_and_service, monkeypatch
+) -> None:
+    """Everything after service.serve() is outside the route's try.
+
+    Measured: with no Exception handler registered, a failure in response
+    construction answers text/plain "Internal Server Error" -- not JSON,
+    not the envelope.
+    """
+    def boom(self):  # type: ignore[no-untyped-def]
+        raise RuntimeError("header build failed")
+
+    client, _svc = client_and_service
+    monkeypatch.setattr("radar_service.model.Metadata.to_header", boom)
+    resp = client.get("/v1/scan/ATX")
+    assert resp.status_code == 500
+    assert resp.headers["content-type"].startswith("application/json")
+    assert resp.json() == {"error": "internal", "detail": "internal error"}
+
+
 def test_health_is_liveness_only(client_and_service) -> None:
     client, _svc = client_and_service
     resp = client.get("/health")
@@ -6174,7 +6246,17 @@ def build_app(
     cfg = config if config is not None else Config.from_env()
     svc: _Servable = service if service is not None else build_service(cfg)
 
-    app = FastAPI(title="radar", version=VERSION, docs_url=None, redoc_url=None)
+    # openapi_url=None as well as docs_url/redoc_url: disabling the two doc
+    # UIs leaves /openapi.json serving the full schema, which is a third
+    # public endpoint the contract never declared. Once a caller generates
+    # a client from it, it is part of the surface.
+    app = FastAPI(
+        title="radar",
+        version=VERSION,
+        docs_url=None,
+        redoc_url=None,
+        openapi_url=None,
+    )
     app.state.config = cfg
     app.state.service = svc
     app.state.started_at = time.monotonic()
@@ -6197,11 +6279,33 @@ def build_app(
     async def _http_handler(_r: Request, exc: StarletteHTTPException) -> Response:
         # A 404 from the router is an unknown ROUTE, not an unknown site;
         # unknown_site is raised by the service layer and never reaches here.
+        #
+        # DELIBERATE EXCEPTION TO THE SIX-CODE TABLE, documented because it
+        # is otherwise a contradiction: exc.status_code is passed through
+        # verbatim, so an unknown path answers 404 and a wrong method 405,
+        # while STATUS_FOR_CODE["unsupported"] is 400. These are TRANSPORT
+        # statuses from the router, not service errors -- coercing a
+        # router 404 to 400 would be worse HTTP, and a generated client
+        # should read the envelope's `error` field, which is always one of
+        # the six. The six-code table governs what the SERVICE raises.
         code = "unsupported" if exc.status_code < 500 else "internal"
         return JSONResponse(
             status_code=exc.status_code,
             content={"error": code, "detail": str(exc.detail)},
         )
+
+    @app.exception_handler(Exception)
+    async def _unhandled_handler(_r: Request, exc: Exception) -> Response:
+        """The route's try covers service.serve(); this covers everything else.
+
+        to_header(), to_dict(), b64encode and any handler or middleware
+        fault all sit OUTSIDE that try. Without this, Starlette's
+        ServerErrorMiddleware answers them with a plain-text
+        "Internal Server Error" -- a second error contract, on the one
+        layer that cannot be changed once a caller depends on it.
+        """
+        _LOG.exception("unhandled error outside the request handler")
+        return _error(ServiceError("internal", "internal error"))
 
     @app.get("/health")
     async def health() -> dict[str, object]:

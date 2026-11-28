@@ -8,17 +8,27 @@ logged server-side instead.
 
 from __future__ import annotations
 
+from collections.abc import Mapping
+from types import MappingProxyType
+from typing import Final
+
 # Closed set. Statuses are chosen so that a deterministic failure is never in
 # the Go client's retryable set: no_recent_scan is 404 rather than 503
 # precisely so a permanently-absent object is not retried four times.
-STATUS_FOR_CODE: dict[str, int] = {
-    "unknown_site": 400,
-    "unsupported": 400,
-    "no_recent_scan": 404,
-    "decode_failed": 502,
-    "queue_full": 503,
-    "internal": 500,
-}
+#
+# A read-only proxy, not a plain dict: ten modules import this, and "closed"
+# has to be enforced rather than asserted in a docstring. A seventh code can
+# only be added by editing this literal.
+STATUS_FOR_CODE: Final[Mapping[str, int]] = MappingProxyType(
+    {
+        "unknown_site": 400,
+        "unsupported": 400,
+        "no_recent_scan": 404,
+        "decode_failed": 502,
+        "queue_full": 503,
+        "internal": 500,
+    }
+)
 
 
 class ServiceError(Exception):
@@ -27,6 +37,9 @@ class ServiceError(Exception):
     def __init__(self, code: str, detail: str) -> None:
         if code not in STATUS_FOR_CODE:
             raise ValueError(f"unknown error code: {code!r}")
+        # str(self) is the LOG form. The wire body is built from .code and
+        # .detail separately -- never from str(self), which would ship the
+        # concatenation as the detail.
         super().__init__(f"{code}: {detail}")
         self.code = code
         self.detail = detail

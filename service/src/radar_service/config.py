@@ -3,17 +3,41 @@
 Twelve-factor: a misconfigured service must fail to start rather than start
 degraded. Every parser below raises ValueError naming the variable, and
 from_env() is called during application construction.
+
+One rule for the empty string, applied to every key: UNSET falls back to the
+default, SET-BUT-BLANK is an error. A rendered-but-empty Helm value produces
+S3_BUCKET_L2="", and accepting it would start a service that passes its
+readiness probe and then fails every S3 call -- exactly the degraded start
+this module exists to prevent.
 """
 
 from __future__ import annotations
 
+import math
 import os
 from dataclasses import dataclass
+from typing import ClassVar
 
 _VALID_LOG_LEVELS = frozenset({"DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"})
 
+# Every default lives here once. A dataclass field default and the matching
+# from_env() argument would otherwise be the same knowledge in two places, and
+# from_env() passes every field explicitly -- so editing only the field default
+# changes the documentation and Config() while leaving the running service on
+# the old value, with no test to catch it.
+_DEFAULT_PORT = 8080
+_DEFAULT_LOG_LEVEL = "INFO"
 _DEFAULT_BUCKET_L2 = "unidata-nexrad-level2-chunks"
 _DEFAULT_BUCKET_L3 = "unidata-nexrad-level3"
+_DEFAULT_AWS_REGION = "us-east-1"
+_DEFAULT_DISCOVERY_TTL_SECONDS = 30
+_DEFAULT_MAX_PAYLOAD_BYTES = 64 * 1024 * 1024
+_DEFAULT_CACHE_MAX_BYTES = 256 * 1024 * 1024
+_DEFAULT_CACHE_MAX_ENTRIES = 256
+_DEFAULT_GEOJSON_DECIMATE = 1
+_DEFAULT_GEOJSON_DBZ_LEVELS = (5, 80, 5)
+_DEFAULT_RENDER_QUEUE_TIMEOUT = 10.0
+_MAX_RENDER_WORKERS = 4
 
 
 def _cpu_quota() -> int:
@@ -41,15 +65,34 @@ def _cpu_quota() -> int:
         if quota_str != "max":
             quota = max(1, int(float(quota_str) / float(period_str)))
             return min(affinity, quota)
-    except (OSError, ValueError):
+    except (OSError, ValueError, ZeroDivisionError):
+        # ZeroDivisionError: a cpu.max period of 0 is not something the kernel
+        # writes, but an unhandled one here would crash startup instead of
+        # falling back to affinity.
         pass
     return max(1, affinity)
 
 
+def _blank(key: str) -> None:
+    """Reject a variable that is set to a blank string."""
+    raise ValueError(f"{key} is set but empty; unset it to use the default")
+
+
+def _str_env(key: str, default: str) -> str:
+    raw = os.environ.get(key)
+    if raw is None:
+        return default
+    if not raw.strip():
+        _blank(key)
+    return raw
+
+
 def _int_env(key: str, default: int, *, minimum: int) -> int:
     raw = os.environ.get(key)
-    if raw is None or raw == "":
+    if raw is None:
         return default
+    if not raw.strip():
+        _blank(key)
     try:
         value = int(raw)
     except ValueError as exc:
@@ -61,12 +104,18 @@ def _int_env(key: str, default: int, *, minimum: int) -> int:
 
 def _float_env(key: str, default: float, *, minimum: float) -> float:
     raw = os.environ.get(key)
-    if raw is None or raw == "":
+    if raw is None:
         return default
+    if not raw.strip():
+        _blank(key)
     try:
         value = float(raw)
     except ValueError as exc:
         raise ValueError(f"{key} must be a number, got {raw!r}") from exc
+    # float() parses "nan" and "inf", and nan compares False against every
+    # bound below, so an unguarded NaN would land in the render queue timeout.
+    if not math.isfinite(value):
+        raise ValueError(f"{key} must be finite, got {raw!r}")
     if value < minimum:
         raise ValueError(f"{key} must be >= {minimum}, got {value}")
     return value
@@ -74,8 +123,10 @@ def _float_env(key: str, default: float, *, minimum: float) -> float:
 
 def _levels_env(key: str, default: tuple[int, int, int]) -> tuple[int, int, int]:
     raw = os.environ.get(key)
-    if raw is None or raw == "":
+    if raw is None:
         return default
+    if not raw.strip():
+        _blank(key)
     parts = raw.split(":")
     if len(parts) != 3:
         raise ValueError(f"{key} must be start:stop:step, got {raw!r}")
@@ -94,24 +145,30 @@ def _levels_env(key: str, default: tuple[int, int, int]) -> tuple[int, int, int]
 class Config:
     """Process configuration. Construct with Config.from_env()."""
 
-    port: int = 8080
-    log_level: str = "INFO"
+    port: int = _DEFAULT_PORT
+    log_level: str = _DEFAULT_LOG_LEVEL
     s3_bucket_l2: str = _DEFAULT_BUCKET_L2
     s3_bucket_l3: str = _DEFAULT_BUCKET_L3
-    aws_region: str = "us-east-1"
-    discovery_ttl_seconds: int = 30
-    max_payload_bytes: int = 64 * 1024 * 1024
-    cache_max_bytes: int = 256 * 1024 * 1024
-    cache_max_entries: int = 256
-    geojson_decimate: int = 1
+    aws_region: str = _DEFAULT_AWS_REGION
+    discovery_ttl_seconds: int = _DEFAULT_DISCOVERY_TTL_SECONDS
+    max_payload_bytes: int = _DEFAULT_MAX_PAYLOAD_BYTES
+    cache_max_bytes: int = _DEFAULT_CACHE_MAX_BYTES
+    cache_max_entries: int = _DEFAULT_CACHE_MAX_ENTRIES
+    geojson_decimate: int = _DEFAULT_GEOJSON_DECIMATE
     # start:stop:step in dBZ. stop is EXCLUSIVE, matching range(), so the
     # default's top band is 75, not 80.
-    geojson_dbz_levels: tuple[int, int, int] = (5, 80, 5)
-    render_workers: int = 4
-    render_queue_depth: int = 8
-    render_queue_timeout: float = 10.0
+    geojson_dbz_levels: tuple[int, int, int] = _DEFAULT_GEOJSON_DBZ_LEVELS
+    # These two are COMPUTED in from_env() -- min(4, cpu quota) and twice the
+    # worker count. The values here are only what a bare Config() would get.
+    render_workers: int = _MAX_RENDER_WORKERS
+    render_queue_depth: int = 2 * _MAX_RENDER_WORKERS
+    render_queue_timeout: float = _DEFAULT_RENDER_QUEUE_TIMEOUT
 
-    ENV_KEYS: tuple[str, ...] = (
+    # ClassVar: this is the key registry, not a field. As a plain field it
+    # would be the 15th __init__ parameter, would appear in __eq__ and
+    # __repr__, and Config(..., ENV_KEYS=()) would construct an instance
+    # carrying a different key set.
+    ENV_KEYS: ClassVar[tuple[str, ...]] = (
         "PORT",
         "LOG_LEVEL",
         "S3_BUCKET_L2",
@@ -130,34 +187,38 @@ class Config:
 
     @classmethod
     def from_env(cls) -> Config:
-        port = _int_env("PORT", 8080, minimum=1)
+        port = _int_env("PORT", _DEFAULT_PORT, minimum=1)
         if port > 65535:
             raise ValueError(f"PORT must be <= 65535, got {port}")
 
-        log_level = os.environ.get("LOG_LEVEL", "INFO").upper()
+        log_level = _str_env("LOG_LEVEL", _DEFAULT_LOG_LEVEL).upper()
         if log_level not in _VALID_LOG_LEVELS:
             raise ValueError(
                 f"LOG_LEVEL must be one of {sorted(_VALID_LOG_LEVELS)}, got {log_level!r}"
             )
 
-        workers = _int_env("RENDER_WORKERS", min(4, _cpu_quota()), minimum=1)
+        workers = _int_env("RENDER_WORKERS", min(_MAX_RENDER_WORKERS, _cpu_quota()), minimum=1)
         queue_depth = _int_env("RENDER_QUEUE_DEPTH", 2 * workers, minimum=1)
 
         return cls(
             port=port,
             log_level=log_level,
-            s3_bucket_l2=os.environ.get("S3_BUCKET_L2", _DEFAULT_BUCKET_L2),
-            s3_bucket_l3=os.environ.get("S3_BUCKET_L3", _DEFAULT_BUCKET_L3),
-            aws_region=os.environ.get("AWS_REGION", "us-east-1"),
-            discovery_ttl_seconds=_int_env("DISCOVERY_TTL_SECONDS", 30, minimum=0),
-            max_payload_bytes=_int_env("MAX_PAYLOAD_BYTES", 64 * 1024 * 1024, minimum=1),
-            cache_max_bytes=_int_env("CACHE_MAX_BYTES", 256 * 1024 * 1024, minimum=1),
-            cache_max_entries=_int_env("CACHE_MAX_ENTRIES", 256, minimum=1),
-            geojson_decimate=_int_env("GEOJSON_DECIMATE", 1, minimum=1),
-            geojson_dbz_levels=_levels_env("GEOJSON_DBZ_LEVELS", (5, 80, 5)),
+            s3_bucket_l2=_str_env("S3_BUCKET_L2", _DEFAULT_BUCKET_L2),
+            s3_bucket_l3=_str_env("S3_BUCKET_L3", _DEFAULT_BUCKET_L3),
+            aws_region=_str_env("AWS_REGION", _DEFAULT_AWS_REGION),
+            discovery_ttl_seconds=_int_env(
+                "DISCOVERY_TTL_SECONDS", _DEFAULT_DISCOVERY_TTL_SECONDS, minimum=0
+            ),
+            max_payload_bytes=_int_env("MAX_PAYLOAD_BYTES", _DEFAULT_MAX_PAYLOAD_BYTES, minimum=1),
+            cache_max_bytes=_int_env("CACHE_MAX_BYTES", _DEFAULT_CACHE_MAX_BYTES, minimum=1),
+            cache_max_entries=_int_env("CACHE_MAX_ENTRIES", _DEFAULT_CACHE_MAX_ENTRIES, minimum=1),
+            geojson_decimate=_int_env("GEOJSON_DECIMATE", _DEFAULT_GEOJSON_DECIMATE, minimum=1),
+            geojson_dbz_levels=_levels_env("GEOJSON_DBZ_LEVELS", _DEFAULT_GEOJSON_DBZ_LEVELS),
             render_workers=workers,
             render_queue_depth=queue_depth,
-            render_queue_timeout=_float_env("RENDER_QUEUE_TIMEOUT", 10.0, minimum=0.1),
+            render_queue_timeout=_float_env(
+                "RENDER_QUEUE_TIMEOUT", _DEFAULT_RENDER_QUEUE_TIMEOUT, minimum=0.1
+            ),
         )
 
     def dbz_level_values(self) -> list[int]:

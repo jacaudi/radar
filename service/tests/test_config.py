@@ -1,11 +1,20 @@
 import pytest
 
-from radar_service.config import Config
+from radar_service.config import Config, _cpu_quota
 
 
-def test_defaults(monkeypatch: pytest.MonkeyPatch) -> None:
-    for key in list(Config.ENV_KEYS):
+@pytest.fixture(autouse=True)
+def _clean_env(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Every test starts from an empty config environment.
+
+    Without this, a developer or CI runner with AWS_REGION or LOG_LEVEL
+    exported gets different results from the same code.
+    """
+    for key in Config.ENV_KEYS:
         monkeypatch.delenv(key, raising=False)
+
+
+def test_defaults() -> None:
     cfg = Config.from_env()
     assert cfg.port == 8080
     assert cfg.log_level == "INFO"
@@ -64,6 +73,18 @@ def test_explicit_queue_depth_wins(monkeypatch: pytest.MonkeyPatch) -> None:
         ("RENDER_QUEUE_DEPTH", "0", "RENDER_QUEUE_DEPTH"),
         ("RENDER_QUEUE_TIMEOUT", "0", "RENDER_QUEUE_TIMEOUT"),
         ("DISCOVERY_TTL_SECONDS", "-1", "DISCOVERY_TTL_SECONDS"),
+        # Set-but-blank is an error for every key, not a fallback to the
+        # default: a rendered-but-empty Helm value must not start the service.
+        ("S3_BUCKET_L2", "", "S3_BUCKET_L2"),
+        ("S3_BUCKET_L3", "   ", "S3_BUCKET_L3"),
+        ("AWS_REGION", "", "AWS_REGION"),
+        ("LOG_LEVEL", "", "LOG_LEVEL"),
+        ("PORT", "", "PORT"),
+        ("RENDER_QUEUE_TIMEOUT", "", "RENDER_QUEUE_TIMEOUT"),
+        ("GEOJSON_DBZ_LEVELS", "  ", "GEOJSON_DBZ_LEVELS"),
+        # float() parses these; the render queue timeout must not.
+        ("RENDER_QUEUE_TIMEOUT", "nan", "RENDER_QUEUE_TIMEOUT"),
+        ("RENDER_QUEUE_TIMEOUT", "inf", "RENDER_QUEUE_TIMEOUT"),
     ],
 )
 def test_invalid_config_refuses_to_start(
@@ -81,8 +102,50 @@ def test_dbz_levels_are_exclusive_of_stop(monkeypatch: pytest.MonkeyPatch) -> No
     assert 80 not in cfg.dbz_level_values()
 
 
-def test_render_workers_respects_cgroup_quota(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_render_workers_is_capped_by_cpu_quota(monkeypatch: pytest.MonkeyPatch) -> None:
     # A 2-core quota must not yield 4 workers even on a many-core host.
+    # This patches _cpu_quota out, so it covers from_env's arithmetic only --
+    # _cpu_quota's own parsing is covered by the three cases below.
     monkeypatch.setattr("radar_service.config._cpu_quota", lambda: 2)
-    monkeypatch.delenv("RENDER_WORKERS", raising=False)
     assert Config.from_env().render_workers == 2
+
+
+@pytest.mark.parametrize(
+    ("cpu_max", "expected"),
+    [
+        ("200000 100000", 2),  # a 2-core quota clamps below affinity
+        ("max 100000", None),  # unlimited: fall through to affinity
+    ],
+)
+def test_cpu_quota_reads_cgroup_v2(
+    monkeypatch: pytest.MonkeyPatch,
+    cpu_max: str,
+    expected: int | None,
+) -> None:
+    import builtins
+    import io
+
+    real_open = builtins.open
+
+    def fake_open(path, *args, **kwargs):  # type: ignore[no-untyped-def]
+        if str(path) == "/sys/fs/cgroup/cpu.max":
+            return io.StringIO(cpu_max)
+        return real_open(path, *args, **kwargs)
+
+    monkeypatch.setattr(builtins, "open", fake_open)
+    result = _cpu_quota()
+    assert result >= 1
+    if expected is not None:
+        assert result == expected
+
+
+def test_cpu_quota_falls_back_when_cgroup_is_absent(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import builtins
+
+    def fake_open(path, *args, **kwargs):  # type: ignore[no-untyped-def]
+        raise OSError("no cgroup here")
+
+    monkeypatch.setattr(builtins, "open", fake_open)
+    assert _cpu_quota() >= 1

@@ -498,6 +498,71 @@ func TestTransportError_UnwrapsToTheStdlibError(t *testing.T) {
 	}
 }
 
+// The client does not follow redirects. The service never sends one, so a 3xx
+// means BaseURL points at something that is not the service, and it comes back
+// as the non-envelope *APIError carrying its status.
+//
+// The last row is the reason the policy exists. net/http echoes an unparseable
+// Location into its error verbatim, and it parses the header BEFORE it
+// consults CheckRedirect, so nothing in http.Client can keep it out of the
+// error text.
+func TestRedirects_AreNotFollowedAndLocationNeverReachesTheError(t *testing.T) {
+	const malformed = "http://user:hunter2@internal.example:8443/%zz?token=abc"
+	cases := []struct {
+		name     string
+		status   int
+		location string
+	}{
+		{"301", http.StatusMovedPermanently, "/elsewhere"},
+		{"302", http.StatusFound, "/elsewhere"},
+		{"303", http.StatusSeeOther, "/elsewhere"},
+		{"307", http.StatusTemporaryRedirect, "/elsewhere"},
+		{"308", http.StatusPermanentRedirect, "/elsewhere"},
+		{"302 with an unparseable Location", http.StatusFound, malformed},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			rec := &recorder{}
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				rec.record(r)
+				if r.URL.Path == "/elsewhere" {
+					// A followed redirect lands here and the call SUCCEEDS,
+					// which is what makes following visible to the test.
+					w.Header().Set("X-Radar-Metadata", testEnvelope)
+					_, _ = w.Write(testPayload)
+					return
+				}
+				w.Header().Set("Location", tc.location)
+				w.WriteHeader(tc.status)
+			}))
+			defer srv.Close()
+
+			_, err := newTestClient(t, srv.URL).PNG(t.Context(), "TLX")
+			if err == nil {
+				t.Fatal("PNG succeeded; the redirect was followed")
+			}
+			if calls, _, _, _ := rec.snapshot(); calls != 1 {
+				t.Errorf("server saw %d requests, want 1 (the redirect target must not be requested)", calls)
+			}
+			var apiErr *APIError
+			if !errors.As(err, &apiErr) {
+				t.Fatalf("errors.As did not yield *APIError; err = %v", err)
+			}
+			if apiErr.Status != tc.status {
+				t.Errorf("Status = %d, want %d", apiErr.Status, tc.status)
+			}
+			if !errors.Is(err, ErrInternal) {
+				t.Errorf("errors.Is(err, ErrInternal) = false; err = %v", err)
+			}
+			for _, leak := range []string{"hunter2", "internal.example", "token=abc", "elsewhere"} {
+				if strings.Contains(err.Error(), leak) {
+					t.Errorf("error text leaks %q from the Location header: %v", leak, err)
+				}
+			}
+		})
+	}
+}
+
 // countingTransport records attempts and serves a scripted status sequence.
 type countingTransport struct {
 	calls    atomic.Int32

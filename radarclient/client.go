@@ -43,6 +43,9 @@ type Config struct {
 	// BaseURL is the service root, e.g. "http://radar:8080". Required.
 	// Trailing slashes are trimmed; a query or fragment is rejected.
 	//
+	// It must be the address that answers. The client does not follow
+	// redirects: a 3xx is returned as an *APIError carrying that status.
+	//
 	// Plain http:// is accepted because the service is deployed as an
 	// in-cluster sidecar, where TLS terminates elsewhere or not at all
 	// (go-standards §15 asks for that justification to be written down).
@@ -127,12 +130,12 @@ func New(cfg Config) (*Client, error) {
 
 	// otelhttp on the OUTSIDE: every attempt then carries the same
 	// traceparent and exactly one client span is produced per call.
-	stack := otelhttp.NewTransport(&httpretry.Transport{
+	stack := otelhttp.NewTransport(noRedirectTransport{base: &httpretry.Transport{
 		Base:              base,
 		InitialBackoff:    1 * time.Second,
 		MaxBackoff:        30 * time.Second,
 		PerAttemptTimeout: perAttempt,
-	})
+	}})
 
 	return &Client{
 		baseURL:   strings.TrimRight(cfg.BaseURL, "/"),
@@ -142,6 +145,32 @@ func New(cfg Config) (*Client, error) {
 		// budget; the per-attempt deadline is the bound.
 		http: &http.Client{Transport: stack}, //nolint:tricorder // httptimeout: one deadline shared across retries would let a slow attempt starve the budget; httpretry.PerAttemptTimeout bounds each attempt
 	}, nil
+}
+
+// noRedirectTransport stops http.Client following redirects, by removing the
+// Location header from every 3xx response before the client sees it. The
+// client then returns the 3xx as it stands, and do reports it as a non-2xx.
+//
+// The service never redirects, so a 3xx means BaseURL names something that is
+// not the service: an ingress upgrading http to https, or an auth proxy
+// bouncing to a login page whose 200 would otherwise surface as a missing
+// metadata header.
+//
+// It is a transport and not http.Client.CheckRedirect because CheckRedirect
+// runs too late. net/http parses Location first and puts an unparseable value
+// into its error verbatim, userinfo and query included, so returning
+// http.ErrUseLastResponse still lets a redirect target reach error text.
+// With no Location there is nothing to parse.
+type noRedirectTransport struct {
+	base http.RoundTripper
+}
+
+func (t noRedirectTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	resp, err := t.base.RoundTrip(req)
+	if err == nil && resp.StatusCode >= 300 && resp.StatusCode <= 399 {
+		resp.Header.Del("Location")
+	}
+	return resp, err
 }
 
 // defaultBaseTransport clones http.DefaultTransport rather than using it, so

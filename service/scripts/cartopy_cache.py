@@ -27,23 +27,20 @@ import sys
 import cartopy.feature as cf  # type: ignore[import-untyped]
 import cartopy.io.shapereader as shp  # type: ignore[import-untyped]
 
-# Layers used by the renderer's PPI plot. Keep this list in sync with
-# render.py — adding a layer there without warming it here means first
-# render in production downloads it, which on read-only/uid-mismatch
-# pods fails outright.
-_PHYSICAL_50M = ("STATES", "COASTLINE", "BORDERS")
-# 10m physical features used by basemap. LAND backs the high-res land
-# mask in add_land_water_fill; LAKES needs 10m resolution because 50m
-# drops every inland lake smaller than a Great Lake (e.g. Lake
-# Washington vanishes at 50m).
-_PHYSICAL_10M = ("LAND", "LAKES")
-_POPULATED_PLACES_RES = "10m"
-# 10m shapefiles loaded directly via shapereader / NaturalEarthFeature
-# (no cfeature class). Listed as (category, name) pairs.
-_RAW_10M = (
-    ("cultural", "admin_2_counties_lakes"),  # basemap.add_counties
-    ("cultural", "roads"),  # basemap.add_roads
-    ("physical", "lakes_north_america"),  # basemap.add_inland_lakes
+# The ONE definition of the warmed layer set lives in the package, where the
+# readiness check reads it too: warming a layer the check does not verify, or
+# verifying one the build does not warm, is the drift this import prevents.
+from radar_service.readiness.checks import (
+    PHYSICAL_10M as _PHYSICAL_10M,
+)
+from radar_service.readiness.checks import (
+    PHYSICAL_50M as _PHYSICAL_50M,
+)
+from radar_service.readiness.checks import (
+    POPULATED_PLACES_RES as _POPULATED_PLACES_RES,
+)
+from radar_service.readiness.checks import (
+    RAW_10M as _RAW_10M,
 )
 
 

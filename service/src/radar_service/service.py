@@ -102,6 +102,16 @@ class RadarService:
         # _discovery_lock for creation. See _discover().
         self._discovery_key_locks: dict[tuple[str, str, str], threading.Lock] = {}
 
+    @property
+    def queue(self) -> RenderQueue:
+        """The live render queue.
+
+        Public because the readiness monitor evaluates saturation from THIS
+        queue's monotonic marks; a second queue would report one nothing
+        runs on.
+        """
+        return self._queue
+
     def serve(self, request: ScanRequest) -> ScanResponse:
         site = self._resolve_site(request.site)
         source = self._resolve_source(request.source)

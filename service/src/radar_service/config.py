@@ -67,6 +67,26 @@ MIN_ENCODABLE_DBZ = -32.0
 MAX_ENCODABLE_DBZ = 95.0
 _MAX_RENDER_WORKERS = 4
 
+# Kept as a literal rather than imported from radar_service.sources. Two
+# reasons, and the first is decisive: sources/__init__.py:5 does
+# `from radar_service.config import Config`, so importing the registry here is
+# a CIRCULAR import, not merely an expensive one. Second, config.py is
+# imported by renderers/style.py and by main.py before anything touches a
+# source, and the registry pulls pyart, cartopy and matplotlib into that path.
+# The duplication is guarded by test_valid_sources_matches_the_source_registry,
+# which imports both from the test module, where no cycle applies.
+_VALID_SOURCES = frozenset({"l2", "l3"})
+# The same set: requiring every configured source is the safe default, and
+# writing the literal twice would let the two drift.
+_DEFAULT_READY_REQUIRE_SOURCES = _VALID_SOURCES
+_DEFAULT_READY_CACHE_SECONDS = 30
+_DEFAULT_READY_FAIL_ON_QUEUE_FULL = True
+# Hysteresis window, in BOTH directions: the queue must be continuously full
+# for this long to flip /ready, and continuously below full for the same
+# duration to recover. Without symmetry the probe oscillates with a period of
+# seconds. 0 is legal and means "flip immediately".
+_DEFAULT_READY_QUEUE_SATURATED_SECONDS = 15.0
+
 
 def _cpu_quota() -> int:
     """Usable CPU count, honoring a cgroup v2 CFS quota.
@@ -201,6 +221,27 @@ def _levels_env(key: str, default: tuple[int, int, int]) -> tuple[int, int, int]
     return start, stop, step
 
 
+def _sources_env(key: str, default: frozenset[str]) -> frozenset[str]:
+    """Parse a comma-separated source list, e.g. "l2,l3".
+
+    Rejects an empty selection as well as an unknown name: an empty required
+    set would let /ready report ready with every bucket unreachable, which is
+    the opposite of what READY_REQUIRE_SOURCES exists to express.
+    """
+    raw = os.environ.get(key)
+    if raw is None:
+        return default
+    if not raw.strip():
+        blank(key)
+    names = frozenset(part.strip().lower() for part in raw.split(",") if part.strip())
+    if not names:
+        raise ValueError(f"{key} must name at least one source, got {raw!r}")
+    unknown = sorted(names - _VALID_SOURCES)
+    if unknown:
+        raise ValueError(f"{key} has unknown source(s) {unknown}, valid: {sorted(_VALID_SOURCES)}")
+    return names
+
+
 @dataclass(frozen=True)
 class Config:
     """Process configuration. Construct with Config.from_env()."""
@@ -226,6 +267,10 @@ class Config:
     # Applied between decode and render, to every format -- see rangeclip.
     range_limit_km: float = _DEFAULT_RANGE_LIMIT_KM
     geojson_min_dbz: float = _DEFAULT_GEOJSON_MIN_DBZ
+    ready_require_sources: frozenset[str] = _DEFAULT_READY_REQUIRE_SOURCES
+    ready_cache_seconds: int = _DEFAULT_READY_CACHE_SECONDS
+    ready_fail_on_queue_full: bool = _DEFAULT_READY_FAIL_ON_QUEUE_FULL
+    ready_queue_saturated_seconds: float = _DEFAULT_READY_QUEUE_SATURATED_SECONDS
 
     # ClassVar: this is the key registry, not a field. As a plain field it
     # would be the 15th __init__ parameter, would appear in __eq__ and
@@ -248,6 +293,10 @@ class Config:
         "RENDER_QUEUE_TIMEOUT",
         "RANGE_LIMIT_KM",
         "GEOJSON_MIN_DBZ",
+        "READY_REQUIRE_SOURCES",
+        "READY_CACHE_SECONDS",
+        "READY_FAIL_ON_QUEUE_FULL",
+        "READY_QUEUE_SATURATED_SECONDS",
     )
 
     @classmethod
@@ -302,6 +351,20 @@ class Config:
             ),
             range_limit_km=range_limit_km,
             geojson_min_dbz=geojson_min_dbz,
+            ready_require_sources=_sources_env(
+                "READY_REQUIRE_SOURCES", _DEFAULT_READY_REQUIRE_SOURCES
+            ),
+            ready_cache_seconds=int_env(
+                "READY_CACHE_SECONDS", _DEFAULT_READY_CACHE_SECONDS, minimum=1
+            ),
+            ready_fail_on_queue_full=bool_env(
+                "READY_FAIL_ON_QUEUE_FULL", _DEFAULT_READY_FAIL_ON_QUEUE_FULL
+            ),
+            ready_queue_saturated_seconds=float_env(
+                "READY_QUEUE_SATURATED_SECONDS",
+                _DEFAULT_READY_QUEUE_SATURATED_SECONDS,
+                minimum=0.0,
+            ),
         )
 
     def dbz_level_values(self) -> list[int]:

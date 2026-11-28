@@ -13,14 +13,10 @@ why the sweep-selection rule in `sources/level2.py` is explicit rather than
 
 ## TLX_N0B.nids
 
-NEXRAD Level III N0B (Super Resolution Base Reflectivity, product code 153),
-site TLX (Oklahoma City, OK). Copied from `jacaudi/stormglass` at
-`radar/tests/fixtures/TLX_N0B.nids`, which records:
-
-    source: s3://unidata-nexrad-level3/TLX_N0B_2026_07_20_16_30_55
-    fetched: 2026-07-20T16:36:04Z
-
-VCP 35, product_code 153, elevation_num 1.
+- `TLX_N0B.nids` moved to `src/radar_service/fixtures/smoke_l3.nids`, with its
+  provenance, because it ships in the wheel so the `smoke_render` readiness
+  check can run inside the container, where `.dockerignore` excludes this
+  directory. Read it through `radar_service.fixtures.smoke_fixture_path()`.
 
 ## Measured GeoJSON payloads
 

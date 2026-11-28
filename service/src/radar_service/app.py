@@ -21,6 +21,7 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from radar_service.config import MAX_ENCODABLE_DBZ, MIN_ENCODABLE_DBZ, Config
 from radar_service.errors import STATUS_FOR_CODE, ServiceError
+from radar_service.metrics import shared_metrics
 from radar_service.model import (
     DEFAULT_HEIGHT,
     DEFAULT_RANGE_KM,
@@ -123,6 +124,55 @@ def build_app(config: Config | None = None, service: _Servable | None = None) ->
             "uptime_seconds": round(time.monotonic() - app.state.started_at, 3),
         }
 
+    # None until main.run() starts the monitor. A service still importing
+    # pyart is genuinely not ready, and saying so beats a 500.
+    app.state.readiness = None
+
+    @app.get("/ready")
+    async def ready() -> Response:
+        """Readiness, with every upstream dependency enumerated.
+
+        Distinct from /health in kind, not degree: /health is liveness and
+        touches nothing; this reports whether the replica should receive
+        traffic, which includes shedding under sustained queue saturation.
+        Never wire a container healthcheck or a restart policy to it.
+        """
+        monitor = app.state.readiness
+        if monitor is None:
+            document: dict[str, object] = {
+                "status": "not_ready",
+                "version": VERSION,
+                "checks": [],
+            }
+        else:
+            document = monitor.snapshot().to_dict(VERSION)
+
+        return JSONResponse(
+            status_code=200 if document["status"] == "ready" else 503,
+            content=document,
+            # A cached readiness answer is worse than none: a probe would act
+            # on a verdict the service has already contradicted.
+            headers={"Cache-Control": "no-store"},
+        )
+
+    _provider, render_metrics, instruments = shared_metrics()
+    app.state.metrics = instruments
+
+    # §7.6 mechanism 5 wants the probe routes exempt from any middleware on
+    # the render path. Registration order does NOT achieve that: Starlette's
+    # build_middleware_stack wraps the whole router, so middleware added later
+    # will wrap /health, /ready and /metrics too. There is no middleware today.
+    # Whoever adds the first one must implement the exemption explicitly --
+    # a path check inside the middleware, or a separate sub-app for the probes.
+    @app.get("/metrics")
+    async def metrics() -> Response:
+        """Prometheus text exposition. Requires nothing external."""
+        return Response(
+            content=render_metrics(),
+            media_type="text/plain; version=0.0.4; charset=utf-8",
+            headers={"Cache-Control": "no-store"},
+        )
+
     # NOT `async def`. RadarService.serve() is fully synchronous: it performs
     # S3 discovery and then blocks on the render queue for seconds. On the
     # event loop that would stall every other request, including /health and
@@ -184,15 +234,35 @@ def build_app(config: Config | None = None, service: _Servable | None = None) ->
             min_dbz=min_dbz,
         )
 
+        started = time.monotonic()
+        instruments = request.app.state.metrics
         try:
             result = request.app.state.service.serve(scan_request)
         except ServiceError as exc:
+            # The error CODE is the outcome label. There is no separate S3
+            # counter: the handler cannot tell an S3 listing or download
+            # failure (which raises "internal") from an oversized payload
+            # (also "internal"), and "no_recent_scan" is not a failure of S3
+            # at all -- discovery succeeded and the radar was quiet.
+            # requests_total{source="l2",outcome="internal"} is the honest
+            # S3-failure signal.
+            instruments.requests_total.add(
+                1, {"source": source, "format": format, "outcome": exc.code}
+            )
             return _error(exc)
         except Exception:
             # Never leak the underlying message: it can carry bucket names
             # and keys. Log it server-side instead.
             _LOG.exception("unhandled error serving %s", site)
+            instruments.requests_total.add(
+                1, {"source": source, "format": format, "outcome": "internal"}
+            )
             return _error(ServiceError("internal", "internal error"))
+
+        instruments.requests_total.add(1, {"source": source, "format": format, "outcome": "ok"})
+        instruments.render_duration.record(
+            time.monotonic() - started, {"source": source, "format": format}
+        )
 
         header = result.metadata.to_header()
         if encoding == "base64":

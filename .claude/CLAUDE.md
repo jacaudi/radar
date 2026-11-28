@@ -53,7 +53,7 @@ packaged artifact works against real data.
 
 ### 1. Unit tests — TDD, and they must stay silent
 
-`service/tests/`, 18 modules. Write the failing test first; S3 is faked with
+`service/tests/`, 28 modules. Write the failing test first; S3 is faked with
 `moto`. The suite's convention is **pristine output**: `task test` passes with
 0 warnings, and four `filterwarnings` entries in `pyproject.toml` are scoped to
 exact upstream messages so the next real warning still surfaces. Do not widen
@@ -76,21 +76,25 @@ So before calling packaging or any rendering change done:
 task smoke
 ```
 
-It builds the image, starts the container, runs five wire-level checks and
+It builds the image, starts the container, runs eight wire-level checks and
 then renders real output onto a map, asserting on the pixels. It tears
-everything down even when a check fails. Ten checks, all of which must pass:
+everything down even when a check fails. Ten checks, in run order, all of
+which must pass:
 
 1. `/health` returns 200
-2. A **real PNG** comes back for `format=png`
-3. A **real GeoJSON** FeatureCollection comes back, carrying features
-4. An **error path** returns the envelope with a code from the closed set
-5. A **bad env value exits non-zero** rather than starting — Global Constraint
+2. **`/ready` reports `ready`** once the monitor has bootstrapped
+3. **`/ready` enumerates every dependency by name**, including `smoke_render`
+4. **`/metrics` exports the dependency gauges**
+5. A **real PNG** comes back for `format=png`
+6. An **error path** returns the envelope with a code from the closed set
+7. `?min_dbz=` is rejected on `format=png` rather than silently ignored
+8. A **bad env value exits non-zero** rather than starting — Global Constraint
    9, and the one Blocking finding of the M1 whole-branch review
-6. `?min_dbz=` is rejected on `format=png` rather than silently ignored
-7. The viewer loads every frame with no page error
-8. **At least 500 pixels are painted onto the map**
+9. The viewer loads every frame with no page error, and the first frame's
+   GeoJSON is a FeatureCollection carrying features
+10. **At least 500 pixels are painted onto the map**
 
-Check 8 is the one that matters, and the reason `tools/viewer` exists: 1–7
+Check 10 is the one that matters, and the reason `tools/viewer` exists: 1–9
 all pass on a response that is valid and still renders blank. A valid PNG of
 a blank map is still a broken render.
 
@@ -131,5 +135,10 @@ has the detail.
 
 ## Not yet built
 
-`/ready` and `/metrics` are M2. M1 shipped exactly two routes: `GET /v1/scan/{site}`
-and `GET /health`. A healthcheck written against `/ready` will 404.
+The Go client module (`github.com/jacaudi/radar/client`) that both parents
+import, OTLP metric push and traces (§8.2 Sink 1, §8.3), and the archiving
+subsystem (`ARCHIVE_URI`, and the `archive_dest` readiness check that appears
+only when it is set). Also deliberately out of scope for this milestone:
+`radar_render_queue_wait_seconds` (unimplementable without modifying
+`RenderQueue`) and the design's under-load probe test (needs a load harness
+this branch does not build).

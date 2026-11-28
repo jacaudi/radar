@@ -7,6 +7,7 @@ import pytest
 from PIL import Image
 
 from radar_service.config import Config
+from radar_service.fixtures import smoke_fixture_path
 from radar_service.model import DecodedScan, RenderOptions, ScanRef
 from radar_service.renderers.png import PngRenderer, render_base_reflectivity
 from radar_service.renderers.style import RenderStyle
@@ -47,7 +48,7 @@ def l2_scan() -> DecodedScan:
 def l3_scan() -> DecodedScan:
     from radar_service.sources.level3 import Level3Source
 
-    raw = (FIXTURES / "TLX_N0B.nids").read_bytes()
+    raw = smoke_fixture_path().read_bytes()
     return Level3Source(bucket="b", region="us-east-1", client=object()).decode(
         raw, _ref("l3", "TLX", "N0B")
     )

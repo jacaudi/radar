@@ -25,18 +25,21 @@ check fails.
 Wire level, straight from the container (`smoke:wire`):
 
 1. `/health` returns `{"status":"ok"}`
-2. `GET /v1/scan/{site}?format=png` returns bytes `file` recognises as a PNG
-3. An unknown site returns the `unknown_site` envelope
-4. `?min_dbz=` on `format=png` is rejected rather than ignored
-5. A bad env value makes the container **exit non-zero** instead of starting
+2. `/ready` reports `"ready"` once the monitor has bootstrapped
+3. `/ready` enumerates its dependencies, including `smoke_render`
+4. `/metrics` exports the dependency gauges
+5. `GET /v1/scan/{site}?format=png` returns bytes `file` recognises as a PNG
+6. An unknown site returns the `unknown_site` envelope
+7. `?min_dbz=` on `format=png` is rejected rather than ignored
+8. A bad env value makes the container **exit non-zero** instead of starting
 
 Map level (`smoke:viewer`, `smoke.mjs`):
 
-6. The page loads every frame in the manifest without a page error
-7. The frame is a `FeatureCollection` carrying at least one feature
-8. **At least 500 pixels were actually painted** onto Leaflet's overlay canvas
+9. The page loads every frame in the manifest without a page error, and the
+   first frame's GeoJSON is a `FeatureCollection` carrying at least one feature
+10. **At least 500 pixels were actually painted** onto Leaflet's overlay canvas
 
-Check 8 is the one that earns this tool's existence. Checks 1–7 pass happily
+Check 10 is the one that earns this tool's existence. Checks 1–9 pass happily
 on a response that is valid and still renders to a blank map. The overlay
 canvas holds only the radar polygons — basemap tiles live in a different pane
 — so a non-transparent pixel there came from the data.

@@ -9,6 +9,7 @@ from fastapi.testclient import TestClient
 from radar_service.app import build_app
 from radar_service.cache import PayloadCache
 from radar_service.config import Config
+from radar_service.fixtures import smoke_fixture_path
 from radar_service.model import ScanRef
 from radar_service.renderqueue import RenderQueue
 from radar_service.service import RadarService
@@ -55,7 +56,7 @@ def matrix_client():
     from radar_service.sources.level3 import Level3Source
 
     l2_raw = gzip.decompress((FIXTURES / "KATX_test.ar2v.gz").read_bytes())
-    l3_raw = (FIXTURES / "TLX_N0B.nids").read_bytes()
+    l3_raw = smoke_fixture_path().read_bytes()
 
     sources = {
         "l2": StubSource(

@@ -39,7 +39,9 @@ production.
 
 ```bash
 docker run -d --name radar-dev --platform linux/amd64 \
-  -p 8080:8080 --stop-timeout 60 radar:dev
+  -p 8080:8080 --stop-timeout 60 \
+  -e READY_FAIL_ON_QUEUE_FULL=false `# single-replica: no sibling to shed to` \
+  radar:dev
 ```
 
 `--stop-timeout 60` is not decoration. There is no lifespan handler in M1, and
@@ -167,7 +169,161 @@ task viewer FRAMES=6   # lighter page
 `task smoke` runs the same viewer headlessly as this project's application
 smoke test and asserts that pixels were painted. See `tools/viewer/README.md`.
 
-## 6. Tear down
+## 6. Exported metric names
+
+Names below are taken from real `/metrics` output rather than from the
+design, because the exporter mangles names (`_resolve_metric_name` → prefix +
+`sanitize_full_name`, `map_unit()`, `_populate_counter_family` appending
+`_total`), so every `radar_*` name in the design is intent, not contract.
+
+Every series also carries `otel_scope_name="radar"`, `otel_scope_schema_url=""`
+and `otel_scope_version=""`, and the exposition opens with a `target_info`
+series whose `service_instance_id` is random per process. Both are
+`PrometheusMetricReader` defaults (`scope_info_enabled=True`,
+`disable_target_info=False`) and both will appear in your dashboards.
+
+| Exported name | Type | Labels beyond `otel_scope_*` |
+|---|---|---|
+| `target_info` | gauge | `service_instance_id`, `service_name`, `service_version`, `telemetry_sdk_*` |
+| `radar_requests_total` | counter | `source`, `format`, `outcome` |
+| `radar_render_duration_seconds_bucket` / `_count` / `_sum` | histogram | `source`, `format`, `le` |
+| `radar_dependency_up` | gauge | `name`, `kind` |
+| `radar_dependency_check_duration_seconds` | gauge | `name` |
+| `radar_dependency_last_success_timestamp_seconds` | gauge | `name` |
+| `radar_render_queue_depth` | gauge | — |
+| `radar_render_queue_capacity` | gauge | — |
+| `radar_render_workers_busy` | gauge | — |
+
+**A family appears only once something has recorded on it.** The exporter
+emits no series for a synchronous instrument with no observations, so a
+process that has served no scan exposes neither `radar_requests_total` nor
+`radar_render_duration_seconds`. The `radar_dependency_*` and
+`radar_render_*` gauges are observable — they are read at scrape time — so
+they appear as soon as the readiness monitor is running. An otherwise idle
+service therefore exposes the gauges and `target_info` alone, and that is
+healthy, not broken.
+
+`radar_dependency_last_success_timestamp_seconds` only covers latched checks:
+`render_queue` and `bootstrap` are never written to the retained map, so it
+carries fewer series than `radar_dependency_up`.
+
+`radar_render_duration_seconds` measures **the whole request**, not just the
+render: it is recorded around `service.serve()`, so a cache hit lands in the
+0.5s bucket beside a 14s cold render. Expect a bimodal distribution and do not
+read p99 as render cost.
+
+Both request metrics have edges worth knowing. `radar_render_duration_seconds`
+is recorded only on the **success** path, so `queue_full`, `decode_failed` and
+`internal` responses contribute nothing to it. And `radar_requests_total` is
+incremented inside the handler, after argument validation: a rejected `source`,
+`format` or `encoding`, and FastAPI's own 422 responses, never reach it. An
+error ratio computed from `radar_requests_total` alone therefore undercounts.
+
+`radar_dependency_up{kind="startup",name="bootstrap"}` exists only while the
+monitor is bootstrapping and disappears once every check has latched.
+Prometheus marks a vanished series stale on the first scrape that omits it,
+so it will not linger — but an alert matching every series would still fire
+on it during each restart. Exclude it **by name**, not by kind:
+
+```promql
+radar_dependency_up{name!="bootstrap"} == 0
+```
+
+Filtering on `kind!="startup"` would also exclude `smoke_render`, which is
+the check most worth alerting on — it is the one that catches an image that
+builds, starts green, and fails at first render.
+
+## 7. Probes: `/health`, `/ready`, and `/metrics`
+
+`/health` is **liveness**: it touches no dependency, performs no I/O, and
+answers in milliseconds. The image's `HEALTHCHECK` uses it.
+
+`/ready` is **readiness**: `200` when every required check passes, `503`
+otherwise, with a body naming each dependency and why it failed.
+
+**One gap worth knowing:** `smoke_render` decodes a Level III fixture, so it
+exercises the shared decode-render path, cartopy, matplotlib and the PNG
+writer — but not `pyart.io.read_nexrad_archive` or its compiled extension.
+A Level II decode that imports cleanly and fails on first call would pass
+every readiness check and fail the first `source=l2` request. The Level II
+fixture is 8.5 MB and lives in `service/tests/`, which `.dockerignore`
+excludes from the image, so closing this means shipping a small Level II
+chunk in the package.
+
+```bash
+curl -s http://localhost:8080/ready | jq '.status, (.checks[] | {name, status, detail})'
+```
+
+**Do not wire a container healthcheck or a restart policy to `/ready`.** It
+reports `not_ready` on sustained queue saturation by design — that is load
+shedding, so a Kubernetes readiness probe withdraws the replica and siblings
+absorb the traffic. A restart policy would instead kill a merely-busy
+container, destroying every in-flight render and making the next pod's
+overload worse.
+
+Py-ART and cartopy imports plus the startup smoke render take tens of
+seconds, so deployments need a **startup probe** on `/ready` with a generous
+failure threshold. The other two are specified rather than left to kubelet
+defaults, which would silently break the designed 15-second hysteresis — at
+`periodSeconds: 10, failureThreshold: 3` withdrawal lags to ~45 s and
+restoration to ~25 s:
+
+```yaml
+startupProbe:
+  httpGet: { path: /ready, port: 8080 }
+  periodSeconds: 5
+  failureThreshold: 30          # ~2.5 min for imports + smoke render
+livenessProbe:
+  httpGet: { path: /health, port: 8080 }
+  periodSeconds: 10
+  timeoutSeconds: 5
+  failureThreshold: 6           # ~1 min before a restart means something
+readinessProbe:
+  httpGet: { path: /ready, port: 8080 }
+  periodSeconds: 5
+  failureThreshold: 2
+  successThreshold: 1
+```
+
+**The startup probe is a deliberate tradeoff, and it can bite.** `s3_l2` and
+`s3_l3` are required by default, so a bucket that is unreachable at rollout —
+DNS not yet resolving, a NetworkPolicy gap, a regional blip — exhausts
+`failureThreshold` and the container is **restarted**, not merely held out of
+the Service. That is the loud signal you want for a genuinely broken image,
+and the wrong one for a transient network fault. Liveness is on `/health`, so
+the startup probe gates nothing else; its only behaviour is that kill. If your
+environment makes boot-time S3 flakiness likely, either narrow
+`READY_REQUIRE_SOURCES`, raise `failureThreshold`, or move the startup probe
+to `/health` and let the readiness probe alone withdraw the endpoint.
+
+### Readiness configuration
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `READY_REQUIRE_SOURCES` | `l2,l3` | Which source checks gate readiness. DRAS uses only Level II and Stormglass only Level III, so a Level III outage should not withdraw a DRAS-only deployment. A non-required check still runs and is still reported. |
+| `READY_CACHE_SECONDS` | `30` | Refresher interval for network checks. A result older than 3× this is reported `stale` and counts as failing. |
+| `READY_FAIL_ON_QUEUE_FULL` | `true` | Whether sustained saturation flips readiness. |
+| `READY_QUEUE_SATURATED_SECONDS` | `15` | Hysteresis window, in **both** directions. |
+
+**On the `render_queue` denominator.** The check's detail reads
+`"<depth>/<capacity> queued"`, and `capacity` is `RENDER_WORKERS +
+RENDER_QUEUE_DEPTH` — total admitted work in flight, not the queue depth
+alone. At the defaults that is `12`, not `8`. `radar_render_queue_capacity`
+carries the same number, so an alert written against `RENDER_QUEUE_DEPTH`
+would be wrong by the worker count.
+
+**Single-replica deployments must set `READY_FAIL_ON_QUEUE_FULL=false`.**
+There is no sibling to shed to, so withdrawing the only endpoint turns a
+slowdown into a hard outage. Raise the replica count and the default becomes
+correct again.
+
+`/metrics` serves Prometheus text exposition and requires nothing external.
+
+```bash
+curl -s http://localhost:8080/metrics | head -40
+```
+
+## 8. Tear down
 
 ```bash
 docker rm -f radar-dev

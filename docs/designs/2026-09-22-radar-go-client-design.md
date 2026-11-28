@@ -14,8 +14,9 @@ client), §6 (the error model), §9 (the test plan), §10 (migration)
 > changed in this document as a result; the items after them record what
 > changed later. The body below is left as approved; where it
 > disagrees with this note, this note wins. The full account is the
-> "Amendment 2026-09-30" section of
-> `docs/plans/2026-09-22-radar-go-client-implementation.md`.
+> "Amendment 2026-09-30" section of the go-client implementation plan,
+> `docs/plans/2026-09-22-radar-go-client-implementation.md`, which is no
+> longer in the tree; read it from git history.
 >
 > 1. **The directory is `radarclient/`, not `client/`** — the import path is
 >    `github.com/jacaudi/radar/radarclient`. The baseline's

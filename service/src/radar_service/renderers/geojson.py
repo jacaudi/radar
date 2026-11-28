@@ -51,7 +51,9 @@ class GeoJsonRenderer:
         # renderer's (always-undecimated) bbox for the identical scan.
         # Same rejection the PNG applies, from the same module: a gate that is
         # not meteorological is not meteorological in either format.
-        excluded = excluded_mask(scan.radar, self._style, scan.field_name)
+        excluded = excluded_mask(
+            scan.radar, self._style, scan.field_name, min_dbz=config.geojson_min_dbz
+        )
         full_lon, full_lat, full_values = _finite_gates(scan, decimate=1, excluded=excluded)
         if full_values.size == 0:
             # Clear air is a valid answer, not a failure: on a quiet day there
@@ -83,7 +85,7 @@ class GeoJsonRenderer:
             # than the requested levels, so a band's colour does not shift
             # when GEOJSON_DBZ_LEVELS changes.
             contours = ax.tricontourf(
-                _triangulation(lon, lat, config.geojson_decimate),
+                _triangulation(lon, lat, config.geojson_decimate, scan.site.lat, scan.site.lon),
                 values,
                 levels=levels,
                 extend="neither",
@@ -117,13 +119,22 @@ class GeoJsonRenderer:
 # geojsoncontour writes contourf titles as "%.2f-%.2f ". Both bounds may be
 # negative, so the separator is the hyphen that is NOT preceded by the start
 # of the string or by another hyphen.
-# Longest polygon edge we will accept, per unit of decimation. Azimuthal gate
-# spacing grows with range: at the 230 km clip a 0.5-degree super-res sweep
-# puts adjacent rays ~2.0 km apart (1-degree legacy products, ~4.0 km).
-# 6 km leaves headroom over both while still being far below the tens of
-# kilometres a bridged data hole produces. Scaled by GEOJSON_DECIMATE because
-# decimating by n multiplies real gate spacing by n.
-_MAX_EDGE_KM_PER_DECIMATE = 6.0
+# The edge budget is RANGE-AWARE, because gate spacing is. Adjacent rays of a
+# 0.5-degree sweep are ~0.44 km apart at 50 km and ~2.0 km apart at the 230 km
+# clip, so a single flat number sized for the far edge is ~7x too generous at
+# mid range -- which shows up as large flat-sided polygons swallowing the gaps
+# in weak echo, while the far edge still looks correct.
+#
+#   budget = factor * max(range_km * azimuth_rad, gate_spacing) * decimate
+#
+# The max() is the near-range floor: azimuthal spacing goes to zero at the
+# radar, but gates along the beam stay 250 m apart. factor=3 accepts a
+# triangle spanning up to three neighbouring rays, which covers legitimately
+# ragged echo edges and 1-degree legacy products without admitting a bridged
+# hole. decimate scales it because taking every n-th ray multiplies spacing.
+_EDGE_BUDGET_FACTOR = 3.0
+_AZIMUTH_RAD = 0.00873  # 0.5 degrees, NEXRAD super-resolution
+_GATE_SPACING_KM = 0.25
 
 _BAND_TITLE = re.compile(r"(-?\d+(?:\.\d+)?)-(-?\d+(?:\.\d+)?)")
 
@@ -165,7 +176,11 @@ def _embedded_metadata(scan: DecodedScan, bbox: list[float] | None) -> dict[str,
 
 
 def _triangulation(
-    lon: np.ndarray[Any, Any], lat: np.ndarray[Any, Any], decimate: int
+    lon: np.ndarray[Any, Any],
+    lat: np.ndarray[Any, Any],
+    decimate: int,
+    site_lat: float,
+    site_lon: float,
 ) -> Triangulation:
     """Delaunay triangulation with over-long triangles masked out.
 
@@ -178,13 +193,21 @@ def _triangulation(
     """
     tri = Triangulation(lon, lat)
     corners = tri.triangles
-    # Equirectangular is exact enough at these distances and avoids a
-    # haversine per edge over millions of triangles.
-    x = tri.x[corners] * 111.32 * np.cos(np.radians(tri.y[corners].mean()))
+    # Equirectangular, centred on the radar: exact enough over a 230 km sweep
+    # and avoids a haversine per edge across millions of triangles.
+    coslat = np.cos(np.radians(site_lat))
+    x = tri.x[corners] * 111.32 * coslat
     y = tri.y[corners] * 110.57
     edges = [np.hypot(x[:, a] - x[:, b], y[:, a] - y[:, b]) for a, b in ((0, 1), (1, 2), (2, 0))]
     longest = np.maximum.reduce(edges)
-    tri.set_mask(longest > _MAX_EDGE_KM_PER_DECIMATE * decimate)
+
+    # Each triangle is judged against the gate spacing at ITS OWN distance.
+    range_km = np.hypot(
+        x.mean(axis=1) - site_lon * 111.32 * coslat,
+        y.mean(axis=1) - site_lat * 110.57,
+    )
+    budget = _EDGE_BUDGET_FACTOR * np.maximum(range_km * _AZIMUTH_RAD, _GATE_SPACING_KM) * decimate
+    tri.set_mask(longest > budget)
     return tri
 
 

@@ -46,6 +46,16 @@ _DEFAULT_RENDER_QUEUE_TIMEOUT = 10.0
 # high enough that returns are mostly AP, clutter and biota; it is also where
 # most of a GeoJSON payload's gate count lives.
 _DEFAULT_RANGE_LIMIT_KM = 230.0
+# The GeoJSON DATA floor, deliberately below the PNG's clutter_min_dbz (15.0,
+# a display cut inherited from DRAS). 5-15 dBZ is drizzle and light rain: real
+# precipitation a data consumer wants, and clutter the PNG does not want on a
+# map. What both formats share is the NON-METEOROLOGICAL rejection -- the
+# dual-pol rhohv test and despeckle -- not the dBZ threshold.
+_DEFAULT_GEOJSON_MIN_DBZ = 5.0
+# NEXRAD encodes reflectivity over roughly -32..+95 dBZ. A floor outside that
+# is either a no-op or silently empties every response.
+_MIN_ENCODABLE_DBZ = -32.0
+_MAX_ENCODABLE_DBZ = 95.0
 _MAX_RENDER_WORKERS = 4
 
 
@@ -206,6 +216,7 @@ class Config:
     render_queue_timeout: float = _DEFAULT_RENDER_QUEUE_TIMEOUT
     # Applied between decode and render, to every format -- see rangeclip.
     range_limit_km: float = _DEFAULT_RANGE_LIMIT_KM
+    geojson_min_dbz: float = _DEFAULT_GEOJSON_MIN_DBZ
 
     # ClassVar: this is the key registry, not a field. As a plain field it
     # would be the 15th __init__ parameter, would appear in __eq__ and
@@ -227,6 +238,7 @@ class Config:
         "RENDER_QUEUE_DEPTH",
         "RENDER_QUEUE_TIMEOUT",
         "RANGE_LIMIT_KM",
+        "GEOJSON_MIN_DBZ",
     )
 
     @classmethod
@@ -252,6 +264,14 @@ class Config:
                 f"RANGE_LIMIT_KM must be <= {DEFAULT_RANGE_MAX_KM:.0f}, got {range_limit_km}"
             )
 
+        geojson_min_dbz = float_env(
+            "GEOJSON_MIN_DBZ", _DEFAULT_GEOJSON_MIN_DBZ, minimum=_MIN_ENCODABLE_DBZ
+        )
+        if geojson_min_dbz > _MAX_ENCODABLE_DBZ:
+            raise ValueError(
+                f"GEOJSON_MIN_DBZ must be <= {_MAX_ENCODABLE_DBZ:.0f}, got {geojson_min_dbz}"
+            )
+
         return cls(
             port=port,
             log_level=log_level,
@@ -272,6 +292,7 @@ class Config:
                 "RENDER_QUEUE_TIMEOUT", _DEFAULT_RENDER_QUEUE_TIMEOUT, minimum=0.1
             ),
             range_limit_km=range_limit_km,
+            geojson_min_dbz=geojson_min_dbz,
         )
 
     def dbz_level_values(self) -> list[int]:

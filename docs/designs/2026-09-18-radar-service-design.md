@@ -213,7 +213,7 @@ wire contract.
 **The 3-char form is lossy and the mapping is not derivable.**
 `stormglass/internal/radar/sites.go` stores "the ICAO identifier with the
 leading character dropped", which is correct only for the 1-character `K`
-prefix. Fourteen sites have 2-character prefixes — `ABC ACG AEC AHG AIH AKC
+prefix. Thirteen sites have 2-character prefixes — `ABC ACG AEC AHG AIH AKC
 APD` (`PA…`), `HKI HKM HMO HWA` (`PH…`), `GUA` (`PGUA`), `JUA` (`TJUA`) — so
 no `K`-prepending rule works.
 
@@ -284,13 +284,34 @@ sweep 7  el=0.48  reflectivity=196,163  velocity=150,921
 ```
 
 Four candidates at the same elevation, and sweep 6 is materially fresher than
-sweep 0 — different `scan_time` and `data_age_seconds` for the same request.
+sweep 0 — roughly five minutes apart within one volume.
 
-**The rule:** take the **last** sweep whose `fixed_angle` is within 0.15° of
-`min(fixed_angle)` and whose `reflectivity` field has a non-zero valid count.
-Last, because freshest. The tolerance is required because the elevation is
-**0.48°, not 0.50°**. The valid-count condition excludes Doppler cuts, whose
-reflectivity is range-folded.
+**Two different times, on two different types, deliberately.** `ScanRef`
+carries the **volume start** (`Py-ART's time units base`), which is the
+volume's identity: it is what the cache key folds in and what §2.6's archive
+key is built from, and it is constant across the volume. `DecodedScan`
+carries the **selected sweep's own time** (units base plus
+`time['data'][0]`), which is what `scan_time` and `data_age_seconds` report
+to a caller. Reporting the volume start for a sweep taken five minutes later
+would misstate freshness by that much and would nullify the reason for
+picking the last surveillance cut in the first place.
+
+**The rule:** among sweeps whose `fixed_angle` is within 0.15° of
+`min(fixed_angle)`, keep those that are **surveillance cuts** — a zero valid
+count in the `velocity` field — and take the **last** of those. Last, because
+freshest. The tolerance is required because the elevation is **0.48°, not
+0.50°**. If no sweep qualifies, fall back to the last lowest-tilt sweep with
+any reflectivity.
+
+**A reflectivity valid-count condition does not work, and an earlier draft of
+this section claimed it did.** Measured on the fixture, all four lowest-tilt
+sweeps carry reflectivity — 220,484 / 192,812 / 223,476 / 196,163 gates — so
+that condition excludes nothing and the rule lands on sweep **7**, a Doppler
+cut whose reflectivity is range-folded, rather than sweep **6**, the fresh
+surveillance cut. The velocity valid-count is what actually separates them:
+the surveillance cuts (0 and 6) have none, the Doppler cuts (1 and 7) have
+145,436 and 150,921. The table above always contained the numbers that
+disprove the old rule.
 
 **Correct an inherited bug while doing this.** `dras/renderer/.../decode.py:38`
 and `render.py:295` both assert *"Py-ART sorts sweeps by ascending elevation,
@@ -421,11 +442,17 @@ Admission rules:
 
 1. **Cache hits bypass the queue entirely.** They are cheap, and this means a
    hot site keeps being served at full speed while the miss path is saturated.
-2. **Queue has a free slot** → the request is enqueued and waits up to
-   `RENDER_QUEUE_TIMEOUT` (default 10s).
-3. **Queue is full, or the wait times out** → `503 queue_full` immediately,
-   with `Retry-After: 2`. Failing fast is better than holding the caller for
-   its full 30-second client timeout to deliver the same answer.
+2. **Queue is full** → `503 queue_full` **immediately**, without waiting. A
+   full queue is a present fact, not something to wait on.
+3. **Queue has a free slot** → the request is admitted and waits up to
+   `RENDER_QUEUE_TIMEOUT` (default 10s) **for a worker**; past that it is
+   `503 queue_full` too.
+
+   These are two distinct conditions and an implementation must not collapse
+   them into one timed wait on admission: doing so holds every rejected caller
+   for the full timeout before answering, which is the hot-potato behavior
+   this section exists to prevent and which invalidates §4's retry arithmetic.
+   Both paths carry `Retry-After: 2`.
 
 `queue_full` is a first-class error code (§6). The Go client maps it to
 `ErrQueueFull` and its retry transport already honors `Retry-After`, so a
@@ -719,8 +746,8 @@ sites currently listed in `stormglass/internal/radar/sites.go`, each carrying
 Python loads it at import. One file, three consumers (service validation, Go
 `NearestSite`, Go `IsValidSite`), no hand-synced copies.
 
-Populating the `icao` column is a real task, not a transformation: 149 sites
-take a `K` prefix and 14 do not, so the plan builds the column from an
+Populating the `icao` column is a real task, not a transformation: 150 sites
+take a `K` prefix and 13 do not, so the plan builds the column from an
 authoritative NWS station list and asserts all 163 resolve.
 
 The service validates `{site}` against both columns before any S3 call. This is
@@ -783,11 +810,17 @@ Three field notes, each of which was ambiguous and is now not:
   `version`; this envelope uses `service_version` only because it is namespaced
   alongside radar data. DRAS's `renderer_version` is retired. One name per
   surface, stated so nobody has to guess.
-- **The embedded GeoJSON `metadata` member is the same object**, not a subset.
-  Today Stormglass's sidecar embeds four fields (`site`, `product`,
-  `scan_time`, `bbox`) and `proxy.go`'s `Metadata` struct decodes exactly
-  those. Go ignores unknown JSON fields, so emitting the full envelope in both
-  places is backward-compatible and removes a second contract to keep in sync.
+- **The embedded GeoJSON `metadata` member is a documented subset** of the
+  header envelope: `site`, `icao`, `source`, `product`, `scan_time`, `bbox`.
+  An earlier draft called for emitting the full envelope in both places to
+  avoid a second contract. That is structurally awkward — the renderer does
+  not know `data_age_seconds`, so the service would have to re-serialize a
+  multi-megabyte FeatureCollection just to add seven fields — and it buys
+  little, since Go ignores unknown fields either way. The subset stays, and a
+  contract test asserts it is a **strict subset** of `X-Radar-Metadata` with
+  identical values, which is what actually prevents drift. It is a superset of
+  the four fields Stormglass's `proxy.go` decodes today, so it is
+  backward-compatible.
 
 **`encoding=base64`** — `200 application/json`:
 
@@ -1467,9 +1500,13 @@ tolerance is for the latter.
   `extract_sweeps`, `gate_longitude`, `RadarMapDisplay`, and
   `pyart.correct.despeckle_field` are each an explicit verification step.
 - **Matrix tests.** All four cells exercised end to end against fixtures. The
-  two new cells have specific residual risks worth naming: **L3→PNG** must
-  survive `instrument_parameters=None` and an all-zeros `time['data']` on the
-  Level III `Radar`; **L2→GeoJSON** should be measured once on a storm scan,
+  two new cells have specific residual risks worth naming. **L3→PNG** was
+  expected to be at risk from `instrument_parameters=None` and an all-zeros
+  `time['data']`; measurement disproved both — `plot_ppi_map(embellish=False)`
+  handles them, and L3→PNG renders. The real Py-ART 2.x break is elsewhere:
+  the colormap is registered as `NWSRef`, **not** `pyart_NWSRef`, so every
+  ported `cmap=` string must be renamed or every PNG render raises
+  `ValueError`. **L2→GeoJSON** should be measured once on a storm scan,
   since the committed KATX fixture is a quiet scan (220k finite gates) and the
   §2.3.5 worst-case argument rests on gate geometry rather than that byte
   figure.
@@ -1630,6 +1667,11 @@ both repos.
 - **Py-ART pinned to 2.2.5**, Stormglass's version. DRAS's Level II render path
   runs 1.19.5 today, so porting it is a plan task with explicit verification
   steps (§9), not a dependency bump.
+- **cartopy 0.24.1 and matplotlib 3.11.1**, a combination neither parent runs
+  today (DRAS: cartopy 0.24.1 + matplotlib 3.10.9; Stormglass: matplotlib
+  3.11.1 + cartopy unpinned). It is recorded here as a decision rather than an
+  accident, and it is verified: the full pin set resolves and both L2→PNG and
+  L3→PNG render on Python 3.12.
 - **Python pinned to 3.12 — conservatively, not because wheels are absent.**
   Cartopy 0.26.0 publishes manylinux wheels for cp311/cp312/cp313, so the
   evidence supports `≤3.13`; 3.12 is the version both parents run today and

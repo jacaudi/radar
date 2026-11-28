@@ -84,7 +84,10 @@ radar/
       app.py        # FastAPI wiring, routes, request validation
       config.py     # env-driven Config
       cache.py      # byte-budgeted LRU (payload + metadata)
-      archive.py    # optional raw-payload archive: path contract + atomic write
+      archive/
+        __init__.py # key layout contract + ArchiveStore protocol + URI parsing
+        local.py    # LocalStore  (temp + fsync + rename)
+        s3.py       # S3Store     (conditional PutObject)
       errors.py     # ServiceError + the code set in §6
       health.py     # dependency checks (§7)
       metrics.py    # Prometheus registry
@@ -106,10 +109,11 @@ radar/
   docs/
 ```
 
-### 2.1 The two seams
+### 2.1 The seams
 
-Two protocols, each with two real implementors on day one, so both
-abstractions are earned rather than speculative.
+Two protocols here, and a third (`ArchiveStore`) in §2.6. Each has two real
+implementors on day one, so every one of these abstractions is earned rather
+than speculative.
 
 **`Source`** — owns everything about where bytes come from:
 
@@ -297,75 +301,145 @@ replica count and the default becomes correct again.
 
 ### 2.6 Raw archive
 
-Optional, off by default. When `ARCHIVE_DIR` is set, every **raw source
-payload** the service downloads is written to local disk before it is decoded.
-The point is to accumulate a personal archive of the source data — not of
-rendered outputs — so any output can be regenerated from it later, including
-formats and options that did not exist when the scan was captured.
+Optional, off by default. When `ARCHIVE_URI` is set, every **raw source
+payload** the service downloads is stored before it is decoded. The point is to
+accumulate a personal archive of the source data — not of rendered outputs — so
+any output can be regenerated from it later, including formats and options that
+did not exist when the scan was captured.
 
-**What is archived:** the bytes exactly as fetched from S3 — the assembled
-Level II volume or the Level III NIDS object. Never the decoded object, never
-the rendered PNG or GeoJSON. Rendered output is reproducible; the source bytes
-are not, because NOAA's real-time buckets age out.
+**What is archived:** the bytes exactly as fetched — the assembled Level II
+volume or the Level III NIDS object. Never the decoded object, never the
+rendered PNG or GeoJSON. Rendered output is reproducible; the source bytes are
+not, because NOAA's real-time buckets age out.
 
-**Layout** — a single-sourced contract, defined once in `archive.py` and used
-by the writer (and by any future reader, see §11):
+#### Destination: a URI, not a path
+
+`ARCHIVE_URI` accepts a local directory or an S3 bucket, distinguished by
+scheme:
 
 ```
-{ARCHIVE_DIR}/{source}/{site}/{YYYY}/{MM}/{DD}/{site}_{product}_{scan_time}.{ext}
+ARCHIVE_URI=/data/archive                  # local (bare path)
+ARCHIVE_URI=file:///data/archive           # local (explicit)
+ARCHIVE_URI=s3://my-radar-archive/nexrad   # S3, optional key prefix
+```
+
+An unrecognized scheme is a startup failure, not a fallback to local — quietly
+writing to a directory named `s3:` would be the worst possible outcome.
+
+#### The key layout is one contract, shared by both backends
+
+Defined once in `archive/__init__.py` and used by the writer, the sweeper, and any
+future reader (§11):
+
+```
+{source}/{site}/{YYYY}/{MM}/{DD}/{site}_{product}_{scan_time}.{ext}
 
 l2/TLX/2026/09/18/TLX_base_reflectivity_20260918T143207Z.ar2v
 l3/TLX/2026/09/18/TLX_N0B_20260918T143112Z.nids
 ```
 
-Date components come from `scan_time` in UTC, so a day's directory holds that
-day's scans regardless of when they were fetched.
+Appended to the local directory or to the S3 prefix, unchanged. Date components
+come from `scan_time` in UTC, so a day's directory holds that day's scans
+regardless of when they were fetched, and an archive stays byte-for-byte
+portable between the two backends — `aws s3 sync` in either direction just
+works.
 
-**Write semantics:**
+#### `ArchiveStore`: the third earned seam
+
+```python
+class ArchiveStore(Protocol):
+    backend: str                                  # "local" | "s3"
+    def verify_writable(self) -> str: ...         # startup probe; returns a detail string
+    def put_if_absent(self, key: str, data: bytes) -> PutOutcome: ...
+    def iter_keys_before(self, cutoff: date) -> Iterator[str]: ...
+    def delete(self, key: str) -> None: ...
+```
+
+Two implementors on day one — `LocalStore` and `S3Store` — so, like `Source`
+and `Renderer`, the abstraction has a second implementor rather than a
+hypothetical one. The three semantics each backend must honor are identical;
+only the mechanics differ:
+
+| | `LocalStore` | `S3Store` |
+|---|---|---|
+| Atomic write | temp file in the same dir, `fsync`, `os.replace` | a single `PutObject` is already atomic; payloads are ~10–20 MB, far under the 5 GB single-part limit, so no multipart |
+| Idempotence | `os.path.exists` then write | `PutObject` with `IfNoneMatch: "*"`; a `412 PreconditionFailed` *is* `skipped_exists` |
+| Startup probe | `mkdir -p`, then write and delete a probe file | write and delete a `.radar-archive-probe` object |
+| Sweeper | walk date directories, unlink, prune empty dirs | `list_objects_v2` by prefix, `delete_objects` in batches |
+
+On S3 the conditional `PutObject` collapses the exists-check and the write into
+one atomic request, which is also what makes concurrent replicas safe. If a
+non-AWS S3-compatible backend rejects the conditional header as unimplemented,
+the store logs once and falls back to `HeadObject` + `PutObject` for the rest
+of the process lifetime — degradation in one branch, not a configuration knob.
+
+#### Credentials are separate from the read path
+
+The **read** path is deliberately anonymous (`UNSIGNED`) against NOAA's public
+buckets. The **archive** destination is a private bucket that needs real
+credentials, so `S3Store` builds its own boto3 client from the standard AWS
+credential chain — environment, instance role, or web identity — never from
+anything in code or in the image. `ARCHIVE_S3_ENDPOINT_URL` and
+`ARCHIVE_S3_REGION` cover MinIO, R2, and other S3-compatible targets.
+
+#### Write semantics (both backends)
 
 1. **Only on a real fetch.** A cache hit never re-downloads, so it never
    re-archives. One copy per distinct scan falls out of this naturally.
-2. **Idempotent.** If the target path already exists, the write is skipped —
-   the same scan fetched by two different `format` requests archives once.
-3. **Atomic.** Write to a temp file in the same directory, `fsync`, then
-   `os.replace`. A crash mid-write leaves no partial file that a later reader
-   would mistake for a complete one.
+2. **Idempotent.** The same scan requested in two different formats archives
+   once, and two replicas racing on the same scan produce one object.
+3. **Atomic.** An interrupted write leaves no object rather than a truncated
+   one a later reader would trust.
 4. **Off the request path.** Archiving runs after the response bytes are
    produced and never blocks or fails a render. A runtime failure — disk full,
-   permissions changed underneath us, I/O error — is logged at `ERROR`,
-   counted in metrics, and otherwise ignored.
+   expired credentials, bucket policy change, network partition — is logged at
+   `ERROR`, counted, and otherwise ignored. S3 writes additionally get a
+   bounded timeout and a small retry budget of their own, so a slow bucket
+   cannot pile up background work.
 
-**Fail loud at startup, best-effort at runtime.** If `ARCHIVE_DIR` is set, the
-service verifies at startup that the directory exists (creating it if needed)
-and is writable, and **refuses to start** if not. Silently failing to archive
-when archiving was explicitly requested is the worst outcome — you would
-discover the gap only when you went looking for data that was never saved.
-Once running, the distinction inverts: a live service that cannot archive
-keeps serving, because rendering does not depend on the archive.
+#### Fail loud at startup, best-effort at runtime
 
-**Disk growth is the operator's real constraint, and the spec says so
-plainly.** A Level II volume is roughly 10–20 MB and a site produces a volume
-every 4–6 minutes, so one continuously-polled site is on the order of
-**2–4 GB/day**. `ARCHIVE_RETENTION_DAYS` (default `0`, keep everything) enables
-a sweeper that runs hourly and deletes archive files whose `scan_time` date
-directory is older than the window. The default keeps everything because
-silently deleting a personal archive is worse than filling a disk the operator
-chose to point at it — but the number is in §5 and in the deployment docs so
-the choice is made with eyes open.
+If `ARCHIVE_URI` is set, the service runs `verify_writable()` at startup and
+**refuses to start** if it fails. For S3 that means an actual write-and-delete,
+not a `HeadBucket` — reachability and authentication are not write permission,
+and write permission is the whole point. Silently failing to archive when
+archiving was explicitly requested is the worst outcome: you would discover the
+gap only when you went looking for data that was never saved.
 
-**Metrics:**
+Once running, the distinction inverts. A live service that cannot archive keeps
+serving, because rendering does not depend on the archive.
+
+#### Growth is the operator's real constraint
+
+A Level II volume is roughly 10–20 MB and a site produces one every 4–6
+minutes, so one continuously-polled site is on the order of **2–4 GB/day**.
+
+`ARCHIVE_RETENTION_DAYS` (default `0`, keep everything) enables an hourly
+sweeper that deletes scans older than the window. The default keeps everything
+because silently deleting a personal archive is worse than filling storage the
+operator deliberately pointed at it — but the number is in §5 and in the
+deployment docs so the choice is made with eyes open.
+
+**On S3, prefer a bucket lifecycle rule to the sweeper.** It is server-side,
+costs no `LIST`/`DELETE` requests, and keeps working when the service is down.
+The sweeper exists so both backends behave identically, not because it is the
+best tool on S3; the deployment docs say so.
+
+#### Metrics
 
 ```
-radar_archive_writes_total{source="l2",outcome="written|skipped_exists|error"} 412
-radar_archive_bytes_written_total{source="l2"} 6.1e9
-radar_archive_last_write_timestamp_seconds{source="l2"} 1.758...e9
-radar_archive_sweeper_deleted_total 0
+radar_archive_writes_total{backend="s3",source="l2",outcome="written|skipped_exists|error"} 412
+radar_archive_bytes_written_total{backend="s3",source="l2"} 6.1e9
+radar_archive_last_write_timestamp_seconds{backend="s3",source="l2"} 1.758...e9
+radar_archive_write_duration_seconds_bucket{backend="s3",le="1.0"} 401
+radar_archive_sweeper_deleted_total{backend="s3"} 0
 ```
 
-An `archive_dir` check appears in `/ready` when archiving is enabled, reporting
-writability and free space. It is `required: false` — an unwritable archive
-directory is an operational problem worth alerting on, not a reason to take the
-service out of rotation.
+An `archive_dest` check appears in `/ready` when archiving is enabled,
+reporting the backend and its last known writability (plus free space for
+`local`). It is `required: false` — a broken archive destination is an
+operational problem worth alerting on, not a reason to take the service out of
+rotation.
 
 ### 2.7 Site table
 
@@ -493,8 +567,10 @@ on invalid config.
 | `RENDER_WORKERS` | `min(4, cpu_count)` | bounded render executor size (§2.5) |
 | `RENDER_QUEUE_DEPTH` | `2 × RENDER_WORKERS` | queue slots in front of the executor |
 | `RENDER_QUEUE_TIMEOUT` | `10` | seconds a request waits for a worker before `queue_full` |
-| `ARCHIVE_DIR` | _(unset)_ | when set, archive every raw source payload here (§2.6); startup fails if unwritable |
-| `ARCHIVE_RETENTION_DAYS` | `0` | `0` keeps everything; above 0, an hourly sweeper deletes older scans |
+| `ARCHIVE_URI` | _(unset)_ | archive destination (§2.6): a local path, `file://`, or `s3://bucket/prefix`. Startup fails if unwritable or the scheme is unknown |
+| `ARCHIVE_RETENTION_DAYS` | `0` | `0` keeps everything; above 0, an hourly sweeper deletes older scans. On S3, prefer a lifecycle rule |
+| `ARCHIVE_S3_ENDPOINT_URL` | _(unset)_ | S3-compatible endpoint for the archive only (MinIO, R2); never affects the anonymous read path |
+| `ARCHIVE_S3_REGION` | value of `AWS_REGION` | region for the archive bucket |
 | `READY_REQUIRE_SOURCES` | `l2,l3` | which source checks gate `/ready` (§7.3) |
 | `READY_CACHE_SECONDS` | `30` | TTL on network readiness checks |
 | `READY_FAIL_ON_QUEUE_FULL` | `true` | sustained queue saturation flips `/ready`; set `false` for single-replica deploys (§2.5) |
@@ -564,12 +640,12 @@ exactly which check failed and why.
     {"name":"s3_l2",         "kind":"network", "required":true,  "status":"fail", "detail":"list unidata-nexrad-level2-chunks: connect timeout", "latency_ms":5001, "checked_at":"2026-09-18T14:33:40Z"},
     {"name":"s3_l3",         "kind":"network", "required":true,  "status":"pass", "detail":"list unidata-nexrad-level3 ok",       "latency_ms":88,   "checked_at":"2026-09-18T14:33:40Z"},
     {"name":"render_queue",  "kind":"live",    "required":true,  "status":"pass", "detail":"3/8 queued, 4/4 workers busy",        "latency_ms":0.0,  "checked_at":"2026-09-18T14:33:41Z"},
-    {"name":"archive_dir",   "kind":"static",  "required":false, "status":"pass", "detail":"/data/archive writable, 214 GiB free", "latency_ms":0.4, "checked_at":"2026-09-18T14:33:41Z"}
+    {"name":"archive_dest",  "kind":"static",  "required":false, "status":"pass", "detail":"s3://my-radar-archive/nexrad writable",  "latency_ms":41.0, "checked_at":"2026-09-18T14:33:41Z"}
   ]
 }
 ```
 
-`archive_dir` is present only when `ARCHIVE_DIR` is set.
+`archive_dest` is present only when `ARCHIVE_URI` is set.
 
 **The upstream dependencies, and why each is checked:**
 
@@ -677,13 +753,19 @@ in §9, not a surprise.
   hysteresis does not flip status on a transient full queue shorter than
   `READY_QUEUE_SATURATED_SECONDS`, in either direction, and `false` never flips
   it at all while still reporting the check.
-- **Archive.** Disabled by default writes nothing; enabled writes the raw
-  bytes at the §2.6 path; a second request for the same scan in a different
-  format archives once (`skipped_exists`); the write is atomic, so an
-  interrupted write leaves no file rather than a truncated one; a runtime I/O
-  failure is logged and counted but does not fail the render; startup aborts on
-  an unwritable `ARCHIVE_DIR`; the sweeper deletes only past the retention
-  window and never at `0`.
+- **Archive.** One shared suite run against **both** stores, parameterized on
+  the `ArchiveStore` fixture, so `LocalStore` and `S3Store` are held to
+  identical semantics: disabled writes nothing; enabled writes the raw bytes at
+  the §2.6 key; a second request for the same scan in a different format
+  archives once (`skipped_exists`); two concurrent writers of the same key
+  produce one object; an interrupted write leaves no object rather than a
+  truncated one; a runtime failure is logged and counted but does not fail the
+  render; startup aborts on an unwritable destination and on an unknown URI
+  scheme; the sweeper deletes only past the retention window and never at `0`.
+  `S3Store` runs against `moto[s3]`, plus one test that the conditional-write
+  fallback engages when the backend rejects `IfNoneMatch`. A round-trip test
+  asserts an archive written by one store is readable by the other — that is
+  what keeps the key layout a single contract rather than two.
 - **Health.** Each check's pass and fail path, `READY_REQUIRE_SOURCES` gating,
   network-check caching, and the bounded worst-case latency of `/ready`.
 - **Go client.** `httptest`-driven: raw and base64 paths, every sentinel, retry
@@ -713,13 +795,14 @@ Nothing in DRAS or Stormglass changes.
 probes (`/health` liveness, `/ready` readiness and startup), reachable at a
 stable in-cluster URL before either parent is repointed at it.
 
-If the raw archive (§2.6) is wanted, this is where it is wired: a persistent
-volume mounted at `ARCHIVE_DIR`, sized against the 2–4 GB/day/site figure, with
-`ARCHIVE_RETENTION_DAYS` chosen deliberately. Note the interaction with
-replicas — each replica archives only the scans it personally fetched, so
-either point every replica at the same `ReadWriteMany` volume (the atomic,
-skip-if-exists write in §2.6 makes concurrent writers safe) or accept a
-partitioned archive. The single-replica case has neither problem.
+If the raw archive (§2.6) is wanted, this is where it is wired, sized against
+the 2–4 GB/day/site figure with `ARCHIVE_RETENTION_DAYS` chosen deliberately.
+**`s3://` is the better choice for a multi-replica deployment**: every replica
+writes to one bucket with no shared filesystem, the conditional `PutObject`
+makes concurrent writers of the same scan safe, and retention becomes a bucket
+lifecycle rule instead of a sweeper. A local `ARCHIVE_URI` needs either a
+`ReadWriteMany` volume shared by every replica or an accepted partitioned
+archive — neither of which is a problem at one replica.
 
 **Phase 2 — cut DRAS over.**
 - Replace `dras/internal/renderer` with `radarclient` behind DRAS's existing
@@ -770,7 +853,9 @@ both repos.
 - **Reading back from the archive.** v1 writes the archive (§2.6) but never
   serves from it. A future `source=archive` — rendering a historical scan that
   has aged out of NOAA's real-time buckets — is the obvious next step, and it
-  is why the archive layout is a contract owned by one module rather than a
-  path format inlined at the write site. It arrives as a new file under
-  `sources/`, not as a change to `level2.py` or `level3.py`.
+  is why the key layout is a contract owned by one module rather than a path
+  format inlined at the write site. It arrives as a new file under `sources/`
+  that reads through the existing `ArchiveStore`, so it works against a local
+  directory or a bucket for free, with no change to `level2.py`, `level3.py`,
+  or either store.
 - Archive compression, deduplication, or upload to object storage.

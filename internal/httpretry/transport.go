@@ -17,14 +17,17 @@ import (
 // gets comes from attemptsFor, keyed on status alone: a network error, 500,
 // 408 and 429 get four attempts, 503 gets two, and everything else (every
 // success, 502, 504, 501, 505 and the rest) gets one and is returned
-// immediately.
+// immediately. The one network error that is not retried is a server
+// answering an HTTPS request in plain HTTP, which is deterministic.
 type Transport struct {
 	// Base is the underlying transport. Defaults to http.DefaultTransport.
 	Base http.RoundTripper
 
 	// InitialBackoff is the upper bound of the wait before the first retry; the
 	// wait itself is jittered. Subsequent retries double the bound up to
-	// MaxBackoff. Defaults to 1s.
+	// MaxBackoff. An integer Retry-After header on the response replaces this
+	// wait altogether: its seconds are honoured as sent, up to MaxBackoff, and
+	// may exceed InitialBackoff. Defaults to 1s.
 	InitialBackoff time.Duration
 
 	// MaxBackoff caps the per-retry wait. Defaults to 30s.

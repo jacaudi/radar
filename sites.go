@@ -68,9 +68,10 @@ const earthRadiusKM = 6371.0
 
 // haversineKM mirrors sites.py:99-104. It is not bit-identical: CPython's
 // math.radians multiplies by a once-rounded pi/180, while this computes
-// (x * pi) / 180. Measured over a global grid against all 163 sites, the
-// worst absolute difference is on the order of 1e-11 km and no
-// nearest-site result differs.
+// (x * pi) / 180. Measured on a 1-degree global grid against all 163 sites:
+// the distance to the nearest site differs by at most about 1e-11 km, any
+// point-to-site distance by at most a few times 1e-9 km (the worst are
+// near-antipodal pairs), and no nearest-site result differs.
 func haversineKM(lat1, lon1, lat2, lon2 float64) float64 {
 	phi1, phi2 := lat1*math.Pi/180, lat2*math.Pi/180
 	dPhi := (lat2 - lat1) * math.Pi / 180
@@ -84,9 +85,13 @@ func haversineKM(lat1, lon1, lat2, lon2 float64) float64 {
 // 3-char code or the 4-char ICAO, upper-cased, surrounding whitespace
 // trimmed. It mirrors sites.py:71-79.
 //
-// It is exact for ASCII, which every site identifier is, and stricter than
-// Python outside it: Python's strip() also treats U+001C-U+001F as
-// whitespace, and its upper() expands ligatures such as "ﬀ" to two letters.
+// It agrees with Python for every identifier in the table and for the
+// whitespace both sides trim: tab, newline, vertical tab, form feed, carriage
+// return and space. It is stricter than Python on two kinds of input, so a
+// string Python resolves can fail IsValidSite here: the separators
+// U+001C-U+001F, which Python's strip() removes and strings.TrimSpace does
+// not, and letters whose upper case expands, such as the ligature "ﬀ", which
+// Python's upper() turns into "FF" and strings.ToUpper leaves alone.
 //
 // It is EXPORTED so the rule lives in exactly one Go place. The client has
 // to normalize too — the canonical form is what goes into the URL path —

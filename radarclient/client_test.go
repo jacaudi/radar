@@ -686,6 +686,28 @@ func TestConfigTransport_IsWrappedByRetryNotBypassedByIt(t *testing.T) {
 	}
 }
 
+// brokenTransport breaks the RoundTripper contract: no response and no error.
+type brokenTransport struct{}
+
+func (brokenTransport) RoundTrip(*http.Request) (*http.Response, error) {
+	var none *http.Response
+	return none, nil
+}
+
+// Config.Transport is the consumer's code. One that returns neither a
+// response nor an error is a bug, and net/http reports it as an error; the
+// transports this client wraps around it must hand that through rather than
+// dereference the missing response first.
+func TestConfigTransport_ANilResponseWithNoErrorIsAnErrorNotAPanic(t *testing.T) {
+	c, err := New(Config{BaseURL: "http://radar.internal:8080", Transport: brokenTransport{}})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	if _, err := c.PNG(t.Context(), "TLX"); err == nil {
+		t.Fatal("PNG succeeded with a transport that returned no response")
+	}
+}
+
 func TestReExports_MatchTheRootPackage(t *testing.T) {
 	if !IsValidSite("KTLX") {
 		t.Error("IsValidSite(\"KTLX\") = false")

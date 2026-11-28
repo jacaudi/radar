@@ -171,7 +171,9 @@ type noRedirectTransport struct {
 
 func (t noRedirectTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	resp, err := t.base.RoundTrip(req)
-	if err == nil && resp.StatusCode >= 300 && resp.StatusCode <= 399 {
+	// resp is nil on an error, and also when a consumer's Config.Transport
+	// breaks the contract by returning neither; net/http reports that case.
+	if resp != nil && resp.StatusCode >= 300 && resp.StatusCode <= 399 {
 		resp.Header.Del("Location")
 	}
 	return resp, err

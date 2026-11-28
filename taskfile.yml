@@ -27,7 +27,7 @@ tasks:
       - task: go:ci
 
   test:
-    desc: Run both test suites — half the merge gate
+    desc: Run both test suites
     cmds:
       - task: py:test
       - task: go:test
@@ -39,7 +39,7 @@ tasks:
       - uv run pytest -v
 
   lint:
-    desc: Lint and type-check both languages — the other half of the merge gate
+    desc: Lint and type-check both languages
     cmds:
       - task: py:lint
       - task: go:lint
@@ -161,21 +161,20 @@ tasks:
   smoke:client:
     # NOT internal: the skip message in client_integration_test.go tells the reader
     # to run `task smoke:client`, and an internal task refuses to run by
-    # name (exit 202). It still needs a container — start one with
-    # `task smoke:up` first, or just run `task smoke`.
+    # name (exit 202). It needs the container `task smoke` starts; to run this
+    # leg alone, start one with the `docker run` line in smoke:up.
     desc: Drive the Go client against a container already running on PORT
-    env:
-      RADAR_BASE_URL: http://localhost:{{.PORT}}
-      # SITE is owned by the vars block; never hardcode it in the Go test.
-      RADAR_SITE: "{{.SITE}}"
     cmds:
       - |
         set -e
         echo "== client =="
-        # A shell call, not `- task: go:test-integration`: a task invoked that
-        # way does not inherit this task's env (measured), and the test would
-        # skip.
-        task go:test-integration
+        # Both variables are set INLINE, on the command. A task-level env:
+        # block loses to a variable exported in the caller's shell (measured),
+        # which would point this leg at a different server than the wire and
+        # viewer legs. SITE is owned by the vars block; never hardcode it in
+        # the Go test. And it is a shell call, not `- task:` — a task invoked
+        # that way does not inherit this task's environment.
+        RADAR_BASE_URL=http://localhost:{{.PORT}} RADAR_SITE={{.SITE}} task go:test-integration
 
   smoke:viewer:
     internal: true

@@ -9,8 +9,8 @@ vars:
   #
   # `go vet`/`go test` HARD-FAIL on a pattern whose directory does not exist
   # ("lstat ./internal/: no such file or directory", exit 1) — unlike a directory that merely
-  # holds no .go files, which is a warning and exit 0. So this list names only what exists;
-  # Task 6 widens it when it creates internal/.
+  # holds no .go files, which is a warning and exit 0. So this list names only directories
+  # that exist.
   GO_PKGS: ". ./radarclient/... ./internal/..."
   # The same set as files and directories, for the formatter. Widened alongside GO_PKGS.
   GO_FMT_PATHS: "*.go radarclient internal"
@@ -80,7 +80,7 @@ tasks:
     cmds:
       # Reads RADAR_BASE_URL and RADAR_SITE from the environment; the test
       # skips without them. -timeout bounds the whole LEG, and go test's 10m
-      # default is not enough: five subtests make six network calls between
+      # default is not enough: five subtests make five network calls between
       # them, and a single pathological call is 4 attempts at the 180s
       # per-attempt deadline plus backoff (~12 minutes). 15m is a backstop
       # against a hung container, not a budget anyone should reach.

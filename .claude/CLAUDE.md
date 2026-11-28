@@ -18,7 +18,7 @@ sites.json              163 NEXRAD sites. At the repo ROOT so a Go consumer can
                         go:embed it; force-included into the wheel by pyproject.
 go.mod, sites.go        package radar: the //go:embed of sites.json, NearestSite,
                         IsValidSite. At the root because go:embed cannot reach ../.
-radarclient/            package radarclient: the Go client both parents import.
+radarclient/            package radarclient: the Go client both parents will import.
 internal/httpretry/     the retry transport, ported from dras; per-status attempts.
 .taskfiles/go.yml       the Go leg of the taskfile, included as `go:`.
 service/src/radar_service/
@@ -52,11 +52,12 @@ committed** — it is the reproducible dependency set. Never invoke `python`,
 `pip`, or `pipx` directly; `uv` and `uvx` only.
 
 Go targets `go 1.25`. The Go package list is explicit — `GO_PKGS` in
-`.taskfiles/go.yml`, never `./...`, because `task smoke` puts `node_modules/`
-under the repo root. Lint runs through `bin/custom-gcl`: golangci-lint built
-with the go-tricorder plugin by `task go:gcl:build`, from `.custom-gcl.yml`.
-The stock `golangci-lint` cannot load `.golangci.yml`. Never edit either file
-to quiet a finding; fix the code.
+`.taskfiles/go.yml`, never `./...`, because `task smoke` puts
+`tools/viewer/node_modules/` inside the repository, where `./...` would walk
+it. Lint runs through `bin/custom-gcl`: golangci-lint built with the
+go-tricorder plugin by `task go:gcl:build`, from `.custom-gcl.yml`. The stock
+`golangci-lint` cannot load `.golangci.yml`. Never edit either file to quiet a
+finding; fix the code.
 
 ## Testing
 
@@ -73,7 +74,12 @@ exact upstream messages so the next real warning still surfaces. Do not widen
 them to a bare `ignore`, and do not add `filterwarnings = ["error"]` —
 matplotlib and cartopy warn at import.
 
-Merge gate: `task ci` clean: both languages' lint and tests, `mypy --strict` and `0 issues.` from `bin/custom-gcl` included.
+The Go suite is 54 tests run with `-race` by `task go:test`, plus a fuzz target
+and an example. One of them, `radarclient/vet_test.go`, shells out to `go vet`
+against packages under `radarclient/testdata/` that must not compile.
+
+Merge gate: `task ci` clean: both languages' lint and tests, `mypy --strict`
+and `0 issues.` from `bin/custom-gcl` included.
 
 ### 2. Application smoke test — `task smoke`
 

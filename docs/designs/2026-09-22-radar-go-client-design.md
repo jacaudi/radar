@@ -35,6 +35,22 @@ client), §6 (the error model), §9 (the test plan), §10 (migration)
 >    lint runs through `bin/custom-gcl`, tests run with `-race`, and the leaves
 >    are `go:test` / `py:test` rather than `test:go` / `test:py`.
 >
+> 5. **Changes from the whole-branch review (2026-10-01).** `Metadata.Source`
+>    is the named type `Source`, not `string` (§7), so it compares against
+>    `SourceL2` / `SourceL3`. `New` trims every trailing slash and rejects a
+>    `BaseURL` carrying a query or fragment (§3.1). The three option types
+>    have distinct field names, so one cannot be converted into another and
+>    §4.5's compile error has no bypass. A server that answers an HTTPS client
+>    in plain HTTP gets one attempt (§6.2): the `http.ErrSchemeMismatch` row
+>    alone never fired, because `net/http` raises that error only after the
+>    transport returns.
+> 6. **`otelhttp` is a recorded departure from go-standards**, whose SDK row
+>    says "stdlib `net/http` only; consumers inject `*http.Client`". §3.3 and
+>    §6.3 give the reasons: an injected client would silently discard the
+>    retry policy, and one span with one `traceparent` per call needs
+>    `otelhttp` outside the retry layer, where a consumer cannot put it. The
+>    cost is one direct dependency and eight indirect ones in every consumer.
+>
 > Unchanged, deliberately: `http.Client.Timeout` and `ResponseHeaderTimeout`
 > both stay zero (§6.3), the first with a justified `//nolint`.
 

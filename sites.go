@@ -69,8 +69,8 @@ const earthRadiusKM = 6371.0
 // haversineKM mirrors sites.py:99-104. It is not bit-identical: CPython's
 // math.radians multiplies by a once-rounded pi/180, while this computes
 // (x * pi) / 180. Measured over a global grid against all 163 sites, the
-// worst absolute difference is 5.5e-12 km and no nearest-site result
-// differs.
+// worst absolute difference is on the order of 1e-11 km and no
+// nearest-site result differs.
 func haversineKM(lat1, lon1, lat2, lon2 float64) float64 {
 	phi1, phi2 := lat1*math.Pi/180, lat2*math.Pi/180
 	dPhi := (lat2 - lat1) * math.Pi / 180
@@ -83,6 +83,10 @@ func haversineKM(lat1, lon1, lat2, lon2 float64) float64 {
 // NormalizeSite is the canonical form of a site identifier: either the
 // 3-char code or the 4-char ICAO, upper-cased, surrounding whitespace
 // trimmed. It mirrors sites.py:71-79.
+//
+// It is exact for ASCII, which every site identifier is, and stricter than
+// Python outside it: Python's strip() also treats U+001C-U+001F as
+// whitespace, and its upper() expands ligatures such as "ﬀ" to two letters.
 //
 // It is EXPORTED so the rule lives in exactly one Go place. The client has
 // to normalize too — the canonical form is what goes into the URL path —

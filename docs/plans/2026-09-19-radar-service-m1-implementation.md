@@ -1415,7 +1415,10 @@ Create `service/tests/test_model.py`:
 
 ```python
 import json
-from datetime import UTC, datetime
+from dataclasses import FrozenInstanceError
+from datetime import UTC, datetime, timedelta, timezone
+
+import pytest
 
 from radar_service.model import DecodedScan, Metadata, RenderOptions, ScanRef
 from radar_service.sites import resolve
@@ -1425,14 +1428,14 @@ assert TLX is not None
 WHEN = datetime(2026, 9, 18, 14, 32, 7, tzinfo=UTC)
 
 
-def _scan() -> DecodedScan:
+def _scan(scan_time: datetime = WHEN) -> DecodedScan:
     return DecodedScan(
         radar=object(),
         site=TLX,
         source="l2",
         product="base_reflectivity",
         requested_product="base_reflectivity",
-        scan_time=WHEN,
+        scan_time=scan_time,
         elevation_deg=0.48,
         vcp=35,
         field_name="reflectivity",
@@ -1463,8 +1466,12 @@ def test_scan_ref_is_hashable_and_frozen() -> None:
         complete=True,
         locator=("TLX_N0B_2026_09_18_14_32_07",),
     )
-    assert hash(ref) is not None
+    # Assert hashability by using the hash. `hash(ref) is not None` can
+    # never be false, so it asserted nothing.
+    assert {ref, ref} == {ref}
     assert ref.locator == ("TLX_N0B_2026_09_18_14_32_07",)
+    with pytest.raises(FrozenInstanceError):
+        ref.source = "l2"  # type: ignore[misc]
 
 
 def test_metadata_carries_both_site_forms() -> None:
@@ -1522,6 +1529,50 @@ def test_scan_time_serializes_with_a_z_suffix_not_plus_00_00() -> None:
     assert "+00:00" not in meta.to_dict()["scan_time"]
 
 
+def test_naive_datetime_is_refused() -> None:
+    """A naive datetime must not be stamped Z and shipped as authoritative."""
+    naive = datetime(2026, 9, 18, 14, 32, 7)
+    meta = Metadata.from_scan(
+        _scan(scan_time=naive),
+        fmt="png",
+        bbox=None,
+        data_age_seconds=0.0,
+        service_version="x",
+    )
+    with pytest.raises(ValueError, match="naive datetime"):
+        meta.to_dict()
+
+
+def test_non_utc_datetime_is_converted_not_relabelled() -> None:
+    """A UTC-5 time must shift to UTC, not keep its wall clock and gain a Z."""
+    minus_five = timezone(timedelta(hours=-5))
+    aware = datetime(2026, 9, 18, 9, 32, 7, tzinfo=minus_five)
+    meta = Metadata.from_scan(
+        _scan(scan_time=aware),
+        fmt="png",
+        bbox=None,
+        data_age_seconds=0.0,
+        service_version="x",
+    )
+    assert meta.to_dict()["scan_time"] == "2026-09-18T14:32:07Z"
+
+
+def test_to_dict_bbox_is_a_copy() -> None:
+    """A caller must not be able to mutate a frozen Metadata's bbox."""
+    original = [-99.1, 34.3, -96.2, 36.5]
+    meta = Metadata.from_scan(
+        _scan(),
+        fmt="png",
+        bbox=original,
+        data_age_seconds=0.0,
+        service_version="x",
+    )
+    d = meta.to_dict()
+    d["bbox"][0] = 0.0
+    assert meta.bbox is not None
+    assert meta.bbox[0] == -99.1
+
+
 def test_bbox_is_omitted_when_absent() -> None:
     d = Metadata.from_scan(
         _scan(), fmt="png", bbox=None, data_age_seconds=0.0, service_version="x"
@@ -1548,7 +1599,7 @@ from __future__ import annotations
 
 import json
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import Any
 
 from radar_service.sites import Site
@@ -1621,9 +1672,19 @@ class RenderOptions:
 def _iso_z(value: datetime) -> str:
     """RFC3339 with a Z suffix rather than +00:00.
 
-    Every datetime reaching here is tz-aware UTC; the sources guarantee it.
+    The Z is an ASSERTION that the value is UTC, so this is the one place
+    that checks it. strftime formats wall-clock fields and ignores tzinfo
+    entirely, so stamping Z unconditionally turns a naive datetime into an
+    ambiguous timestamp and a non-UTC aware one into a timestamp wrong by
+    its offset -- emitted as an authoritative observation time with no
+    error anywhere downstream. Both decoders (pyart's volume start,
+    NEXRADLevel3File's product times) are exactly the kind of library
+    surface that can hand back a naive datetime, and this is the single
+    funnel every datetime in the envelope passes through.
     """
-    return value.strftime("%Y-%m-%dT%H:%M:%SZ")
+    if value.tzinfo is None or value.utcoffset() is None:
+        raise ValueError(f"naive datetime reached Metadata serialization: {value!r}")
+    return value.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
 @dataclass(frozen=True)
@@ -1681,7 +1742,10 @@ class Metadata:
             "scan_time": _iso_z(self.scan_time),
             "elevation_deg": self.elevation_deg,
             "vcp": self.vcp,
-            "bbox": self.bbox,
+            # A copy: bbox is the one mutable field on a frozen dataclass,
+            # and returning it by reference would let a caller mutate a
+            # "frozen" Metadata after the fact.
+            "bbox": None if self.bbox is None else list(self.bbox),
             "data_age_seconds": self.data_age_seconds,
             "complete": self.complete,
             "service_version": self.service_version,

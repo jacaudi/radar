@@ -21,6 +21,7 @@ from radar_service.cache import PayloadCache
 from radar_service.config import Config
 from radar_service.errors import ServiceError
 from radar_service.model import DecodedScan, Metadata, RenderOptions, ScanRef
+from radar_service.rangeclip import clip_to_range
 from radar_service.renderers import DEFAULT_RENDERER, RENDERER_NAMES, Renderer, get_renderer
 from radar_service.renderqueue import RenderQueue
 from radar_service.sites import Site, resolve
@@ -125,6 +126,9 @@ class RadarService:
         def work() -> tuple[bytes, list[float] | None, DecodedScan]:
             raw = source.download(ref)
             scan = source.decode(raw, ref)
+            # Between decode and render, so every format sees the same gates
+            # and `bbox` keeps describing one data extent per scan.
+            clip_to_range(scan, self._config.range_limit_km)
             result = renderer.render(scan, opts, self._config)
             return result.payload, result.bbox, scan
 

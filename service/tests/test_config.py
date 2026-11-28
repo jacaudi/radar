@@ -30,6 +30,7 @@ def test_defaults() -> None:
     assert cfg.render_workers >= 1
     assert cfg.render_queue_depth == 2 * cfg.render_workers
     assert cfg.render_queue_timeout == 10.0
+    assert cfg.range_limit_km == 230.0
 
 
 def test_env_overrides(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -154,3 +155,27 @@ def test_cpu_quota_falls_back_when_cgroup_is_absent(
 
     monkeypatch.setattr("radar_service.config.open", fake_open, raising=False)
     assert _cpu_quota() >= 1
+
+
+def test_range_limit_km_from_env(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("RANGE_LIMIT_KM", "150")
+    assert Config.from_env().range_limit_km == 150.0
+
+
+def test_range_limit_km_rejects_blank(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("RANGE_LIMIT_KM", "")
+    with pytest.raises(ValueError, match="RANGE_LIMIT_KM is set but empty"):
+        Config.from_env()
+
+
+def test_range_limit_km_rejects_below_minimum(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("RANGE_LIMIT_KM", "5")
+    with pytest.raises(ValueError, match="RANGE_LIMIT_KM must be >= 10"):
+        Config.from_env()
+
+
+def test_range_limit_km_rejects_past_the_longest_sweep(monkeypatch: pytest.MonkeyPatch) -> None:
+    """460 km is the full NEXRAD surveillance range; past it the knob is a lie."""
+    monkeypatch.setenv("RANGE_LIMIT_KM", "600")
+    with pytest.raises(ValueError, match="RANGE_LIMIT_KM must be <= 460"):
+        Config.from_env()

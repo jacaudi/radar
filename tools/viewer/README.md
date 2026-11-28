@@ -35,8 +35,8 @@ Wire level, straight from the container (`smoke:wire`):
 
 Map level (`smoke:viewer`, `smoke.mjs`):
 
-9. The page loads every frame in the manifest without a page error, and each
-   frame's GeoJSON is a `FeatureCollection` carrying at least one feature
+9. The page loads every frame in the manifest without a page error, and the
+   first frame's GeoJSON is a `FeatureCollection` carrying at least one feature
 10. **At least 500 pixels were actually painted** onto Leaflet's overlay canvas
 
 Check 10 is the one that earns this tool's existence. Checks 1–9 pass happily

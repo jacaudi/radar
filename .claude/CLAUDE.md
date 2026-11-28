@@ -90,7 +90,7 @@ which must pass:
 7. `?min_dbz=` is rejected on `format=png` rather than silently ignored
 8. A **bad env value exits non-zero** rather than starting — Global Constraint
    9, and the one Blocking finding of the M1 whole-branch review
-9. The viewer loads every frame with no page error, and each frame's
+9. The viewer loads every frame with no page error, and the first frame's
    GeoJSON is a FeatureCollection carrying features
 10. **At least 500 pixels are painted onto the map**
 

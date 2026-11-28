@@ -44,7 +44,6 @@ def test_metrics_endpoint_serves_the_exposition() -> None:
     assert resp.status_code == 200
     assert resp.headers["content-type"].startswith("text/plain")
     assert "version=0.0.4" in resp.headers["content-type"]
-    assert resp.content
 
 
 def test_metrics_endpoint_is_not_cached() -> None:

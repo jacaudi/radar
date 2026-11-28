@@ -3565,8 +3565,18 @@ class RenderStyle:
     vmin: float = -20.0
     vmax: float = 75.0
     clutter_filter: bool = True
+    # Reflectivity floor in dBZ. Anything weaker is suppressed -- kills the
+    # noise floor plus most ground/sea clutter and biota. 15 dBZ is a typical
+    # NWS display threshold: keeps moderate-light rain (drizzle and up) while
+    # rejecting weak biological scatter and sub-precipitation echo.
     clutter_min_dbz: float = 15.0
+    # Cross-correlation coefficient (RhoHV) floor. Real precipitation is
+    # ~>0.95; non-meteorological returns (clutter, biology, AP) drop below
+    # ~0.85. Only applied if the field is present -- NEXRAD has been dual-pol
+    # since the 2013 upgrade, so every operational radar carries it.
     clutter_min_rhohv: float = 0.85
+    # Despeckle: drop isolated gates smaller than this many connected cells.
+    # 10 is conservative; raise to be more aggressive.
     despeckle_size: int = 10
     show_lakes: bool = True
     show_borders: bool = True
@@ -3729,10 +3739,6 @@ Task 9 passes `scan.site.icao` here.
 Create `service/tests/test_renderer_support.py`:
 
 ```python
-import matplotlib
-
-matplotlib.use("Agg")
-
 import matplotlib.pyplot as plt
 import pytest
 
@@ -3834,7 +3840,7 @@ cd service && uv run python scripts/cartopy_cache.py local
 Expected: downloads Natural Earth layers, exits 0. Takes a minute or two cold and is required before any basemap work.
 
 Run: `cd service && uv run pytest tests/test_renderer_support.py -v`
-Expected: PASS — 9 passed.
+Expected: PASS — 10 passed.
 
 `test_peaks_are_keyed_on_icao_not_the_three_char_code` reads a private name deliberately: the ICAO-vs-code distinction is invisible at the public boundary and silently yields no peaks when it is wrong, so it is asserted directly.
 
@@ -3965,9 +3971,16 @@ grep -n 'station_id' service/src/radar_service/renderers/png.py
 - the `ax.set_title(...)` call → `scan.site.code`
 - the `basemap.add_peaks(...)` call → `scan.site.icao` (the peak table is ICAO-keyed; see Task 8 Step 5c)
 - the `furniture.add_radar_marker(...)` call → `scan.site.code`
-- the `furniture.add_footer(...)` call → pass `site_code=scan.site.code`, `icao=scan.site.icao`, `service_version=VERSION` to match Task 8 Step 5b's new signature
+- the `furniture.add_footer(...)` call → keep passing `scan` itself; add
+  `service_version=VERSION`. Task 8 Step 5(b) says explicitly **do not add an
+  `icao` parameter**, and the signature it built is
+  `add_footer(footer_ax, scan, data_age_seconds, service_version)` — the
+  function reads `scan.site.code` itself. Passing `site_code=`/`icao=` here
+  is a `TypeError`.
 
-**With `show_footer=True` by default, missing any of these makes the *default* render path raise `AttributeError`.**
+**With `show_footer=True` by default, getting any of these wrong breaks the
+*default* render path — an `AttributeError` for the first three, a `TypeError`
+for `add_footer`.**
 
 **(d) Remove the sweep-ordering assumption** at `render.py:295`. Delete the comment "Py-ART sorts sweeps by ascending elevation, so index 0 is the lowest tilt" and replace it with:
 

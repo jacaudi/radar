@@ -1,7 +1,8 @@
 import gzip
 import io
 from collections.abc import Iterator
-from datetime import UTC, datetime
+from dataclasses import replace
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -62,7 +63,7 @@ def default_figure() -> Iterator[tuple[Figure, Any]]:
     Shared by the layout tests below because a render takes seconds. They
     read the figure and never change it.
     """
-    fig, ax = _render_figure(_decode_l2(), RenderOptions(), RenderStyle(), None)
+    fig, ax = _render_figure(_decode_l2(), RenderOptions(), RenderStyle())
     fig.canvas.draw()
     yield fig, ax
     plt.close(fig)
@@ -108,22 +109,96 @@ def test_dimensions_match_the_requested_width(l2_scan: DecodedScan) -> None:
 @pytest.mark.parametrize(
     ("style", "want"),
     [
-        (RenderStyle(show_colorbar=True, show_footer=True), (50, 88)),
-        (RenderStyle(show_colorbar=False, show_footer=True), (0, 88)),
-        (RenderStyle(show_colorbar=True, show_footer=False), (50, 0)),
-        (RenderStyle(show_colorbar=False, show_footer=False), (0, 0)),
-        # The colour bar strip is sized for its text, which is set in points:
-        # at twice the dpi the same text needs twice the pixels. The footer
-        # strip is a fraction of the requested height and does not move.
-        (RenderStyle(dpi=200), (100, 88)),
+        (RenderStyle(show_colorbar=True, show_footer=True), (0, 50, 88)),
+        (RenderStyle(show_colorbar=False, show_footer=True), (0, 0, 88)),
+        # With the footer off, its line moves to a title strip above the map.
+        (RenderStyle(show_colorbar=True, show_footer=False), (30, 50, 0)),
+        (RenderStyle(show_colorbar=False, show_footer=False), (30, 0, 0)),
+        # Every strip is sized for its text, which is set in points: at twice
+        # the dpi the same text needs twice the pixels.
+        (RenderStyle(dpi=200), (0, 100, 176)),
     ],
 )
-def test_each_strip_under_the_map_adds_its_own_height(
-    style: RenderStyle, want: tuple[int, int]
+def test_each_strip_around_the_map_adds_its_own_height(
+    style: RenderStyle, want: tuple[int, int, int]
 ) -> None:
-    """The requested height is the MAP's. The colour bar and the footer each
-    add a strip beneath it, and each can be switched off on its own."""
+    """The requested height is the MAP's. The (title, colour bar, footer)
+    strips each add their own height, and each depends only on its switch."""
     assert png._strip_heights(RenderOptions(width=1000, height=1100), style) == want
+
+
+def test_a_short_map_keeps_a_footer_strip_tall_enough_for_its_text() -> None:
+    """The footer strip was 8% of the map: 16 px at height=200, under one line
+    of 12 pt text."""
+    assert png._strip_heights(RenderOptions(width=200, height=200), RenderStyle()) == (0, 50, 88)
+
+
+def test_with_the_footer_off_the_scan_time_is_whole_and_above_the_map(
+    l2_scan: DecodedScan,
+) -> None:
+    """With the footer off, the scan time was an axes title drawn into the
+    15 px border above the map, and the image's top edge cut it in half."""
+    when = l2_scan.scan_time.strftime("%H:%M")
+    fig, ax = _render_figure(l2_scan, RenderOptions(), RenderStyle(show_footer=False))
+    try:
+        fig.canvas.draw()
+        renderer = fig.canvas.get_renderer()
+        lines = [ax.title, *(text for axes in fig.axes for text in axes.texts)]
+        line = next(text for text in lines if when in text.get_text())
+        box = line.get_window_extent(renderer)
+        frame = ax.get_window_extent()
+        _width, height = fig.canvas.get_width_height()
+        assert box.y1 <= height, f"the line spans y {box.y0:.0f}..{box.y1:.0f} of {height}"
+        assert box.y0 >= frame.y1, f"the line starts at y {box.y0:.0f}, the map ends {frame.y1:.0f}"
+        for other in fig.axes:
+            if other is not ax:
+                assert not frame.overlaps(other.get_window_extent())
+    finally:
+        plt.close(fig)
+
+
+def _footer_text(fig: Figure) -> Any:
+    """The footer's one line: the text in the axes that carries no other."""
+    for axes in fig.axes:
+        if len(axes.texts) == 1 and "UTC" in axes.texts[0].get_text():
+            return axes.texts[0]
+    raise AssertionError("no footer line")
+
+
+def test_the_footer_line_fits_every_allowed_width(l2_scan: DecodedScan) -> None:
+    """One 12 pt line measured 606 px, so at width=400 both ends were cut off,
+    and width may be as small as 200. Fields are dropped as the width falls;
+    the site and the scan time survive at every width."""
+    when = l2_scan.scan_time.strftime("%H:%M UTC")
+    for width in range(200, 1001, 50):
+        fig = plt.figure(figsize=(width / 100, furniture.FOOTER_STRIP_IN), dpi=100)
+        try:
+            furniture.add_scan_line(fig.add_axes((0, 0, 1, 1)), l2_scan, service_version="0.1.0")
+            fig.canvas.draw()
+            line = _footer_text(fig)
+            box = line.get_window_extent(fig.canvas.get_renderer())
+            assert box.x0 >= 0 and box.x1 <= width, (width, line.get_text())
+            assert l2_scan.site.code in line.get_text(), (width, line.get_text())
+            assert when in line.get_text(), (width, line.get_text())
+        finally:
+            plt.close(fig)
+
+
+def test_a_wide_footer_keeps_every_field(default_figure: tuple[Figure, Any]) -> None:
+    fig, _ax = default_figure
+    text = _footer_text(fig).get_text()
+    assert "base reflectivity" in text and "radar v" in text, text
+
+
+def test_the_footer_of_a_200_px_render_is_inside_the_image(l2_scan: DecodedScan) -> None:
+    fig, _ax = _render_figure(l2_scan, RenderOptions(width=200, height=200), RenderStyle())
+    try:
+        fig.canvas.draw()
+        box = _footer_text(fig).get_window_extent(fig.canvas.get_renderer())
+        width, height = fig.canvas.get_width_height()
+        assert box.x0 >= 0 and box.x1 <= width and box.y0 >= 0 and box.y1 <= height, box
+    finally:
+        plt.close(fig)
 
 
 def test_the_default_image_is_the_map_plus_both_strips(
@@ -203,7 +278,7 @@ def test_no_latitude_longitude_grid_is_drawn(l3_scan: DecodedScan) -> None:
     of 30-45N, 110-76W. TLX is inside it and KATX is not, so one site got lines
     and labels and the other got neither; and the labels land outside the map
     frame, where the strips under the map cut them off."""
-    fig, ax = _render_figure(l3_scan, RenderOptions(), RenderStyle(), None)
+    fig, ax = _render_figure(l3_scan, RenderOptions(), RenderStyle())
     try:
         fig.canvas.draw()
         gridliners = [artist for artist in ax.artists if isinstance(artist, Gridliner)]
@@ -212,6 +287,21 @@ def test_no_latitude_longitude_grid_is_drawn(l3_scan: DecodedScan) -> None:
         assert (gridliners, ax.xaxis.get_visible(), ax.yaxis.get_visible()) == ([], False, False)
     finally:
         plt.close(fig)
+
+
+def test_the_scale_bar_label_has_a_white_halo(default_figure: tuple[Figure, Any]) -> None:
+    """City and peak labels survive over reflectivity on a white stroke. The
+    "20 km" label had none, and on KSGF it sat over echoes, hard to read."""
+    from matplotlib.patheffects import Stroke
+
+    _fig, ax = default_figure
+    label = next(text for text in ax.texts if text.get_text() == "20 km")
+    halos = [
+        effect
+        for effect in label.get_path_effects()
+        if isinstance(effect, Stroke) and effect._gc.get("foreground") == "white"
+    ]
+    assert halos, label.get_path_effects()
 
 
 def test_water_reaches_the_bottom_edge_of_the_map(default_figure: tuple[Figure, Any]) -> None:
@@ -226,6 +316,23 @@ def test_water_reaches_the_bottom_edge_of_the_map(default_figure: tuple[Figure, 
     corner = pixels[bottom - 30 : bottom, left : left + 30, :3]
     water = [int(basemap.WATER_COLOR[i : i + 2], 16) for i in (1, 3, 5)]
     assert (corner == water).all(), f"corner colours: {np.unique(corner.reshape(-1, 3), axis=0)}"
+
+
+@pytest.mark.parametrize("show_footer", [True, False], ids=["footer", "title"])
+def test_the_image_does_not_depend_on_when_it_was_rendered(
+    l2_scan: DecodedScan, show_footer: bool
+) -> None:
+    """The PNG is cached, so anything time-relative drawn into it is wrong for
+    every later caller. The footer (or, with the footer off, the title) once
+    printed the scan's age at render start: "age 3s" on an image the header
+    called 38.8s old, and still "age 3s" on every cache hit after. Live age is
+    the X-Radar-Metadata header's job."""
+    renderer = PngRenderer(RenderStyle(show_footer=show_footer))
+    opts = RenderOptions(width=400, height=400)
+    now = datetime.now(UTC)
+    fresh = renderer.render(replace(l2_scan, uploaded_at=now), opts, Config())
+    stale = renderer.render(replace(l2_scan, uploaded_at=now - timedelta(hours=1)), opts, Config())
+    assert fresh.payload == stale.payload
 
 
 def test_clutter_filter_changes_the_output(l2_scan: DecodedScan) -> None:

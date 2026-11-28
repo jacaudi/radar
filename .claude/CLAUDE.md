@@ -104,7 +104,7 @@ fails. Eleven checks, in run order, all of which must pass:
 2. **`/ready` reports `ready`** once the monitor has bootstrapped
 3. **`/ready` enumerates every dependency by name**, including `smoke_render`
 4. **`/metrics` exports the dependency gauges**
-5. A **real PNG** comes back for `format=png`
+5. A **real PNG** comes back for `format=png`, left at `/tmp/smoke.png`
 6. An **error path** returns the envelope with a code from the closed set
 7. `?min_dbz=` is rejected on `format=png` rather than silently ignored
 8. A **bad env value exits non-zero** rather than starting — Global Constraint
@@ -120,9 +120,12 @@ Check 11 is the one that matters, and the reason `tools/viewer` exists: 1–10
 all pass on a response that is valid and still renders blank. A valid PNG of
 a blank map is still a broken render.
 
-**Look at `tools/viewer/viewer-smoke.png`** when anything surprises you.
-Reading the picture is what found every defect in that list; no assertion
-replaces it.
+**Then look at both pictures, after every smoke run:** `/tmp/smoke.png` (the
+PNG renderer's output; check 5 only proves it is a PNG) and
+`tools/viewer/viewer-smoke.png` (the GeoJSON on the Leaflet map). Reading the
+pictures is what found every defect in that list, and three more that sat in
+every `/tmp/smoke.png` while all eleven checks passed; no assertion replaces
+it.
 
 For the animated view over several scans — which is how storm motion and
 edge artifacts become visible — use `task viewer`. It reads consecutive

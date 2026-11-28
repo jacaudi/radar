@@ -13,6 +13,7 @@ from typing import TYPE_CHECKING, Any
 import cartopy.crs as ccrs  # type: ignore[import-untyped]
 from matplotlib.cm import ScalarMappable
 from matplotlib.colors import Normalize
+from matplotlib.patheffects import withStroke
 
 if TYPE_CHECKING:
     from matplotlib.figure import Figure
@@ -30,6 +31,15 @@ _COLORBAR_BAR_IN = 0.26
 # The right end of the tick row belongs to the unit label.
 _COLORBAR_UNIT_IN = 0.45
 _COLORBAR_TICK_STEP = 10
+
+# The footer's strip under the colour bar, in inches for the same reason: one
+# line of 12 pt text. 88 px at the default dpi, as when it was 8% of the default
+# map height, but no longer 16 px under a 200 px map.
+FOOTER_STRIP_IN = 0.88
+# With the footer off, its line moves to a strip above the map, just tall
+# enough for it. An axes title would sit in the map's border and lose its top
+# half to the image's edge.
+TITLE_STRIP_IN = 0.30
 
 
 def colorbar_ticks(vmin: float, vmax: float, bar_width_in: float) -> list[int]:
@@ -124,6 +134,9 @@ def add_scale_bar(ax: Any, length_km: float = 20.0) -> None:
         va="bottom",
         transform=ccrs.PlateCarree(),
         zorder=10,
+        # The same white halo as the city and peak labels: the bar sits over
+        # whatever echo is in the lower-right corner.
+        path_effects=[withStroke(linewidth=2, foreground="white")],
     )
 
 
@@ -219,36 +232,57 @@ def add_north_arrow(ax: Any) -> None:
     )
 
 
-def add_footer(
-    footer_ax: Any,
-    scan: DecodedScan,
-    data_age_seconds: float | None,
-    service_version: str,
-) -> None:
-    """Render the metadata strip below the radar plot.
+def add_scan_line(strip_ax: Any, scan: DecodedScan, service_version: str) -> None:
+    """Write the scan's one line of metadata into its strip.
 
-    Single line, center-aligned. Format:
-      ``KATX • 0.5° base reflectivity • 2026-05-03 19:12 UTC • age 12s • radar v9.9.9``
+    The strip is the footer under the colour bar, or the title strip above the
+    map when the footer is off. Single line, center-aligned, 12 pt: the longest
+    of ``scan_lines`` that fits the strip's width, so a narrow image drops
+    fields instead of cutting both ends off. No age: the image is cached, so
+    it would be frozen at render time.
     """
-    footer_ax.set_facecolor("white")
-    footer_ax.set_xticks([])
-    footer_ax.set_yticks([])
-    for spine in footer_ax.spines.values():
+    strip_ax.set_facecolor("white")
+    strip_ax.set_xticks([])
+    strip_ax.set_yticks([])
+    for spine in strip_ax.spines.values():
         spine.set_visible(False)
 
-    age_part = f"age {round(data_age_seconds)}s" if data_age_seconds is not None else "age unknown"
-    when = scan.scan_time.strftime("%Y-%m-%d %H:%M UTC")
-    text = (
-        f"{scan.site.code}  •  {scan.elevation_deg:.1f}° base reflectivity  "
-        f"•  {when}  •  {age_part}  •  radar v{service_version}"
-    )
-    footer_ax.text(
+    lines = scan_lines(scan, service_version)
+    text = strip_ax.text(
         0.5,
         0.5,
-        text,
+        lines[0],
         ha="center",
         va="center",
         fontsize=12,
         color="#333",
-        transform=footer_ax.transAxes,
+        transform=strip_ax.transAxes,
     )
+    renderer = strip_ax.figure.canvas.get_renderer()
+    room = strip_ax.get_window_extent(renderer).width - 2 * _LINE_MARGIN_IN * strip_ax.figure.dpi
+    for line in lines:
+        text.set_text(line)
+        if text.get_window_extent(renderer).width <= room:
+            break
+
+
+# Clear space kept at each end of the scan's line.
+_LINE_MARGIN_IN = 0.10
+
+
+def scan_lines(scan: DecodedScan, service_version: str) -> list[str]:
+    """The scan's line, longest first, each form dropping one more field.
+
+    Every form keeps the site and the scan time; the last, for the narrowest
+    images, keeps nothing else.
+    """
+    site = scan.site.code
+    when = scan.scan_time.strftime("%Y-%m-%d %H:%M UTC")
+    elevation = f"{scan.elevation_deg:.1f}°"
+    return [
+        f"{site}  •  {elevation} base reflectivity  •  {when}  •  radar v{service_version}",
+        f"{site}  •  {elevation} base reflectivity  •  {when}",
+        f"{site}  •  {elevation}  •  {when}",
+        f"{site}  •  {when}",
+        f"{site}  {scan.scan_time.strftime('%H:%M UTC')}",
+    ]

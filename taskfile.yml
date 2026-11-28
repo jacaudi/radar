@@ -146,7 +146,7 @@ tasks:
         curl -sf --max-time 180 -o /tmp/smoke.png "http://localhost:{{.PORT}}/v1/scan/{{.SITE}}?source=l2&format=png"
         file /tmp/smoke.png | grep -q 'PNG image data' \
           || { echo "  FAIL real PNG"; exit 1; }
-        echo "  ok  real PNG"
+        echo "  ok  real PNG -- now LOOK at /tmp/smoke.png; a valid PNG can still be a broken render"
         curl -s "http://localhost:{{.PORT}}/v1/scan/ZZZ" | grep -q '"error":"unknown_site"' \
           || { echo "  FAIL error envelope"; exit 1; }
         echo "  ok  error envelope"

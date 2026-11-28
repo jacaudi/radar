@@ -81,8 +81,20 @@ x-radar-metadata: {"site":"ATX","icao":"KATX","source":"l2","product":"base_refl
 
 The requested `height` (default 1100) is the map's. Two strips are added under
 it: the dBZ colour bar, 50 px, spanning the map frame, and the footer line,
-8% of the height. `RENDER_SHOW_COLORBAR=false` and `RENDER_SHOW_FOOTER=false`
-each remove one.
+88 px. Both are sized in inches for their text (0.50 in and 0.88 in), so they
+scale with `RENDER_DPI` and not with the map. `RENDER_SHOW_COLORBAR=false` and
+`RENDER_SHOW_FOOTER=false` each remove one. With the footer off, its line
+moves to a 30 px (0.30 in) strip above the map, so the default image becomes
+1000×1180.
+
+The footer is one 12 pt line, and on a narrow image it drops fields rather
+than run off the edges: first the service version, then the words "base
+reflectivity", then the elevation, then the date. The site and the scan time
+are printed at every width down to the 200 px minimum.
+
+The image carries the scan time, never an age: it is cached, so an age drawn
+into it would be frozen at render time. For how old the data is, read
+`data_age_seconds` in the header, which is recomputed on every request.
 
 **Timing:** a PNG took ~40 s here. The 10–16 s figure is native; the rest is
 Rosetta translating x86 numpy and matplotlib. Hence `--max-time 120`.

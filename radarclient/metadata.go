@@ -20,10 +20,14 @@ import (
 // when the floor-masked set is empty (geojson.py:59-65) or decimation empties
 // it (geojson.py:71-75). Either way nil is a normal value, not a decode
 // failure.
+//
+// Source is the named type so it compares against SourceL2 / SourceL3; a
+// value the service adds later still decodes, because the type is an open
+// string.
 type Metadata struct {
 	Site             string
 	ICAO             string
-	Source           string
+	Source           Source
 	Product          string
 	RequestedProduct string
 	Format           string
@@ -71,8 +75,8 @@ func decodeMetadata(raw []byte) (Metadata, error) {
 		return Metadata{}, fmt.Errorf("decode metadata envelope: %w", err)
 	}
 	// iso_z (model.py:90-105) refuses a naive datetime and emits
-	// astimezone(UTC) with a Z suffix, so time.RFC3339 parses it and the
-	// result is already UTC.
+	// astimezone(UTC) with a Z suffix, so time.RFC3339 parses it. The service
+	// always sends Z; the .UTC() below normalises any other RFC3339 offset.
 	scanTime, err := time.Parse(time.RFC3339, w.ScanTime)
 	if err != nil {
 		return Metadata{}, fmt.Errorf("parse scan_time %q: %w", w.ScanTime, err)
@@ -80,7 +84,7 @@ func decodeMetadata(raw []byte) (Metadata, error) {
 	return Metadata{
 		Site:             w.Site,
 		ICAO:             w.ICAO,
-		Source:           w.Source,
+		Source:           Source(w.Source),
 		Product:          w.Product,
 		RequestedProduct: w.RequestedProduct,
 		Format:           w.Format,

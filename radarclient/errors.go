@@ -17,12 +17,16 @@ var (
 	ErrInternal     = errors.New("internal error")
 )
 
+// codeUnknownSite is the wire code the service answers an unlisted site with,
+// and the one this client raises locally for the same condition.
+const codeUnknownSite = "unknown_site"
+
 // sentinelFor maps the wire error code onto its sentinel. It mirrors
 // errors.py:22-31 and is closed: a code outside the set maps to ErrInternal
 // rather than becoming a seventh sentinel invented at runtime.
 func sentinelFor(code string) error {
 	switch code {
-	case "unknown_site":
+	case codeUnknownSite:
 		return ErrUnknownSite
 	case "unsupported":
 		return ErrUnsupported
@@ -44,7 +48,9 @@ func sentinelFor(code string) error {
 // raises it is STATUS_FOR_CODE[Code], but the router is the exception:
 // app.py:86-103 passes the transport status through verbatim while labelling
 // the body "unsupported", so a POST to a valid path arrives as 405 with
-// error "unsupported", where STATUS_FOR_CODE["unsupported"] is 400.
+// error "unsupported", where STATUS_FOR_CODE["unsupported"] is 400. The same
+// router labels a status of 500 or above "internal" while passing the status
+// through, so Code "internal" can arrive with any 5xx, not only 500.
 type APIError struct {
 	Code   string // one of errors.py:22-31's six, or whatever the wire sent
 	Detail string // the service's short human string

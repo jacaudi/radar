@@ -117,6 +117,15 @@ func TestNew_RejectsANonHTTPScheme(t *testing.T) {
 	} else if !strings.Contains(err.Error(), "no host") {
 		t.Errorf("err = %v, want it to say the BaseURL has no host", err)
 	}
+	// A query or fragment would be silently dropped when the request URL is
+	// built from baseURL + path, so it is refused at wiring time.
+	for _, raw := range []string{"http://radar:8080?x=1", "http://radar:8080#frag"} {
+		if _, err := New(Config{BaseURL: raw}); err == nil {
+			t.Errorf("New accepted %q", raw)
+		} else if !strings.Contains(err.Error(), "must not carry a query or fragment") {
+			t.Errorf("New(%q) error = %v, want it to say the BaseURL must not carry a query or fragment", raw, err)
+		}
+	}
 }
 
 func TestNew_TrimsATrailingSlashAndLeavesClientTimeoutZero(t *testing.T) {
@@ -127,6 +136,15 @@ func TestNew_TrimsATrailingSlashAndLeavesClientTimeoutZero(t *testing.T) {
 	if c.baseURL != "http://radar:8080" {
 		t.Errorf("baseURL = %q, want the trailing slash trimmed", c.baseURL)
 	}
+	// Every trailing slash goes, as DRAS does: one left behind makes every
+	// request path start with "//" and the service answers 404.
+	multi, err := New(Config{BaseURL: "http://radar:8080//"})
+	if err != nil {
+		t.Fatalf("New with a double trailing slash: %v", err)
+	}
+	if multi.baseURL != "http://radar:8080" {
+		t.Errorf("baseURL = %q, want every trailing slash trimmed", multi.baseURL)
+	}
 	// http.Client.Timeout stays ZERO: one deadline shared across retries
 	// would let a single slow attempt starve the whole budget.
 	if c.http.Timeout != 0 {
@@ -134,6 +152,18 @@ func TestNew_TrimsATrailingSlashAndLeavesClientTimeoutZero(t *testing.T) {
 	}
 	if DefaultTimeout != 60*time.Second {
 		t.Errorf("DefaultTimeout = %v, want 60s", DefaultTimeout)
+	}
+	// go-standards §15.1's template sets ResponseHeaderTimeout to 10s. Here a
+	// PNG render takes 10-16s before the first response byte, so that value
+	// would abort every render; the per-attempt deadline is the bound instead.
+	// This pins the departure so a well-meant "align with §15.1" cannot land
+	// silently.
+	base, ok := defaultBaseTransport().(*http.Transport)
+	if !ok {
+		t.Fatalf("defaultBaseTransport() is %T, want *http.Transport", defaultBaseTransport())
+	}
+	if base.ResponseHeaderTimeout != 0 {
+		t.Errorf("ResponseHeaderTimeout = %v, want 0", base.ResponseHeaderTimeout)
 	}
 }
 
@@ -388,8 +418,8 @@ func TestUserAgent_SentOnlyWhenNonEmpty(t *testing.T) {
 	if _, err := newTestClient(t, srv.URL).PNG(t.Context(), "TLX"); err != nil {
 		t.Fatalf("PNG: %v", err)
 	}
-	if _, _, ua, _ := rec.snapshot(); ua == "dras/1.2.3" {
-		t.Error("User-Agent was still ours after a Config with no UserAgent")
+	if _, _, ua, _ := rec.snapshot(); !strings.HasPrefix(ua, "Go-http-client/") {
+		t.Errorf("User-Agent = %q, want net/http's default: an empty Config.UserAgent must leave the header alone", ua)
 	}
 }
 

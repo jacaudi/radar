@@ -28,6 +28,9 @@ func TestDecodeMetadata_EveryField(t *testing.T) {
 	if err != nil {
 		t.Fatalf("decodeMetadata: %v", err)
 	}
+	if md.Source != SourceL3 {
+		t.Errorf("Source = %q, want %q", md.Source, SourceL3)
+	}
 	want := Metadata{
 		Site:             "TLX",
 		ICAO:             "KTLX",
@@ -85,8 +88,9 @@ func TestDecodeMetadata_ProductDiffersFromRequested(t *testing.T) {
 }
 
 func TestDecodeMetadata_BBoxNullDecodesToNil(t *testing.T) {
-	// bbox is null on BOTH formats whenever no gate is finite and above the
-	// floor, so nil is a normal value and not a decode failure.
+	// bbox is null on BOTH formats whenever no gate is finite (PNG) or none
+	// survives the floor (GeoJSON), so nil is a normal value and not a decode
+	// failure.
 	raw := `{"site":"TLX","icao":"KTLX","source":"l2","product":"base_reflectivity",
 	  "requested_product":"base_reflectivity","format":"png",
 	  "scan_time":"2026-09-22T17:04:31Z","elevation_deg":0.5,"vcp":212,"bbox":null,

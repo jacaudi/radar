@@ -9,7 +9,7 @@ import (
 
 // The other half of the contract test. The fixture is Python's output
 // (service/tests/test_metadata_contract.py asserts to_dict() still produces
-// it); this asserts the Go decoder still reads every field of it.
+// it); this asserts the Go decoder still reads every field Go knows.
 func TestMetadataDecoder_MatchesTheCommittedFixture(t *testing.T) {
 	raw, err := os.ReadFile("../service/tests/fixtures/metadata_envelope.json")
 	if err != nil {

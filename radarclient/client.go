@@ -21,7 +21,9 @@ import (
 	"github.com/jacaudi/radar/internal/httpretry"
 )
 
-// DefaultTimeout is the per-attempt deadline when Config.Timeout is zero.
+// DefaultTimeout is the per-attempt deadline when Config.Timeout is zero or
+// negative. The deadline covers the response body as well as the headers, and
+// a timeout during the body read is returned to the caller and not retried.
 //
 // Not 30s. A PNG render takes 10-16s native and ~40s under Rosetta, on top
 // of up to RENDER_QUEUE_TIMEOUT=10s of queue wait and a 10-20 MB Level II
@@ -39,12 +41,19 @@ const maxErrorBodyBytes = 64 << 10
 // required.
 type Config struct {
 	// BaseURL is the service root, e.g. "http://radar:8080". Required.
-	// A trailing "/" is trimmed.
+	// Trailing slashes are trimmed; a query or fragment is rejected.
+	//
+	// Plain http:// is accepted because the service is deployed as an
+	// in-cluster sidecar, where TLS terminates elsewhere or not at all
+	// (go-standards §15 asks for that justification to be written down).
 	BaseURL string
 
 	// Timeout is the PER-ATTEMPT deadline, not a deadline for the whole
-	// call. Zero means DefaultTimeout. A caller who genuinely wants no
-	// per-attempt deadline sets a very large value.
+	// call. It covers the response body as well as the headers, so it must be
+	// long enough to download a payload; a timeout during the body read is
+	// returned to the caller and not retried. Zero or negative means
+	// DefaultTimeout. A caller who genuinely wants no per-attempt deadline
+	// sets a very large value.
 	Timeout time.Duration
 
 	// UserAgent is sent when non-empty.
@@ -57,6 +66,12 @@ type Config struct {
 	// *http.Client would silently discard the retry policy, the otel
 	// wrapping and Timeout, so a consumer injecting a client merely to set
 	// a proxy would lose retries with no signal.
+	//
+	// This departs from go-standards' SDK row ("stdlib net/http only;
+	// consumers inject *http.Client") on purpose, and takes one direct
+	// dependency: otelhttp has to sit outside the retry layer for one span
+	// and one traceparent per call, which a consumer cannot arrange from
+	// outside.
 	Transport http.RoundTripper
 }
 
@@ -67,8 +82,9 @@ type Client struct {
 	http      *http.Client
 }
 
-// Scan is one rendered scan: the payload bytes under whatever encoding was
-// requested, plus the parsed metadata envelope.
+// Scan is one rendered scan: the decoded payload plus the parsed metadata
+// envelope. Data is always the decoded payload, whichever encoding was
+// requested.
 //
 // Data is []byte for both formats. json.RawMessage IS []byte, so one field
 // serves a PNG and a GeoJSON document alike.
@@ -96,6 +112,9 @@ func New(cfg Config) (*Client, error) {
 	if parsed.Host == "" {
 		return nil, fmt.Errorf("radarclient.New: BaseURL has no host: %q", cfg.BaseURL)
 	}
+	if parsed.RawQuery != "" || parsed.Fragment != "" {
+		return nil, fmt.Errorf("radarclient.New: BaseURL must not carry a query or fragment: %q", cfg.BaseURL)
+	}
 
 	perAttempt := cfg.Timeout
 	if perAttempt <= 0 {
@@ -116,7 +135,7 @@ func New(cfg Config) (*Client, error) {
 	})
 
 	return &Client{
-		baseURL:   strings.TrimSuffix(cfg.BaseURL, "/"),
+		baseURL:   strings.TrimRight(cfg.BaseURL, "/"),
 		userAgent: cfg.UserAgent,
 		// http.Client.Timeout is deliberately ZERO. A single deadline
 		// shared across retries lets one slow attempt starve the whole
@@ -181,9 +200,9 @@ func (c *Client) do(ctx context.Context, site string, q url.Values) (*Scan, erro
 	normalized := NormalizeSite(site)
 	if !IsValidSite(normalized) {
 		return nil, &APIError{
-			Code:   "unknown_site",
+			Code:   codeUnknownSite,
 			Detail: fmt.Sprintf("unknown site: %q", site),
-			Status: 400,
+			Status: http.StatusBadRequest,
 		}
 	}
 

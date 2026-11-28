@@ -235,26 +235,37 @@ class ReadinessMonitor:
         saturated_since = queue.saturated_since
         unsaturated_since = queue.unsaturated_since
 
-        failing = False
-        if enabled:
-            with self._lock:
-                if self._queue_failing:
-                    # Recover only after continuously BELOW full for the window.
-                    recovered = (
-                        saturated_since is None
-                        and unsaturated_since is not None
-                        and (now - unsaturated_since) >= window
-                    )
-                    if recovered:
-                        self._queue_failing = False
-                elif saturated_since is not None and (now - saturated_since) >= window:
-                    self._queue_failing = True
-                failing = self._queue_failing
+        # The latch runs regardless of `enabled`: §2.5 requires this check
+        # ALWAYS reported, independent of whether it gates. `required=enabled`
+        # below does the demotion; forcing status="pass" here would silence
+        # the report instead, and §7.4's dependency_up gauge would read 1 for
+        # a queue that has been saturated for minutes.
+        with self._lock:
+            if self._queue_failing:
+                # Recover only after continuously BELOW full for the window.
+                recovered = (
+                    saturated_since is None
+                    and unsaturated_since is not None
+                    and (now - unsaturated_since) >= window
+                )
+                if recovered:
+                    self._queue_failing = False
+            elif saturated_since is not None and (now - saturated_since) >= window:
+                self._queue_failing = True
+            failing = self._queue_failing
 
-        if failing:
-            held = now - saturated_since if saturated_since is not None else window
+        if failing and saturated_since is not None:
             detail = (
-                f"saturated for {held:.0f}s (>= {window:.0f}s window); "
+                f"saturated for {now - saturated_since:.0f}s (>= {window:.0f}s window); "
+                f"{depth}/{capacity} queued, {busy} workers busy"
+            )
+        elif failing:
+            # Latched failing, but the queue has already drained: the recovery
+            # window is counting down. Report that, rather than claiming a
+            # saturation the queue no longer has.
+            below = now - unsaturated_since if unsaturated_since is not None else 0.0
+            detail = (
+                f"recovering: below capacity for {below:.0f}s of {window:.0f}s window; "
                 f"{depth}/{capacity} queued, {busy} workers busy"
             )
         else:

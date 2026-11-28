@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from radar_service.config import Config
+from radar_service.readiness.model import ReadinessSnapshot
 from radar_service.readiness.monitor import ReadinessMonitor
 from radar_service.renderqueue import RenderQueue
 
@@ -86,7 +87,10 @@ def test_recovery_requires_the_full_window_below_capacity() -> None:
     clock.t = 105.0
     q.drain(at=105.0)
     clock.t = 110.0  # only 5s below full
-    assert mon._render_queue_check().status == "fail", "recovered without the window"
+    r = mon._render_queue_check()
+    assert r.status == "fail", "recovered without the window"
+    assert "recovering" in r.detail, r.detail
+    assert "5s of 15s" in r.detail, r.detail
 
 
 def test_recovery_completes_after_the_full_window() -> None:
@@ -117,14 +121,20 @@ def test_a_saturation_blip_during_recovery_restarts_the_window() -> None:
     assert mon._render_queue_check().status == "fail"
 
 
-def test_fail_on_queue_full_false_never_flips_it() -> None:
-    """Single-replica deploys have no sibling to shed to (§2.5)."""
+def test_fail_on_queue_full_false_reports_the_failure_without_gating_it() -> None:
+    """§2.5: the check is ALWAYS reported, independent of whether it gates.
+
+    required=False demotes it so it cannot flip the verdict; it must not be
+    silenced into reporting `pass` while the queue is saturated, or §7.4's
+    dependency_up gauge reads 1 for a queue that has been full for minutes.
+    """
     clock = _Clock(1000.0)
     q = FakeQueue()
     q.saturate(at=0.0)
     r = _monitor(q, clock, ready_fail_on_queue_full=False)._render_queue_check()
-    assert r.status == "pass"
+    assert r.status == "fail"
     assert r.required is False
+    assert ReadinessSnapshot(checks=(r,)).is_ready() is True
 
 
 def test_a_zero_window_flips_immediately() -> None:

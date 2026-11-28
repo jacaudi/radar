@@ -3093,6 +3093,42 @@ def test_empty_field_yields_an_empty_collection_not_an_error(
     assert result.bbox is None
 
 
+def test_negative_dbz_bands_round_trip(l3_scan: DecodedScan) -> None:
+    """A band with negative bounds must parse, not crash.
+
+    geojsoncontour titles a band as "%.2f-%.2f ", so a negative lower bound
+    reads "-10.00--5.00 " and splitting on the separator yields four parts.
+    Clear-air products routinely start below zero and GEOJSON_DBZ_LEVELS
+    accepts a negative start, so this is ordinary configuration.
+    """
+    from radar_service.renderers.geojson import _parse_band
+
+    assert _parse_band("-10.00--5.00 ") == (-10, -5)
+    assert _parse_band("-5.00-0.00 ") == (-5, 0)
+    assert _parse_band("5.00-10.00 ") == (5, 10)
+
+
+def test_empty_collection_carries_the_full_metadata(l3_scan: DecodedScan) -> None:
+    """The echo-free payload must not be a thinner document than the normal one."""
+    import numpy as np
+
+    scan = l3_scan
+    field = scan.radar.fields[scan.field_name]["data"]
+    scan.radar.fields[scan.field_name]["data"] = np.ma.masked_all_like(field)
+    try:
+        result = GeoJsonRenderer().render(scan, RenderOptions(), Config())
+    finally:
+        scan.radar.fields[scan.field_name]["data"] = field
+
+    doc = json.loads(result.payload)
+    assert doc["features"] == []
+    assert result.bbox is None
+    assert doc["metadata"]["bbox"] is None
+    assert doc["metadata"]["site"] == scan.site.code
+    assert doc["metadata"]["scan_time"].endswith("Z")
+    assert doc["metadata"]["source"] == scan.source
+
+
 def test_get_renderer_builds_only_what_exists() -> None:
     """Fails in Task 9, which is the point.
 
@@ -3134,10 +3170,31 @@ source x format matrix work.
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Protocol, runtime_checkable
+from typing import Any, Protocol, runtime_checkable
+
+import numpy as np
 
 from radar_service.config import Config
 from radar_service.model import DecodedScan, RenderOptions
+
+
+def extent_of(
+    lon: np.ndarray[Any, Any], lat: np.ndarray[Any, Any]
+) -> list[float]:
+    """The lon/lat bounding box of a set of gates, GeoJSON-ordered.
+
+    Lives here because both renderers must produce the SAME bbox for the
+    same scan: it describes the DATA extent, not the rendered view, and a
+    center/range override must not change it. Two copies of this arithmetic
+    would let RenderResult.bbox quietly mean two different things depending
+    on the requested format.
+    """
+    return [
+        float(lon.min()),
+        float(lat.min()),
+        float(lon.max()),
+        float(lat.max()),
+    ]
 
 
 @dataclass(frozen=True)
@@ -3179,11 +3236,8 @@ production, and GEOJSON_DECIMATE defaults to 1.
 from __future__ import annotations
 
 import json
+import re
 from typing import Any
-
-import matplotlib
-
-matplotlib.use("Agg")
 
 import geojsoncontour  # type: ignore[import-untyped]
 import matplotlib.pyplot as plt
@@ -3191,8 +3245,8 @@ import numpy as np
 
 from radar_service.config import Config
 from radar_service.errors import ServiceError
-from radar_service.model import DecodedScan, RenderOptions
-from radar_service.renderers.base import RenderResult
+from radar_service.model import DecodedScan, RenderOptions, iso_z
+from radar_service.renderers.base import RenderResult, extent_of
 
 
 class GeoJsonRenderer:
@@ -3214,12 +3268,7 @@ class GeoJsonRenderer:
             # object found") after a successful discovery, download and decode.
             return RenderResult(payload=_empty_collection(scan), bbox=None)
 
-        bbox = [
-            float(lon.min()),
-            float(lat.min()),
-            float(lon.max()),
-            float(lat.max()),
-        ]
+        bbox = extent_of(lon, lat)
 
         levels = config.dbz_level_values()
         fig, ax = plt.subplots()
@@ -3228,20 +3277,31 @@ class GeoJsonRenderer:
             collection: dict[str, Any] = geojsoncontour.contourf_to_geojson(
                 contours, ndigits=5, serialize=False
             )
+            # Inside the try: band tagging reads geojsoncontour's own
+            # output, so a surprise in that format is part of the same
+            # failure surface as the contouring itself. Outside, it would
+            # escape uncoded after the expensive work had already completed.
+            for feature in collection["features"]:
+                low, high = _parse_band(feature["properties"]["title"])
+                feature["properties"]["dbz_min"] = low
+                feature["properties"]["dbz_max"] = high
+        except ServiceError:
+            raise
         except Exception as exc:
-            raise ServiceError("decode_failed", "could not contour reflectivity") from exc
+            raise ServiceError("internal", "could not contour reflectivity") from exc
         finally:
             plt.close(fig)
-
-        for feature in collection["features"]:
-            low, high = _parse_band(feature["properties"]["title"])
-            feature["properties"]["dbz_min"] = low
-            feature["properties"]["dbz_max"] = high
 
         collection["metadata"] = _embedded_metadata(scan, bbox)
 
         payload = json.dumps(collection, separators=(",", ":")).encode("utf-8")
         return RenderResult(payload=payload, bbox=bbox)
+
+
+# geojsoncontour writes contourf titles as "%.2f-%.2f ". Both bounds may be
+# negative, so the separator is the hyphen that is NOT preceded by the start
+# of the string or by another hyphen.
+_BAND_TITLE = re.compile(r"(-?\d+(?:\.\d+)?)-(-?\d+(?:\.\d+)?)")
 
 
 def _empty_collection(scan: DecodedScan) -> bytes:
@@ -3269,7 +3329,10 @@ def _embedded_metadata(scan: DecodedScan, bbox: list[float] | None) -> dict[str,
         "icao": scan.site.icao,
         "source": scan.source,
         "product": scan.product,
-        "scan_time": scan.scan_time.strftime("%Y-%m-%dT%H:%M:%SZ"),
+        # iso_z, not strftime: strftime formats wall-clock fields and
+        # ignores tzinfo, so a raw call here would reopen the naive-datetime
+        # hole model.iso_z exists to close -- in a public payload.
+        "scan_time": iso_z(scan.scan_time),
         "bbox": bbox,
     }
 
@@ -3303,9 +3366,21 @@ def _finite_gates(
 
 
 def _parse_band(title: str) -> tuple[int, int]:
-    """Parse geojsoncontour's 'LOW.00-HIGH.00 ' title into band bounds."""
-    low_str, high_str = title.strip().split("-")
-    return round(float(low_str)), round(float(high_str))
+    """Parse geojsoncontour's 'LOW.00-HIGH.00 ' title into band bounds.
+
+    A regex, not split("-"): geojsoncontour formats the title as
+    "%.2f-%.2f ", so a band with a negative bound reads "-10.00--5.00 " and
+    splitting on the separator yields four parts. Negative dBZ bands are
+    ordinary configuration -- clear-air products routinely start at -28 or
+    -10 dBZ, and GEOJSON_DBZ_LEVELS accepts a negative start -- so this must
+    parse them, not reject them.
+    """
+    match = _BAND_TITLE.fullmatch(title.strip())
+    if match is None:
+        raise ServiceError(
+            "internal", "contour band title was not in the expected format"
+        )
+    return round(float(match.group(1))), round(float(match.group(2)))
 ```
 
 - [ ] **Step 5: Implement the renderer registry**
@@ -3938,15 +4013,13 @@ def _data_bbox(scan: DecodedScan) -> list[float] | None:
     finite = np.isfinite(values) & np.isfinite(lon) & np.isfinite(lat)
     if not finite.any():
         return None
-    return [
-        float(lon[finite].min()),
-        float(lat[finite].min()),
-        float(lon[finite].max()),
-        float(lat[finite].max()),
-    ]
+    # extent_of, not a second copy of the arithmetic: the GeoJSON renderer
+    # calls the same helper, and two copies would let RenderResult.bbox quietly
+    # mean different things depending on the requested format.
+    return extent_of(lon[finite], lat[finite])
 ```
 
-Add `from datetime import UTC, datetime` and `import numpy as np` at the top if they are not already there.
+Add `from datetime import UTC, datetime` and `import numpy as np` at the top if they are not already there, and import `extent_of` alongside `RenderResult` from `radar_service.renderers.base`.
 
 Passing `data_age_seconds` is deliberate: DRAS's footer prints the age, and omitting it silently changes the rendered output to "age unknown".
 

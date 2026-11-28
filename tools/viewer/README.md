@@ -1,0 +1,77 @@
+# tools/viewer — the application smoke test
+
+A Leaflet + OpenStreetMap page that draws the service's GeoJSON output, plus a
+Playwright driver that renders it headlessly and asserts on the result.
+
+It exists because the unit suite cannot see a broken render. Every rendering
+defect found in this service so far — an inverted colour scale, a green band
+parked below the clutter floor, 400 km of contours, radial wedges bridging
+data holes — shipped with 254 to 279 green tests. Each one was obvious the
+moment the output was drawn on a map.
+
+## Run it
+
+```bash
+task smoke                 # build, run the container, check the wire, then the map
+task viewer                # 20 consecutive scans, animated, served locally
+task viewer FRAMES=6       # fewer frames, smaller page
+```
+
+`task smoke` tears the container and the local web server down even when a
+check fails.
+
+## What it asserts
+
+Wire level, straight from the container (`smoke:wire`):
+
+1. `/health` returns `{"status":"ok"}`
+2. `GET /v1/scan/{site}?format=png` returns bytes `file` recognises as a PNG
+3. An unknown site returns the `unknown_site` envelope
+4. `?min_dbz=` on `format=png` is rejected rather than ignored
+5. A bad env value makes the container **exit non-zero** instead of starting
+
+Map level (`smoke:viewer`, `smoke.mjs`):
+
+6. The page loads every frame in the manifest without a page error
+7. The frame is a `FeatureCollection` carrying at least one feature
+8. **At least 500 pixels were actually painted** onto Leaflet's overlay canvas
+
+Check 8 is the one that earns this tool's existence. Checks 1–7 pass happily
+on a response that is valid and still renders to a blank map. The overlay
+canvas holds only the radar polygons — basemap tiles live in a different pane
+— so a non-transparent pixel there came from the data.
+
+The run writes `viewer-smoke.png`. Look at it when something surprises you;
+that habit is what found every defect listed above.
+
+## Where the frames come from
+
+`frames.py` writes `frames/*.geojson` plus a `frames/frames.json` manifest,
+from one of two places:
+
+| Mode | Command | Used by |
+|---|---|---|
+| Over HTTP | `frames.py --frames 1 --from http://localhost:8080` | `task smoke` |
+| In-process | `frames.py --frames 20` | `task viewer` |
+
+The HTTP mode is deliberate for smoke testing: it exercises the real route,
+media type and metadata header, so a broken wire contract fails here.
+
+In-process mode exists because the v1 API serves the **freshest scan only**,
+and an animation needs several consecutive ones. It reads them through the
+public `Source.history(site, product, limit)` API — never a private listing
+helper — so refactoring discovery cannot silently break this tool.
+`history(..., 1)[-1]` is `latest()` by construction.
+
+## Layout
+
+```
+index.html   Leaflet + OSM, range rings at 50/100/150/200 km and the
+             RANGE_LIMIT_KM clip, dBZ legend, play/pause and a frame scrubber.
+             Canvas renderer: 20 full-resolution frames is ~6M vertices, which
+             the default SVG renderer cannot hold.
+frames.py    Frame + manifest generation (both modes above).
+smoke.mjs    Playwright driver and assertions.
+```
+
+`frames/`, `node_modules/` and `*.png` are generated and gitignored.

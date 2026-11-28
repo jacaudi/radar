@@ -153,7 +153,21 @@ docker run --rm --platform linux/amd64 -e CACHE_MAX_BYTES= radar:dev; echo "exit
 # exit=1
 ```
 
-## 5. Tear down
+## 5. Seeing it on a map
+
+`task viewer` renders consecutive scans onto an OpenStreetMap basemap with
+range rings and a frame scrubber — the fastest way to tell whether output is
+actually right, as opposed to merely valid:
+
+```bash
+task viewer            # 20 scans, animated
+task viewer FRAMES=6   # lighter page
+```
+
+`task smoke` runs the same viewer headlessly as this project's application
+smoke test and asserts that pixels were painted. See `tools/viewer/README.md`.
+
+## 6. Tear down
 
 ```bash
 docker rm -f radar-dev

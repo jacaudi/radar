@@ -2,6 +2,12 @@ version: "3"
 
 vars:
   SERVICE_DIR: service
+  VIEWER_DIR: tools/viewer
+  IMAGE: radar:dev
+  CONTAINER: radar-smoke
+  PORT: "8080"
+  VIEWER_PORT: "8931"
+  SITE: KSGF
 
 tasks:
   default:
@@ -22,6 +28,10 @@ tasks:
       - uv run ruff check .
       - uv run ruff format --check .
       - uv run mypy src
+      # tools/ ships with the repo, so it is held to the same bar. mypy stays
+      # scoped to src: the tools are scripts, not the service's typed surface.
+      - uv run ruff check ../tools
+      - uv run ruff format --check ../tools
 
   fmt:
     desc: Format
@@ -29,9 +39,89 @@ tasks:
     cmds:
       - uv run ruff format .
       - uv run ruff check --fix .
+      - uv run ruff format ../tools
+      - uv run ruff check --fix ../tools
 
   sync:
     desc: Install/refresh dependencies
     dir: "{{.SERVICE_DIR}}"
     cmds:
       - uv sync
+
+  build:
+    desc: Build the container image
+    cmds:
+      # linux/amd64: arm-pyart ships no aarch64 wheel. See the Dockerfile.
+      - docker build --platform linux/amd64 -t {{.IMAGE}} .
+
+  smoke:
+    desc: Application smoke test — real data through the container, onto a map
+    deps: [build]
+    cmds:
+      - defer: { task: smoke:down }
+      - task: smoke:up
+      # Five wire-level checks, then the viewer, which is the only one that
+      # can catch a response that is valid and still renders to a blank map.
+      - task: smoke:wire
+      - task: smoke:viewer
+
+  smoke:up:
+    internal: true
+    cmds:
+      - docker rm -f {{.CONTAINER}} 2>/dev/null || true
+      - docker run -d --name {{.CONTAINER}} --platform linux/amd64 -p {{.PORT}}:8080 --stop-timeout 60 {{.IMAGE}}
+      - |
+        for i in $(seq 1 30); do
+          curl -sf http://localhost:{{.PORT}}/health >/dev/null && exit 0
+          sleep 1
+        done
+        echo "service never became healthy"; docker logs {{.CONTAINER}}; exit 1
+
+  smoke:down:
+    internal: true
+    cmds:
+      - docker rm -f {{.CONTAINER}} >/dev/null 2>&1 || true
+      - pkill -f "http.server {{.VIEWER_PORT}}" >/dev/null 2>&1 || true
+
+  smoke:wire:
+    internal: true
+    cmds:
+      - |
+        set -e
+        echo "== wire =="
+        curl -sf http://localhost:{{.PORT}}/health | grep -q '"status":"ok"' && echo "  ok  /health"
+        curl -sf --max-time 180 -o /tmp/smoke.png "http://localhost:{{.PORT}}/v1/scan/{{.SITE}}?source=l2&format=png"
+        file /tmp/smoke.png | grep -q 'PNG image data' && echo "  ok  real PNG"
+        curl -s "http://localhost:{{.PORT}}/v1/scan/ZZZ" | grep -q '"error":"unknown_site"' && echo "  ok  error envelope"
+        curl -s "http://localhost:{{.PORT}}/v1/scan/{{.SITE}}?format=png&min_dbz=20" | grep -q '"error":"unsupported"' && echo "  ok  min_dbz rejected on png"
+        # A bad env value must stop the container starting, not degrade it.
+        docker run --rm --platform linux/amd64 -e PORT=notanumber {{.IMAGE}} >/dev/null 2>&1 \
+          && { echo "  FAIL bad config started"; exit 1; } \
+          || echo "  ok  bad config exits non-zero"
+
+  smoke:viewer:
+    internal: true
+    cmds:
+      - |
+        set -e
+        echo "== viewer =="
+        cd {{.VIEWER_DIR}} && uv run --project ../../{{.SERVICE_DIR}} python frames.py \
+          --site {{.SITE}} --frames 1 --from http://localhost:{{.PORT}}
+      - |
+        set -e
+        cd {{.VIEWER_DIR}}
+        [ -d node_modules ] || npm install --silent --no-fund --no-audit
+        (uvx python -m http.server {{.VIEWER_PORT}} --bind 127.0.0.1 >/dev/null 2>&1 &)
+        sleep 2
+        node smoke.mjs http://127.0.0.1:{{.VIEWER_PORT}}/ viewer-smoke.png
+
+  viewer:
+    desc: Render N consecutive scans and open the animated viewer locally
+    vars:
+      FRAMES: '{{.FRAMES | default "20"}}'
+    dir: "{{.VIEWER_DIR}}"
+    cmds:
+      - uv run --project ../../{{.SERVICE_DIR}} python frames.py --site {{.SITE}} --frames {{.FRAMES}}
+      - (uvx python -m http.server {{.VIEWER_PORT}} --bind 127.0.0.1 >/dev/null 2>&1 &)
+      - sleep 1
+      - echo "viewer -> http://127.0.0.1:{{.VIEWER_PORT}}/"

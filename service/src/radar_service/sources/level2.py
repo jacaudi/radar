@@ -75,8 +75,21 @@ class Level2Source:
         )
 
     def latest(self, site: Site, product: str) -> ScanRef | None:
+        refs = self.history(site, product, 1)
+        return refs[-1] if refs else None
+
+    def history(self, site: Site, product: str, limit: int) -> list[ScanRef]:
+        """The most recent ``limit`` volumes, OLDEST FIRST.
+
+        The chunk bucket is a ring of numbered slots holding one volume each,
+        so "history" is the same fan-out latest() already performs, ranked and
+        then sliced instead of reduced to a winner. latest() is the last
+        element of this by construction: one ranking rule, one ScanRef shape.
+        """
         if product not in self.products:
             raise ServiceError("unsupported", f"product {product!r} is not a Level II product")
+        if limit < 1:
+            raise ServiceError("unsupported", f"limit must be >= 1, got {limit}")
 
         def chunks_for(slot: int) -> tuple[int, list[tuple[str, dt.datetime]]]:
             return slot, self._list(f"{site.icao}/{slot}/")
@@ -88,7 +101,7 @@ class Level2Source:
             (slot, sorted(entries, key=lambda kv: kv[0])) for slot, entries in results if entries
         ]
         if not non_empty:
-            return None
+            return []
 
         def stamp_of(entries: list[tuple[str, dt.datetime]]) -> str:
             return entries[-1][0].rsplit("/", 1)[-1][:_STAMP_LEN]
@@ -110,13 +123,12 @@ class Level2Source:
 
         # A slot mid-overwrite can hold two volumes' chunks at once. The
         # winning-stamp filter MUST run per slot, before the -S-only test,
-        # not after picking a winner across slots: a slot holding a stale
-        # COMPLETE volume plus a fresh header-only -S chunk has a mixed
-        # suffix set (S, I, E, S) that reads as "not header-only" if tested
-        # unfiltered -- so it wins on its newest (header-only) stamp, and is
-        # filtered down to that lone -S chunk only afterwards. Filtering
-        # first, per slot, makes the -S-only test see only the chunks that
-        # would actually be served.
+        # not after ranking across slots: a slot holding a stale COMPLETE
+        # volume plus a fresh header-only -S chunk has a mixed suffix set
+        # (S, I, E, S) that reads as "not header-only" if tested unfiltered,
+        # and is filtered down to that lone -S chunk only afterwards.
+        # Filtering first, per slot, makes the -S-only test see only the
+        # chunks that would actually be served.
         candidates: list[tuple[str, list[tuple[str, dt.datetime]]]] = []
         for _slot, entries in non_empty:
             stamp = stamp_of(entries)
@@ -128,12 +140,15 @@ class Level2Source:
             candidates.append((stamp, winning))
 
         usable = [c for c in candidates if not has_started_only(c[1])]
-        # Fall back to the header-only volume only when it is all there is:
+        # Fall back to header-only volumes only when they are all there is:
         # a 502 the caller can retry beats inventing a scan that is not there.
-        stamp, winning = max(usable or candidates, key=lambda c: c[0])
+        ranked = sorted(usable or candidates, key=lambda c: c[0])
 
-        complete = any(key.rsplit("/", 1)[-1].endswith("-E") for key, _ in winning)
+        return [self._ref_for(site, product, stamp, winning) for stamp, winning in ranked[-limit:]]
 
+    def _ref_for(
+        self, site: Site, product: str, stamp: str, winning: list[tuple[str, dt.datetime]]
+    ) -> ScanRef:
         try:
             scan_time = dt.datetime.strptime(stamp, "%Y%m%d-%H%M%S").replace(tzinfo=dt.UTC)
         except ValueError as exc:
@@ -147,7 +162,7 @@ class Level2Source:
             identity=stamp,
             scan_time=scan_time,
             uploaded_at=max(uploaded for _k, uploaded in winning),
-            complete=complete,
+            complete=any(key.rsplit("/", 1)[-1].endswith("-E") for key, _ in winning),
             locator=tuple(key for key, _ in winning),
         )
 

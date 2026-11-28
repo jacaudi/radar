@@ -3,6 +3,7 @@ from pathlib import Path
 
 import boto3
 import pytest
+from botocore.exceptions import ClientError, EndpointConnectionError
 from moto import mock_aws
 
 from radar_service.errors import ServiceError
@@ -71,6 +72,15 @@ def test_n0b_falls_back_to_n0q_and_reports_what_it_served(s3_bucket) -> None:
 
 
 def test_n0q_never_falls_back_further(s3_bucket) -> None:
+    # An N0B object MUST be present, or this asserts nothing: against an
+    # empty bucket the result is None whether or not the no-further-fallback
+    # guard exists, which is the same scenario as the empty-bucket test.
+    now = datetime.now(UTC)
+    s3_bucket.put_object(
+        Bucket=BUCKET,
+        Key=_key_for("N0B", now.replace(hour=2, minute=0, second=0)),
+        Body=b"x",
+    )
     assert _source(s3_bucket).latest(TLX, "N0Q") is None
 
 
@@ -127,7 +137,10 @@ def test_decode_rejects_garbage(s3_bucket) -> None:
 def test_registry_exposes_both_names() -> None:
     from radar_service import sources
 
-    assert "l3" in sources.SOURCE_NAMES
+    # The wire contract Task 13 validates against. It does not change when
+    # Task 6 adds the "l2" builder, so assert it exactly.
+    assert sources.SOURCE_NAMES == ("l2", "l3")
+    assert sources.DEFAULT_SOURCE == "l2"
 
 
 def test_build_sources_builds_only_what_exists() -> None:
@@ -137,3 +150,51 @@ def test_build_sources_builds_only_what_exists() -> None:
     # Task 6 adds "l2" here once level2.py exists -- this assertion is meant
     # to fail then, prompting that builder to update it.
     assert sorted(sources.build_sources(Config())) == ["l3"]
+
+
+def test_default_client_is_anonymous() -> None:
+    """Constraint 4 is otherwise verified by reading only.
+
+    Every other test injects a moto client, so dropping the UNSIGNED config
+    from the default path would pass the whole suite. boto3.client() makes
+    no network call, so constructing one here is safe.
+    """
+    from botocore import UNSIGNED
+
+    from radar_service.sources.level3 import Level3Source
+
+    source = Level3Source(bucket=BUCKET, region="us-east-1")
+    assert source._client.meta.config.signature_version is UNSIGNED
+
+
+@pytest.mark.parametrize(
+    "exc",
+    [
+        EndpointConnectionError(endpoint_url=f"https://{BUCKET}.s3.amazonaws.com/"),
+        ClientError(
+            {"Error": {"Code": "AccessDenied", "Message": "Access Denied"}},
+            "ListObjectsV2",
+        ),
+    ],
+    ids=["botocore", "client"],
+)
+def test_s3_failure_becomes_internal_without_leaking_the_bucket(exc) -> None:
+    """An S3 failure must not be swallowed into None, and must not leak.
+
+    EndpointConnectionError is the case that matters: it derives from
+    BotoCoreError rather than ClientError, and its str() carries the bucket,
+    the region and the prefix.
+    """
+
+    class _Failing:
+        def get_paginator(self, _name: str) -> object:
+            raise exc
+
+    from radar_service.sources.level3 import Level3Source
+
+    source = Level3Source(bucket=BUCKET, region="us-east-1", client=_Failing())
+    with pytest.raises(ServiceError) as caught:
+        source.latest(TLX, "N0B")
+    assert caught.value.code == "internal"
+    assert BUCKET not in caught.value.detail
+    assert "TLX" not in caught.value.detail

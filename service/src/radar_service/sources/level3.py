@@ -13,17 +13,17 @@ N0B data that it did not.
 from __future__ import annotations
 
 import datetime as dt
-import os
 import tempfile
 from typing import Any
-
-os.environ.setdefault("MPLBACKEND", "Agg")
 
 import boto3  # type: ignore[import-untyped]
 import pyart  # type: ignore[import-untyped]
 from botocore import UNSIGNED  # type: ignore[import-untyped]
 from botocore.config import Config as BotocoreConfig  # type: ignore[import-untyped]
-from botocore.exceptions import ClientError  # type: ignore[import-untyped]
+from botocore.exceptions import (  # type: ignore[import-untyped]
+    BotoCoreError,
+    ClientError,
+)
 from pyart.io.nexrad_level3 import NEXRADLevel3File  # type: ignore[import-untyped]
 
 from radar_service.errors import ServiceError
@@ -94,7 +94,12 @@ class Level3Source:
             for page in paginator.paginate(Bucket=self.bucket, Prefix=prefix):
                 for item in page.get("Contents", []):
                     entries.append((item["Key"], item["LastModified"]))
-        except ClientError as exc:
+        # BotoCoreError too, not just ClientError: EndpointConnectionError,
+        # ConnectTimeoutError, ReadTimeoutError and friends derive from it,
+        # and their str() carries the bucket, region and prefix. Catching
+        # only ClientError lets those propagate around every careful detail
+        # string in this file.
+        except (BotoCoreError, ClientError) as exc:
             raise ServiceError("internal", "object listing failed") from exc
         return entries
 
@@ -103,7 +108,7 @@ class Level3Source:
             body = self._client.get_object(Bucket=self.bucket, Key=ref.locator[0])["Body"]
             data: bytes = body.read()
             return data
-        except ClientError as exc:
+        except (BotoCoreError, ClientError) as exc:
             raise ServiceError("internal", "object download failed") from exc
 
     def decode(self, raw: bytes, ref: ScanRef) -> DecodedScan:

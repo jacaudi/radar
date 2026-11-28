@@ -1,6 +1,7 @@
 package radar
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 )
@@ -26,6 +27,37 @@ func TestLoadSites_IndexesBothIdentifierForms(t *testing.T) {
 		if _, ok := tbl.index[key]; !ok {
 			t.Errorf("index is missing %q", key)
 		}
+	}
+}
+
+// IsValidSite and NearestSite have no error channel, so a table mustParseSites
+// cannot use has to stop there. An empty one that got through would surface
+// as an index-out-of-range in nearestIn, far from its cause. The message is
+// asserted because it is what tells the two refusals apart: without its own
+// branch, malformed JSON decodes to no rows and is reported as "empty".
+func TestMustParseSites_PanicsOnATableItCannotUse(t *testing.T) {
+	cases := []struct {
+		name string
+		raw  string
+		want string
+	}{
+		{"malformed JSON", `[{"code":"TLX"`, "parse embedded sites.json"},
+		{"an empty array", `[]`, "sites.json is empty"},
+		{"null", `null`, "sites.json is empty"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			defer func() {
+				got := recover()
+				if got == nil {
+					t.Fatal("mustParseSites returned; want a panic")
+				}
+				if msg := fmt.Sprint(got); !strings.Contains(msg, tc.want) {
+					t.Errorf("panic = %q, want it to contain %q", msg, tc.want)
+				}
+			}()
+			mustParseSites([]byte(tc.raw))
+		})
 	}
 }
 

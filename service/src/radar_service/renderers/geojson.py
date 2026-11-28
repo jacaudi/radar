@@ -21,11 +21,13 @@ import matplotlib.colors as mcolors
 import matplotlib.pyplot as plt
 import numpy as np
 import pyart  # type: ignore[import-untyped]  # noqa: F401 - registers "NWSRef"
+from matplotlib.tri import Triangulation
 
 from radar_service.config import Config
 from radar_service.errors import ServiceError
 from radar_service.model import DecodedScan, RenderOptions, iso_z
 from radar_service.renderers.base import RenderResult, extent_of
+from radar_service.renderers.clutter import excluded_mask
 from radar_service.renderers.style import RenderStyle
 
 
@@ -47,7 +49,10 @@ class GeoJsonRenderer:
         # before computing it would silently reopen that: GEOJSON_DECIMATE=4
         # drops edge gates unevenly and shrinks the box versus the PNG
         # renderer's (always-undecimated) bbox for the identical scan.
-        full_lon, full_lat, full_values = _finite_gates(scan, decimate=1)
+        # Same rejection the PNG applies, from the same module: a gate that is
+        # not meteorological is not meteorological in either format.
+        excluded = excluded_mask(scan.radar, self._style, scan.field_name)
+        full_lon, full_lat, full_values = _finite_gates(scan, decimate=1, excluded=excluded)
         if full_values.size == 0:
             # Clear air is a valid answer, not a failure: on a quiet day there
             # genuinely is no echo above the lowest band. Returning an empty
@@ -59,7 +64,7 @@ class GeoJsonRenderer:
         bbox = extent_of(full_lon, full_lat)
 
         if config.geojson_decimate > 1:
-            lon, lat, values = _finite_gates(scan, config.geojson_decimate)
+            lon, lat, values = _finite_gates(scan, config.geojson_decimate, excluded=excluded)
             if values.size == 0:
                 # Decimation, not clear air, emptied the contouring set --
                 # still not a failure, and bbox stays None to match the
@@ -78,8 +83,7 @@ class GeoJsonRenderer:
             # than the requested levels, so a band's colour does not shift
             # when GEOJSON_DBZ_LEVELS changes.
             contours = ax.tricontourf(
-                lon,
-                lat,
+                _triangulation(lon, lat, config.geojson_decimate),
                 values,
                 levels=levels,
                 extend="neither",
@@ -113,6 +117,14 @@ class GeoJsonRenderer:
 # geojsoncontour writes contourf titles as "%.2f-%.2f ". Both bounds may be
 # negative, so the separator is the hyphen that is NOT preceded by the start
 # of the string or by another hyphen.
+# Longest polygon edge we will accept, per unit of decimation. Azimuthal gate
+# spacing grows with range: at the 230 km clip a 0.5-degree super-res sweep
+# puts adjacent rays ~2.0 km apart (1-degree legacy products, ~4.0 km).
+# 6 km leaves headroom over both while still being far below the tens of
+# kilometres a bridged data hole produces. Scaled by GEOJSON_DECIMATE because
+# decimating by n multiplies real gate spacing by n.
+_MAX_EDGE_KM_PER_DECIMATE = 6.0
+
 _BAND_TITLE = re.compile(r"(-?\d+(?:\.\d+)?)-(-?\d+(?:\.\d+)?)")
 
 
@@ -152,8 +164,34 @@ def _embedded_metadata(scan: DecodedScan, bbox: list[float] | None) -> dict[str,
     }
 
 
+def _triangulation(
+    lon: np.ndarray[Any, Any], lat: np.ndarray[Any, Any], decimate: int
+) -> Triangulation:
+    """Delaunay triangulation with over-long triangles masked out.
+
+    tricontourf triangulates GATE CENTRES, so wherever the filters leave a
+    hole it happily bridges the gap with a long thin triangle and fills it.
+    On a map those read as wedges with their apex at the radar and their base
+    at long range -- the classic false-echo artifact. Masking every triangle
+    with an edge longer than the budget removes the fill without touching any
+    triangle formed by genuinely adjacent gates.
+    """
+    tri = Triangulation(lon, lat)
+    corners = tri.triangles
+    # Equirectangular is exact enough at these distances and avoids a
+    # haversine per edge over millions of triangles.
+    x = tri.x[corners] * 111.32 * np.cos(np.radians(tri.y[corners].mean()))
+    y = tri.y[corners] * 110.57
+    edges = [np.hypot(x[:, a] - x[:, b], y[:, a] - y[:, b]) for a, b in ((0, 1), (1, 2), (2, 0))]
+    longest = np.maximum.reduce(edges)
+    tri.set_mask(longest > _MAX_EDGE_KM_PER_DECIMATE * decimate)
+    return tri
+
+
 def _finite_gates(
-    scan: DecodedScan, decimate: int
+    scan: DecodedScan,
+    decimate: int,
+    excluded: np.ndarray[Any, Any] | None = None,
 ) -> tuple[np.ndarray[Any, Any], np.ndarray[Any, Any], np.ndarray[Any, Any]]:
     """Flatten to finite (lon, lat, dBZ) triples, optionally decimated.
 
@@ -166,6 +204,10 @@ def _finite_gates(
     # np.ma.filled is unannotated in numpy 2.1.3, so a bare call is a
     # [no-untyped-call] error under mypy --strict.
     values = np.asarray(np.ma.filled(field, np.nan))  # type: ignore[no-untyped-call]
+    if excluded is not None:
+        # NaN, not deletion: the arrays stay aligned with gate_longitude and
+        # gate_latitude, and the finite-value filter below drops them anyway.
+        values = np.where(excluded, np.nan, values)
 
     if decimate > 1:
         lon = lon[::decimate, ::decimate]

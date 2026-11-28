@@ -20,6 +20,7 @@ from radar_service.errors import ServiceError
 from radar_service.model import DecodedScan, RenderOptions
 from radar_service.renderers import basemap, furniture
 from radar_service.renderers.base import RenderResult, extent_of
+from radar_service.renderers.clutter import build_clutter_filter
 from radar_service.renderers.style import RenderStyle
 from radar_service.version import VERSION
 
@@ -184,7 +185,7 @@ def _render_figure(
             )
 
         gatefilter = (
-            _build_clutter_filter(radar, style, scan.field_name) if style.clutter_filter else None
+            build_clutter_filter(radar, style, scan.field_name) if style.clutter_filter else None
         )
 
         display = pyart.graph.RadarMapDisplay(radar)
@@ -253,31 +254,6 @@ def _render_figure(
         # returned has no owner, and pyplot's global manager keeps it alive.
         plt.close(fig)
         raise
-
-
-def _build_clutter_filter(radar: Any, style: RenderStyle, field_name: str) -> Any:
-    """Construct a Py-ART GateFilter for non-meteorological echo removal.
-
-    Stack:
-      1. exclude_invalid: drops missing/masked gates outright.
-      2. exclude_below(field, ~5 dBZ): kills noise floor and most
-         clutter, biology, and weak returns.
-      3. exclude_below(cross_correlation_ratio, ~0.85): the dual-pol
-         "is this meteorological?" test. Real precip >~0.95; non-met <~0.85.
-      4. despeckle_field: drops isolated single-gate noise pixels left
-         over after the threshold passes.
-
-    ``field_name`` -- not a hardcoded "reflectivity" -- because this is the
-    one place in this module that must honor the source-agnostic contract:
-    line 311 below and geojson.py already key off scan.field_name.
-    """
-    gf = pyart.filters.GateFilter(radar)
-    gf.exclude_invalid(field_name)
-    gf.exclude_below(field_name, style.clutter_min_dbz)
-    if "cross_correlation_ratio" in radar.fields:
-        gf.exclude_below("cross_correlation_ratio", style.clutter_min_rhohv)
-    pyart.correct.despeckle_field(radar, field_name, gatefilter=gf, size=style.despeckle_size)
-    return gf
 
 
 class PngRenderer:

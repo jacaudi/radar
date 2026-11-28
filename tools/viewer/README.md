@@ -26,7 +26,7 @@ Wire level, straight from the container (`smoke:wire`):
 
 1. `/health` returns `{"status":"ok"}`
 2. `/ready` reports `"ready"` once the monitor has bootstrapped
-3. `/ready` enumerates its dependencies, including `smoke_render`
+3. `/ready` enumerates its dependencies, including `smoke_render` and `smoke_decode_l2`
 4. `/metrics` exports the dependency gauges
 5. `GET /v1/scan/{site}?format=png` returns bytes `file` recognises as a PNG
 6. An unknown site returns the `unknown_site` envelope

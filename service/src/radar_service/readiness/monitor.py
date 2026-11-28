@@ -71,6 +71,10 @@ class ReadinessMonitor:
         for _name, fn in chk.STATIC_CHECKS:
             self._put(fn())
         self._put(chk.check_smoke_render(self._config))
+        # Level II decode, which smoke_render cannot reach: it decodes
+        # Level III, so pyart's read_nexrad_archive and its compiled
+        # extension are exercised by nothing else at startup.
+        self._put(chk.check_smoke_decode_l2(self._config))
         self.refresh()
         # Last: every check has a result, so the document stands on its own.
         with self._lock:

@@ -223,3 +223,29 @@ def test_the_last_passing_timestamp_is_retained_across_a_failure() -> None:
 
 def test_stop_is_safe_before_start() -> None:
     _monitor(Config()).stop()
+
+
+def test_bootstrap_latches_both_startup_checks(monkeypatch: pytest.MonkeyPatch, s3) -> None:
+    """smoke_decode_l2 must actually be wired, not merely defined.
+
+    It covers pyart's Level II decode path, which smoke_render cannot reach;
+    a check nobody calls is dead code and /ready would omit it.
+    """
+    import radar_service.readiness.checks as chk
+
+    def stub(name: str):
+        def fn(_config: object = None) -> CheckResult:
+            return _result(name, kind="startup")
+
+        return fn
+
+    monkeypatch.setattr(chk, "STATIC_CHECKS", ())
+    monkeypatch.setattr(chk, "check_smoke_render", stub("smoke_render"))
+    monkeypatch.setattr(chk, "check_smoke_decode_l2", stub("smoke_decode_l2"))
+    monkeypatch.setattr(chk, "check_bucket", lambda *a, **k: _result("s3_stub"))
+
+    mon = _monitor(Config())
+    mon.bootstrap()
+
+    names = {c.name for c in mon.snapshot().checks}
+    assert {"smoke_render", "smoke_decode_l2"} <= names

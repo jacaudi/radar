@@ -2,11 +2,11 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Goal:** Ship `github.com/jacaudi/radar/client` (`package radarclient`) — a typed Go client for the v1 wire contract, with the site table embedded, the six-code error model, a per-status retry table, and both encodings — so DRAS and Stormglass can compile against it today via a `replace` directive.
+**Goal:** Ship `github.com/jacaudi/radar/radarclient` (`package radarclient`) — a typed Go client for the v1 wire contract, with the site table embedded, the six-code error model, a per-status retry table, and both encodings — so DRAS and Stormglass can compile against it today via a `replace` directive.
 
-**Architecture:** A root `package radar` owns `//go:embed sites.json` and the site table, because `go:embed` cannot reach a parent directory and `sites.json` must stay at the repository root for the Python wheel. `package radarclient` in `client/` imports it and re-exports two functions. Options are functional and write straight into `url.Values`, so key presence *is* the "was it supplied" fact — that is how `min_dbz`'s tri-state is expressed with no pointers. Two sealed option interfaces (`PNGOption`, `GeoJSONOption`) make a format/parameter mismatch a compile error. The transport stack is `otelhttp.NewTransport(httpretry.New(base))`, where `internal/httpretry` is a structural port of DRAS's retry transport: its global `MaxAttempts` is replaced by a per-status attempt table.
+**Architecture:** A root `package radar` owns `//go:embed sites.json` and the site table, because `go:embed` cannot reach a parent directory and `sites.json` must stay at the repository root for the Python wheel. `package radarclient` in `radarclient/` imports it and re-exports three functions. Options are functional and write straight into `url.Values`, so key presence *is* the "was it supplied" fact — that is how `min_dbz`'s tri-state is expressed with no pointers. Two sealed option interfaces (`PNGOption`, `GeoJSONOption`) make a format/parameter mismatch a compile error; the constructors return concrete struct types that satisfy one or both. The transport stack is `otelhttp.NewTransport(httpretry.New(base))`, where `internal/httpretry` is a structural port of DRAS's retry transport: its global `MaxAttempts` is replaced by a per-status attempt table.
 
-**Tech Stack:** Go 1.25 (module targets `go 1.25`; the host toolchain is 1.27.1), `go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp`, `golangci-lint` v2, `goimports`, `go-task`. Python side unchanged: 3.12, `uv`, pytest.
+**Tech Stack:** Go 1.25 (module targets `go 1.25`; the host toolchain is 1.27.1), `go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp`, `golangci-lint` v2 built with the go-tricorder plugin (`bin/custom-gcl`, go-standards §8.5), `govulncheck`, `go-task`. Python side unchanged: 3.12, `uv`, pytest.
 
 **Spec:** docs/designs/2026-09-22-radar-go-client-design.md
 
@@ -19,9 +19,77 @@
 - Branch name: `feat/radar-go-client`; worktree at `.worktrees/feat/radar-go-client`
 - Sanctioned test command: `task test`
 - Sanctioned environment: host toolchain (no `.devcontainer/`)
-- New dependencies: **allowed, pinned, named in each builder's report.** Exactly one *direct* module dependency: `go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp v0.71.0`. `go.opentelemetry.io/otel`, `go.opentelemetry.io/otel/metric` and `go.opentelemetry.io/otel/trace` (all `v1.46.0`) arrive as **indirect** requirements of it — the run contract named them as dependencies, and the measured resolution (Task 7) shows the client imports none of them directly. Host tools `golangci-lint` (2.13.2) and `goimports` are already installed; nothing is installed on the host.
+- New dependencies: **allowed, pinned, named in each builder's report.** Exactly one *direct* module dependency: `go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp v0.71.0`. `go.opentelemetry.io/otel`, `go.opentelemetry.io/otel/metric` and `go.opentelemetry.io/otel/trace` (all `v1.46.0`) arrive as **indirect** requirements of it — the run contract named them as dependencies, and the measured resolution (Task 7) shows the client imports none of them directly. Host tools `golangci-lint` (2.13.2) and `govulncheck` are already installed, and the go-tricorder checkout is at `/Users/acaudill/Projects/github/go-tricorder`; `bin/custom-gcl` is built inside the repository by `task go:gcl:build`. Nothing is installed on the host.
 - Boundaries: 8 hours wall clock; dispatch cap `6 × tasks + 6` = **72**; 2 hours without a task completing
 - Worktree after merge: remove it
+
+---
+
+## Amendment 2026-09-30 — go-standards.md is binding
+
+**Read this before any task. Where it and the text below disagree, this section wins.**
+
+During execution the controller ruled that the plan's literal code beat `~/.config/reference/go-standards.md` where the two disagreed (the standard was revised on 2026-09-27, after this plan's gate). The user reversed that ruling: **"go-standards.md is the standard, follow it."** The plan's Go code had been gated against stock `golangci-lint` with six linters. Assembled in a scratch module and linted with go-tricorder's baseline — the config go-standards §8.5 names — it produced **81 findings**. This amendment brings the plan in line.
+
+### Decisions the user made (2026-09-30)
+
+| Question | Decision |
+|---|---|
+| `package radarclient` in `client/` fails `package-directory-mismatch` | **The directory is `radarclient/`.** The import path is `github.com/jacaudi/radar/radarclient`; the package identifier is unchanged |
+| Five approved design choices fail the baseline | **Change the code to conform.** Details in the next table |
+| How the plan is revised | **Amend, one narrow re-gate, continue.** No full rewrite, no three-way re-gate |
+| Taskfile scope | **The Go leg plus `task ci`.** `.taskfiles/go.yml`, included as `go:`; Python tasks stay in `taskfile.yml`. `.taskfiles/repo.yml` and a Python taskfile are a later github-actions-align pass |
+
+### What changed in the design, and what did not
+
+| Finding | Resolution | In task |
+|---|---|---|
+| `ireturn` ×8 — every `WithX` returned an interface | Constructors return three exported **struct** types: `SharedOption`, `PNGOnlyOption`, `GeoJSONOnlyOption`. Each holds one unexported func, so the interfaces stay sealed — an exported func type would let a consumer convert its own func and write any query key, including the excluded `view`. `PNG` and `GeoJSON` still **accept** `PNGOption` / `GeoJSONOption`. The design's union interface `Option` is **removed**: nothing accepts or returns it any more. The compile-error guarantee holds, and the message still contains `missing method applyGeoJSON` (measured) | 5, 9 |
+| `libpanic` ×2 — `panic` in library code | The panic moves into `mustParseSites`, which tricorder exempts by name. `loadSites` stays a lazy `sync.OnceValue`, as design §8 says | 1 |
+| `gochecknoglobals` on `loadSites` | One justified `//nolint:gochecknoglobals` — memoization needs one package-level value, and go-standards §5.4 names the pure `var x = f()` form | 1 |
+| `gochecknoglobals` on `sentinelForCode` | The map becomes the function `sentinelFor(code string) error`, a `switch` whose default is `ErrInternal`. Task 3's `len(sentinelForCode)` assertion is removed with it; the six-row and unrecognized-code tests already cover the mapping | 3 |
+| `gocyclo` — `RoundTrip` is 23, the limit is 15 | `RoundTrip` is split into unexported helpers in Task 6. The port is no longer line-diffable against DRAS inside that function; its behaviour, its exported surface and the plan's thirteen tests are unchanged | 6 |
+| `httptimeout` — `http.Client` with no `Timeout` | **Kept at zero**, with `//nolint:tricorder // httptimeout: …`. A single deadline shared across retries would let one slow attempt starve the budget; `httpretry.PerAttemptTimeout` bounds each attempt | 7 |
+| go-standards §15.1's `ResponseHeaderTimeout: 10s` | **Still zero.** Not lint-enforced. It would abort every PNG render (10–16 s before the first byte). This is the one place the branch knowingly departs from §15.1's template; the ruling below stands | 7 |
+| go-standards §8.6 fuzzing | The plan's ruling "no fuzz targets" is **withdrawn**: `decodeMetadata` decodes untrusted bytes, so Task 4 gains `FuzzDecodeMetadata`. The "no `goleak`" half stands on §8.6's own scope — this module starts no goroutines | 4 |
+| go-standards §2 / §8.1 examples | Task 7 gains one `ExampleClient_GeoJSON` in the external `radarclient_test` package with an `// Output:` comment | 7 |
+
+### Names that changed everywhere
+
+The text below has already been rewritten to these. They are listed so a stale reference anywhere else (a report, the design, a comment) can be translated.
+
+| Was | Is |
+|---|---|
+| `client/` | `radarclient/` |
+| `./client/...` | `./radarclient/...` |
+| `github.com/jacaudi/radar/client` | `github.com/jacaudi/radar/radarclient` |
+| `task test:go` / `lint:go` / `fmt:go` | `task go:test` / `go:lint` / `go:fmt` |
+| `task test:py` / `lint:py` / `fmt:py` | `task py:test` / `py:lint` / `py:fmt` |
+| `GO_PKGS` in `taskfile.yml`'s `vars:` | `GO_PKGS` and `GO_FMT_PATHS` in `.taskfiles/go.yml`'s `vars:` |
+| `go vet` + stock `golangci-lint run`, "no findings" | `task go:lint` → `bin/custom-gcl run`, ending `0 issues.` |
+| `go test` | `go test -race` in `task go:test`; a bare `go test` in a `Run:` line is still valid for a focused run |
+| — | `task ci`: `py:lint`, `py:test`, then `go:ci` (`fmt:check`, `tidy:check`, `lint`, `vuln`, `test`) |
+
+### How to read the code blocks now
+
+1. **Tasks 1–5 and 7–11 carry code that was assembled, built, linted with `bin/custom-gcl` and run under `-race` in a scratch module on 2026-09-30: `0 issues.`** Transcribe it. If the lint gate reports a finding on transcribed code, that is a defect in this plan: fix the code to satisfy the linter, keep the behaviour, and say so in the report.
+2. **Task 6 is different.** Its two files are copied from DRAS, which has never been linted under this config, and the restructured result was not pre-verified. Its Step 7a lists every finding class measured on the DRAS originals and the resolution for each. The builder adapts the code until `task go:lint` reports `0 issues.`
+3. **Tests keep every assertion.** A builder may change *how* a test does something to satisfy a finding — `t.Context()`, `bytes.Equal`, `exec.CommandContext`, `http.NoBody`, closing a response body, a helper's parameter order — and must not change *what* it asserts: no deleted case, no loosened bound, no added skip, no renamed test.
+4. **Suppression.** A `//nolint` is allowed only where this plan names it, or for `errcheck` on a read-only `Close` or a best-effort drain (go-standards §4.4), always as `//nolint:<linter> // <why>`. For a tricorder rule the form is `//nolint:tricorder // <rule>: <why>`. Every `//nolint` a builder adds is listed in its report. **Nobody edits `.golangci.yml` or `.custom-gcl.yml` after Task 1, and nobody adds an exclusion.**
+5. **Counting tests.** The Baseline table counts `func Test` declarations. Count them with `grep -c '^--- PASS: Test'` over `go test -v` output; Task 4's fuzz target and Task 7's example print their own `--- PASS:` lines and are not in the table.
+
+### Measured, 2026-09-30
+
+- `golangci-lint custom` with the `path:` plugin builds `bin/custom-gcl` (v2.14.0 + tricorder) in 10.5 s; it clones golangci-lint over the network.
+- With Tasks 1–5 and 7–11 as written below: `bin/custom-gcl run . ./radarclient/...` → `0 issues.`; `go vet -tags integration` clean; `go test -race` green for the root package and for every `radarclient` test that does not depend on Task 6's table; `go mod tidy -diff` exit 0; `govulncheck` → `No vulnerabilities found.`; `FuzzDecodeMetadata` ran 1.8 M executions in 10 s with no failure.
+- `internal/httpretry` as copied from DRAS: 30 findings (Task 6 Step 7a).
+- go-tricorder is unpublished (no remote, no tags), so `.custom-gcl.yml` uses `path:` to the local checkout, as its README instructs until `v0.1.0` exists. That absolute path is machine-specific and is a follow-up to flip on publication.
+
+### Follow-ups this amendment does not do
+
+- `.taskfiles/repo.yml` (hadolint, yamllint, actionlint) and a Python taskfile — the rest of the github-actions-align contract.
+- A repository `README.md` (go-standards §11.1); none exists today.
+- Replacing `.custom-gcl.yml`'s `path:` with `version: v0.1.0` once go-tricorder is published.
 
 ---
 
@@ -30,19 +98,19 @@
 Copied from the spec and from the repo's `.claude/CLAUDE.md`. Every task's requirements implicitly include this section.
 
 1. **`go 1.25` is the module's target, and the ceiling for language and stdlib features.** `errors.AsType[T]` (1.26) and `new(val)` (1.26) are **not available** — use `errors.As` with a declared variable, and `x := v; &x` if a pointer to a value is ever needed. Everything up to and including 1.25 *is* expected: `any`, `errors.Is`/`errors.Join`, `min`/`max`, `slices`/`maps`/`cmp`, `sync.OnceValue`, `for i := range n`, `t.Context()` in tests, `b.Loop()` in benchmarks, `strings.SplitSeq` when iterating, `wg.Go`. Note that `go get` normalises the directive to `go 1.25.0` the first time it runs (Task 7); that is expected and must be committed as written.
-2. **`package radarclient` in directory `client/`.** Not `package client`. The root package is `package radar` in the repository root directory.
+2. **`package radarclient` in directory `radarclient/`.** Not `package client`, and not directory `client/` — the baseline's `package-directory-mismatch` requires the two to match (amended 2026-09-30). The root package is `package radar` in the repository root directory.
 3. **`sites.json` does not move.** `service/pyproject.toml:37-38` force-includes it from the repository root into the wheel. `//go:embed ../sites.json` does not compile (`invalid pattern syntax`); the embed lives in the root package.
-4. **The Go package list is always explicit, never `./...`.** `task smoke` runs `npm install` under `tools/viewer/`, and the Go tool walks `node_modules/` from the repository root. The list is **staged**, because `go vet`/`go test` hard-fail on a pattern whose directory does not exist: it is `. ./client/...` from Task 1, and Task 6 widens it to `. ./client/... ./internal/...` in its Step 2, immediately after its Step 1 creates `internal/`. Never widen it earlier and never narrow it later.
-5. **`task test` and `task lint` are the merge gate across BOTH languages** and must be clean. Each splits into a `:py` leaf, a `:go` leaf and an aggregate; the Python leaves keep `dir: service/` and are byte-for-byte today's commands.
-6. **Pristine output on both sides.** `task test:py` passes with 0 warnings; do not widen `filterwarnings` in `service/pyproject.toml` and do not add `filterwarnings = ["error"]`. `task lint:go` runs `go vet` **and** `golangci-lint run` and both must report zero issues.
-7. **`.golangci.yml` is golangci-lint v2 format** (`version: "2"` at the top; the installed binary is 2.13.2 and rejects v1 config). Enabled: `errcheck`, `gocritic`, `gosec`, `govet`, `staticcheck`, `unused` — go-standards §8.5's minimum set. A `//nolint` is allowed only with a justifying comment on the same line.
+4. **The Go package list is always explicit, never `./...`.** `task smoke` runs `npm install` under `tools/viewer/`, and the Go tool walks `node_modules/` from the repository root. The list is **staged**, because `go vet`/`go test` hard-fail on a pattern whose directory does not exist: it is `. ./radarclient/...` from Task 1, and Task 6 widens it to `. ./radarclient/... ./internal/...` in its Step 2, immediately after its Step 1 creates `internal/`. Never widen it earlier and never narrow it later.
+5. **`task ci` is the merge gate across BOTH languages** and must be clean: `py:lint`, `py:test`, then `go:ci` (`fmt:check`, `tidy:check`, `lint`, `vuln`, `test`). `task test` and `task lint` remain as aggregates over a `py:` leaf and a `go:` leaf; the Python leaves keep `dir: service/` and are byte-for-byte today's commands.
+6. **Pristine output on both sides.** `task py:test` passes with 0 warnings; do not widen `filterwarnings` in `service/pyproject.toml` and do not add `filterwarnings = ["error"]`. `task go:lint` runs `bin/custom-gcl run` over `GO_PKGS` and must end `0 issues.`; `task go:test` runs with `-race`.
+7. **The lint gate is go-tricorder's baseline** (go-standards §8.5): `.golangci.yml` is a copy of `go-tricorder/config/golangci.yml` with goimports' `local-prefixes` set to this module, loaded by `bin/custom-gcl`, which `task go:gcl:build` builds from `.custom-gcl.yml`. The stock `golangci-lint` cannot load it. Nobody edits either file after Task 1 and nobody adds an exclusion; a finding is fixed in the code. A `//nolint` is allowed only where this plan names it, in the form `//nolint:<linter> // <why>`.
 8. **TDD, every task.** Write the failing test first, show the failing output, and the test must fail *for the reason the task exists*. A test that would pass against the previous commit is not a gate.
 9. **The client logs nothing.** go-standards §7 forbids package-level loggers in library code. The ported transport's `slog.Debug` call is **deleted**, not replaced by a `Logger` field.
 10. **The request URL never reaches error text.** `*url.Error` embeds the full `scheme://host/path?query`; Stormglass strips the sidecar URL from everything it emits (`proxy.go:239-249`). Transport errors are wrapped as `radar GET <path>: <inner>` with the `*url.Error` shell unwrapped away, so no scheme, no query string and no full URL survives. A stdlib `*net.OpError` underneath may still name `host:port` — see the ruling below; that is deliberate and is the limit of this constraint.
 11. **The client validates no ranges.** The service enforces every bound (`app.py:186-200`) and answers `400 unsupported`. Duplicating `width`/`height`/`range_km`/`center_*`/`min_dbz` bounds, or the `DEFAULT_*` values from `model.py:19-23`, across a network boundary is forbidden — they go stale in silence.
 12. **`view` is not exposed.** `views.py:40-51` silently ignores an unknown station/view combination, so a typo returns 200 with a default-framed render. A caller that needs it builds the request with `net/http`.
 13. **Every task ends in a commit.** A task that cannot reach its commit leaves the worktree dirty; the next task must not start until it is clean.
-14. **Every `Run:` command in this plan is issued from the WORKTREE ROOT** — the directory holding `go.mod`, `taskfile.yml` and `sites.json` — unless the command itself begins with `cd`. The shell's working directory does not persist between commands in this harness, so re-establish it if you are unsure; `go test`/`go vet` resolve `./client/...` relative to it, and `task` resolves each task's own `dir:`.
+14. **Every `Run:` command in this plan is issued from the WORKTREE ROOT** — the directory holding `go.mod`, `taskfile.yml` and `sites.json` — unless the command itself begins with `cd`. The shell's working directory does not persist between commands in this harness, so re-establish it if you are unsure; `go test`/`go vet` resolve `./radarclient/...` relative to it, and `task` resolves each task's own `dir:`.
 15. **`git -c commit.gpgsign=false` is the standing remedy if signing fails** (1Password's agent is often not reachable from this shell). Re-signing happens before the merge, not inside a task.
 
 ## Rulings already made (do not relitigate)
@@ -54,10 +122,10 @@ Copied from the spec and from the repo's `.claude/CLAUDE.md`. Every task's requi
 | The design's "the other eight tests port unchanged" is **imprecise**: DRAS's test file has **eleven** `func Test` declarations and eleven `MaxAttempts:` literals, a field this port removes — so two need full rewrites, one needs renaming, and the remaining eight need that one line deleted | Measured against `dras/dras/internal/httpretry/transport_test.go`. Two need full rewrites (§6.1); a third, `TestRoundTrip_PerAttemptTimeoutGivesUpAfterMaxAttempts`, still passes but its name now names a field that does not exist | A builder transcribing "unchanged" gets a compile error and has to invent the fix |
 | The local `IsValidSite` guard returns `&APIError{Code: "unknown_site", Status: 400}` | `STATUS_FOR_CODE["unknown_site"]` is 400 (`errors.py:24`), so a caller branching on `Status` sees the same value whether the guard fired locally or the service answered. The alternative — `Status: 0` — makes the local path distinguishable for no consumer that exists | A caller reading `Status` cannot tell a zero-round-trip rejection from a served 400; nothing today wants to |
 | Only `otelhttp` is a **direct** dependency; `otel`, `otel/metric` and `otel/trace` land as indirect | Measured: a scratch module on `go 1.25` importing only `otelhttp` resolves `otelhttp v0.71.0` with `otel*/v1.46.0` marked `// indirect`. §9 defines no test that produces or inspects a span, so nothing imports them | If a later task needs a real exporter, one `go get` promotes them; nothing else changes |
-| `golangci-lint` config is **v2 format**, not the v1 shape go-standards §8.5 implies | The installed binary is 2.13.2, which refuses v1 config. Verified with `golangci-lint config verify` against the exact file in Task 1 | `task lint:go` fails at the first run with a config error |
-| No `goleak` and no fuzz targets (go-standards §8.6) | The client starts no goroutines of its own — `httpretry` uses `time.NewTimer` and `context`, both synchronous within `RoundTrip` — and the only decoder reading untrusted bytes is `encoding/json`, which is already fuzzed upstream | Goroutine leaks in the transport would go uncaught; the port is a straight copy of code already running in DRAS |
+| ~~`golangci-lint` config is stock v2 with six linters~~ **Superseded 2026-09-30:** the config is go-tricorder's baseline, loaded by `bin/custom-gcl` | The user: "go-standards.md is the standard, follow it." §8.5 names this config; the stock six-linter file let 81 findings through | A finding the baseline reports is fixed in code, never by editing the config |
+| No `goleak` (go-standards §8.6). ~~No fuzz targets~~ **withdrawn 2026-09-30:** Task 4 adds `FuzzDecodeMetadata` | §8.6 scopes `goleak` to packages that start goroutines, and this module starts none — `httpretry` uses `time.NewTimer` and `context`, both synchronous within `RoundTrip`. §8.6 scopes fuzzing to decoders of untrusted bytes, which `decodeMetadata` is | Goroutine leaks in the transport would go uncaught; the port is code already running in DRAS |
 | `Timeout` is applied as `PerAttemptTimeout` and the retry transport's `InitialBackoff`/`MaxBackoff` are fixed at 1 s / 30 s, not configurable | One policy, one caller (§6.1). YAGNI: no present consumer sets them | A consumer wanting a different backoff must fork; none does |
-| The contract fixture is **committed**, not generated at test time | `test:go` must not depend on `test:py` having run; the taskfile's aggregate does not order them for that purpose | A field renamed in `model.py` without regenerating the fixture fails the Python half — which is exactly the gate |
+| The contract fixture is **committed**, not generated at test time | `go:test` must not depend on `py:test` having run; the taskfile's aggregate does not order them for that purpose | A field renamed in `model.py` without regenerating the fixture fails the Python half — which is exactly the gate |
 | Transport errors keep their inner error, so a `*net.OpError` underneath may name `host:port`. Only the request URL is stripped | The design cites Stormglass's scrubber as precedent, but that scrubber **discards the inner error entirely** (`proxy.go:239-249` returns a fixed string). Stormglass is an app proxying to end users; this is a library, and destroying the chain would take `errors.Is(err, context.DeadlineExceeded)` and every other transport predicate away from both consumers. The thing the design actually asks to remove — the URL with its path and query — is removed | A consumer that logs client errors verbatim may record the sidecar's host and port. Neither consumer exposes those logs publicly, and Stormglass's own scrubber still runs on its side |
 | `defaultBaseTransport` sets `MaxIdleConnsPerHost = 10`, `MaxConnsPerHost = 25`, `DialContext` at 5s and `TLSHandshakeTimeout` at 5s, beyond design §6.3's `Clone()` + TLS 1.3 | §6.3 names the TLS floor and the pool-sharing problem but not the numbers; these are go-standards §15.1's. `ResponseHeaderTimeout` is the one §15.1 field that conflicts with a 10-16s render, and it alone is left at zero | `MaxConnsPerHost = 25` caps concurrency against one service. A consumer firing more than 25 concurrent scans would queue client-side — but the service has no render coalescing and `.claude/CLAUDE.md` already says not to fire parallel requests at one site |
 | `DefaultTimeout`'s application to a zero `Config.Timeout` is asserted as a **constant**, not behaviourally | The branch is `if perAttempt <= 0 { perAttempt = DefaultTimeout }`. Discriminating its outcome — a 60s per-attempt deadline — from the mutation that deletes it — `PerAttemptTimeout: 0`, which `httpretry` reads as *no* deadline — requires a test that runs for 60 seconds. `TestTimeout_BoundsEachAttemptRatherThanTheCall` proves the value flows from `Config.Timeout` into `PerAttemptTimeout`; the constant assertion pins the number. Inventing a test that passes under both readings would be worse than admitting the gap | If the defaulting branch were deleted, a caller leaving `Timeout` zero would get no per-attempt deadline at all, and one hung connection would hang the call until the caller's own context fired |
@@ -69,18 +137,18 @@ Copied from the spec and from the repo's `.claude/CLAUDE.md`. Every task's requi
 Applies to every task; no task repeats it.
 
 - **`task test` goes red mid-task** and the failure is in code this task wrote: fix forward. If the failure is in a test this task did not touch, the task has broken something out of scope — `git restore` the working tree to the task's starting commit and re-approach.
-- **`task lint` fails:** fix forward. `task fmt` is safe to run. `golangci-lint run --fix` is **not** — it may rewrite code this plan specifies verbatim.
+- **`task lint` fails:** fix forward. `task fmt` is safe to run. `bin/custom-gcl run --fix` is **not** — it may rewrite code this plan specifies verbatim.
 - **A step's `Expected:` does not match and the step has no stated branch for that outcome:** stop and report `BLOCKED` with the actual output. Do not improvise.
 - **`go mod tidy` cannot reach the module proxy** (Task 7): report `BLOCKED`. Do not vendor, do not hand-write `go.sum`, do not drop `otelhttp` and ship an un-instrumented transport.
 - **Docker is unreachable** (Task 11 only): `docker info` fails → commit the task's code and report `PAUSED — Docker unavailable`. Never install or start a daemon, and never mark Task 11 complete without `task smoke` having run: it is the only thing that proves the client works against real data.
-- **The DRAS source repository is missing or changed** (Task 6 only): report `BLOCKED`. Task 6's Step 1 is the copy and Step 2 is the taskfile widening, in that order, so a failure here has edited nothing. Do not write the retry transport from scratch — the port's value is that it stays diffable against the original.
+- **The DRAS source repository is missing or changed** (Task 6 only): report `BLOCKED`. Task 6's Step 1 is the copy and Step 2 is the `.taskfiles/go.yml` widening, in that order, so a failure here has edited nothing. Do not write the retry transport from scratch — the port's value is that its behaviour and its tests come from code already running in DRAS.
 - **`task smoke` exceeds a foreground command's limit** (Task 11): run it detached and poll its log, as that step specifies. A timed-out foreground call is not a smoke-test failure.
-- **Task 1's taskfile split breaks the Python leg:** `git checkout HEAD -- taskfile.yml` restores it; nothing else in that task touches an existing file except `.dockerignore`.
+- **Task 1's taskfile split breaks the Python leg:** `git checkout HEAD -- taskfile.yml` restores it; nothing else in that task touches an existing file except `.dockerignore` and `.gitignore`, which are only appended to.
 - **Every task ends in a commit.** A task that cannot reach its commit leaves the worktree dirty.
 
 ## Baseline
 
-`task test:py` is green at the branch point with **370 tests, 0 warnings** (`task test` on `main` at `a7e1879`). Every task's Python expectation is "370 passed" until Task 10, which adds one.
+`task py:test` is green at the branch point with **370 tests, 0 warnings** (`task test` on `main` at `a7e1879`). Every task's Python expectation is "370 passed" until Task 10, which adds one.
 
 Go test counts by task, cumulative, counted from the `func Test` declarations in this document:
 
@@ -98,7 +166,7 @@ Go test counts by task, cumulative, counted from the `func Test` declarations in
 | 10 | 1 (+1 Python) | 53 |
 | 11 | 0 (1 more behind `//go:build integration`, so 54 declared, 53 run) | 53 |
 
-A *lower* count than the table is a stop; a higher one should be explained in the report.
+A *lower* count than the table is a stop; a higher one should be explained in the report. Count with `grep -c '^--- PASS: Test'`: Task 4's `FuzzDecodeMetadata` and Task 7's `ExampleClient_GeoJSON` print their own `--- PASS:` lines and are not in this table.
 
 ---
 
@@ -107,40 +175,47 @@ A *lower* count than the table is a stop; a higher one should be explained in th
 | File | Responsibility |
 |---|---|
 | `go.mod`, `go.sum` | The module, `go 1.25`, one direct dependency |
-| `.golangci.yml` | v2 linter config, go-standards §8.5's set |
+| `.golangci.yml`, `.custom-gcl.yml` | go-tricorder's baseline config, and the recipe that builds `bin/custom-gcl` to load it |
+| `.taskfiles/go.yml` | The Go leg: `GO_PKGS`, `go:lint`, `go:test`, `go:fmt`, `go:ci` |
 | `sites.go`, `sites_test.go` | `package radar`: the embed, the table, `NearestSite`, `IsValidSite` |
-| `client/errors.go` | The six sentinels, `APIError`, the code→sentinel map |
-| `client/metadata.go` | `Metadata` and the one decoder both encodings use |
-| `client/options.go` | `Source`, `Encoding`, the two option interfaces, nine `WithX` |
-| `client/client.go` | `Config`, `New`, the transport stack, `PNG`, `GeoJSON`, `Scan`, response decoding |
-| `client/sites.go` | Two one-line re-exports of the root package |
-| `client/testdata/badopts/` | A package that must NOT compile; drives §9.5's `go vet` assertion |
-| `client/client_integration_test.go` | `//go:build integration`; the `smoke:client` leg (go-standards §8.1's suffix) |
+| `radarclient/errors.go` | The six sentinels, `APIError`, `sentinelFor` |
+| `radarclient/metadata.go` | `Metadata` and the one decoder both encodings use |
+| `radarclient/options.go` | `Source`, `Encoding`, the two option interfaces, the three concrete option types, eight `WithX` |
+| `radarclient/fuzz_test.go`, `radarclient/example_test.go` | `FuzzDecodeMetadata` (go-standards §8.6) and `ExampleClient_GeoJSON` (§8.1) |
+| `radarclient/client.go` | `Config`, `New`, the transport stack, `PNG`, `GeoJSON`, `Scan`, response decoding |
+| `radarclient/sites.go` | Three one-line re-exports of the root package |
+| `radarclient/testdata/badopts/` | A package that must NOT compile; drives §9.5's `go vet` assertion |
+| `radarclient/client_integration_test.go` | `//go:build integration`; the `smoke:client` leg (go-standards §8.1's suffix) |
 | `internal/httpretry/transport.go` | The ported transport with the per-status attempt table |
-| `taskfile.yml` | `:py` / `:go` leaves plus aggregates; `smoke:client` |
+| `taskfile.yml` | `py:` leaves, the `go:` include, the aggregates, `ci`; `smoke:client` |
 | `service/tests/fixtures/metadata_envelope.json` | The committed contract fixture |
 | `service/tests/test_metadata_contract.py` | The Python half of the contract test |
 
 ---
 
-### Task 1: The module, the embed, and the two-language taskfile
+### Task 1: The module, the embed, the lint gate, and the two-language taskfile
 
-**Kind:** rewrite — Step 9 replaces `taskfile.yml`'s four gate tasks wholesale. `.dockerignore` is appended to. Everything else is new.
+**Kind:** rewrite — Step 10 replaces `taskfile.yml`'s four gate tasks wholesale. `.dockerignore` and `.gitignore` are appended to. Everything else is new.
+
+*Rewritten 2026-09-30 by the conformance amendment: the lint gate is go-tricorder's baseline through `bin/custom-gcl`, the Go tasks live in `.taskfiles/go.yml`, and the client package directory is `radarclient/`.*
 
 **Files:**
 - Create: `go.mod`
-- Create: `.golangci.yml`
+- Create: `.custom-gcl.yml`
+- Create: `.golangci.yml` (a copy of go-tricorder's baseline, one line changed)
+- Create: `.taskfiles/go.yml`
 - Create: `sites.go`
-- Create: `client/doc.go`
+- Create: `radarclient/doc.go`
 - Test: `sites_test.go`
-- Modify: `taskfile.yml` (the `test`, `lint`, `fmt`, `sync` tasks)
+- Modify: `taskfile.yml` (the `test`, `lint`, `fmt`, `sync` tasks; a new `includes:` block; a new `ci` task)
 - Modify: `.dockerignore`
+- Modify: `.gitignore`
 
-**Files: Modify:** `taskfile.yml`, `.dockerignore`
+**Files: Modify:** `taskfile.yml`, `.dockerignore`, `.gitignore`
 
 **Interfaces:**
 - Consumes: nothing.
-- Produces: module path `github.com/jacaudi/radar`; `package radar` at the repository root with an unexported `loadSites() siteTable` (a `sync.OnceValue`) and the unexported types `site{Code, ICAO string; Lat, Lon float64}` and `siteTable{ordered []site; index map[string]site}`; and `package radarclient` in `client/`, holding only its package comment. Task 2 adds the distance helper, the normalizer and the exported lookups. `task test:go`, `task lint:go`, `task fmt:go` and the variable `GO_PKGS` become available to every later task.
+- Produces: module path `github.com/jacaudi/radar`; `package radar` at the repository root with an unexported `loadSites` (a `sync.OnceValue` returning `siteTable`), the unexported `mustParseSites(raw []byte) siteTable` it calls, and the unexported types `site{Code, ICAO string; Lat, Lon float64}` and `siteTable{ordered []site; index map[string]site}`; and `package radarclient` in `radarclient/`, holding only its package comment. Task 2 adds the distance helper, the normalizer and the exported lookups. `task go:test`, `task go:lint`, `task go:fmt`, `task go:fmt:check`, `task go:tidy:check`, `task go:vuln`, `task go:ci`, `task ci` and the variables `GO_PKGS` / `GO_FMT_PATHS` (in `.taskfiles/go.yml`) become available to every later task.
 
 - [ ] **Step 1: Create the module file**
 
@@ -152,35 +227,125 @@ module github.com/jacaudi/radar
 go 1.25
 ```
 
-- [ ] **Step 2: Create the linter config**
+- [ ] **Step 2: Create the lint gate's two config files**
 
-Create `.golangci.yml` with exactly this content. It is golangci-lint **v2** format; the installed binary (2.13.2) rejects v1 config.
+go-standards §8.5: the linter is `golangci-lint` built with the go-tricorder plugin. The stock binary cannot load the baseline config (`plugin "tricorder" not found`).
+
+Create `.custom-gcl.yml` with exactly this content:
 
 ```yaml
-version: "2"
-
-# go-standards §8.5's minimum set, enabled explicitly rather than inherited
-# from a default group, so that adding a linter is a visible edit.
-linters:
-  default: none
-  enable:
-    - errcheck
-    - gocritic
-    - gosec
-    - govet
-    - staticcheck
-    - unused
-
-formatters:
-  enable:
-    - gofmt
-    - goimports
+# Builds bin/custom-gcl: golangci-lint with the go-tricorder plugin (go-standards §8.5).
+# `path:` points at a local go-tricorder checkout because the module is not published yet;
+# replace that line with `version: v0.1.0` once it is (go-tricorder README, Quick Start).
+# Keep `version:` in step with go-tricorder's pins.
+version: v2.14.0
+name: custom-gcl
+destination: ./bin
+plugins:
+  - module: github.com/jacaudi/go-tricorder
+    import: github.com/jacaudi/go-tricorder/plugin
+    path: /Users/acaudill/Projects/github/go-tricorder
 ```
 
-- [ ] **Step 3: Verify the linter config parses**
+Then create `.golangci.yml` by copying the baseline and pointing goimports at this module. Both commands, from the worktree root:
 
-Run: `golangci-lint config verify`
-Expected: exit 0, no output. (If it prints a schema error, the binary is v1 — report BLOCKED rather than downgrading the config.)
+```bash
+cp /Users/acaudill/Projects/github/go-tricorder/config/golangci.yml .golangci.yml
+perl -pi -e 's#^(\s+- )github\.com/jacaudi/go-tricorder$#${1}github.com/jacaudi/radar#' .golangci.yml
+```
+
+Run: `rtk proxy sh -c "diff /Users/acaudill/Projects/github/go-tricorder/config/golangci.yml .golangci.yml"`
+Expected: exactly one changed line, under `formatters.settings.goimports.local-prefixes` — `- github.com/jacaudi/go-tricorder` became `- github.com/jacaudi/radar`. `diff` exits 1 when files differ; that is the expected exit here. Any other difference means the copy was edited by hand: redo it.
+
+If `/Users/acaudill/Projects/github/go-tricorder/config/golangci.yml` does not exist, report BLOCKED. Do not write a linter config from memory.
+
+- [ ] **Step 3: Create the Go taskfile**
+
+Create `.taskfiles/go.yml` with exactly this content:
+
+```yaml
+# Go module — checks fail on drift, never fix it. From the github-actions-align template, with
+# two deliberate deviations: lint and fmt run through bin/custom-gcl (golangci-lint built with
+# the go-tricorder plugin, go-standards §8.5), and every command names its packages explicitly.
+version: '3'
+
+vars:
+  # Explicit, never ./... — task smoke runs npm install under tools/viewer/ and the Go tool
+  # would walk node_modules/ from the repository root.
+  #
+  # `go vet`/`go test` HARD-FAIL on a pattern whose directory does not exist
+  # ("lstat ./internal/: no such file or directory", exit 1) — unlike a directory that merely
+  # holds no .go files, which is a warning and exit 0. So this list names only what exists;
+  # Task 6 widens it when it creates internal/.
+  GO_PKGS: ". ./radarclient/..."
+  # The same set as files and directories, for the formatter. Widened alongside GO_PKGS.
+  GO_FMT_PATHS: "*.go radarclient"
+
+tasks:
+  ci:
+    desc: All Go checks
+    cmds:
+      - task: fmt:check
+      - task: tidy:check
+      - task: lint
+      - task: vuln
+      - task: test
+
+  gcl:build:
+    desc: Build bin/custom-gcl (golangci-lint + tricorder) when .custom-gcl.yml changes
+    sources:
+      - .custom-gcl.yml
+    generates:
+      - bin/custom-gcl
+    cmds:
+      # Clones golangci-lint over the network; sources/generates skip it when nothing changed.
+      # After pulling go-tricorder, delete bin/custom-gcl to force a rebuild.
+      - golangci-lint custom
+
+  lint:
+    desc: golangci-lint with the tricorder plugin
+    deps: [gcl:build]
+    cmds:
+      - bin/custom-gcl run {{.GO_PKGS}}
+
+  fmt:
+    desc: Format Go sources
+    deps: [gcl:build]
+    cmds:
+      - bin/custom-gcl fmt {{.GO_FMT_PATHS}}
+
+  fmt:check:
+    desc: Fail if sources are unformatted
+    deps: [gcl:build]
+    cmds:
+      - bin/custom-gcl fmt --diff {{.GO_FMT_PATHS}}
+
+  tidy:check:
+    desc: Fail if go.mod/go.sum are not tidy
+    cmds:
+      - go mod tidy -diff   # -diff exits non-zero; a bare `tidy` MUTATES go.mod in CI
+
+  vuln:
+    desc: Scan dependencies for known vulnerabilities
+    cmds:
+      - |
+        set -eu
+        command -v govulncheck >/dev/null \
+          || { echo "govulncheck not installed: go install golang.org/x/vuln/cmd/govulncheck@latest" >&2; exit 1; }
+        govulncheck {{.GO_PKGS}}
+
+  test:
+    desc: Run tests with the race detector
+    env:
+      CGO_ENABLED: '1'
+    cmds:
+      - go test -race {{.GO_PKGS}}
+
+  sync:
+    desc: Download Go module dependencies
+    cmds:
+      - go mod download
+```
 
 - [ ] **Step 4: Write the failing test**
 
@@ -193,7 +358,7 @@ import "testing"
 
 // The table is compile-time embedded content, so a load failure is
 // unreachable for any consumer of a build that passed this test. That is
-// what makes the panic in loadSites acceptable (design §8).
+// what makes the panic in mustParseSites acceptable (design §8).
 func TestLoadSites_Has163Entries(t *testing.T) {
 	tbl := loadSites()
 	if got := len(tbl.ordered); got != 163 {
@@ -232,9 +397,9 @@ Create `sites.go`:
 // independent. sites.json must stay at the root because
 // service/pyproject.toml:37-38 force-includes it from there into the Python
 // wheel; and //go:embed cannot reach a parent directory ("Patterns may not
-// contain '.' or '..'"), so a client/ package cannot embed it. package
-// radarclient in client/ imports this package and re-exports NearestSite and
-// IsValidSite, so a consumer still imports exactly one package.
+// contain '.' or '..'"), so a radarclient/ package cannot embed it. package
+// radarclient in radarclient/ imports this package and re-exports NearestSite
+// and IsValidSite, so a consumer still imports exactly one package.
 package radar
 
 import (
@@ -264,18 +429,26 @@ type siteTable struct {
 	index   map[string]site
 }
 
-// loadSites parses the embedded table once.
+// loadSites parses the embedded table once, on first use. sync.OnceValue
+// re-panics on every subsequent call if the parse panicked, which is the
+// correct behaviour here.
+//
+//nolint:gochecknoglobals // memoizes an immutable lookup table; a pure var expression (go-standards §5.4)
+var loadSites = sync.OnceValue(func() siteTable { return mustParseSites(sitesJSON) })
+
+// mustParseSites parses the embedded table and indexes it under both
+// identifier forms.
 //
 // It panics on a malformed or empty table, deliberately. IsValidSite and
 // NearestSite have no error channel, so a load failure can only be a panic or
 // silence, and silence is what the Python counterpart explicitly refuses
-// (sites.py:57-58 raises ValueError("sites.json is empty")). Because the file
-// is compile-time embedded content, the panic is unreachable for any consumer
-// of a build whose tests ran. sync.OnceValue re-panics on every subsequent
-// call, which is the correct behaviour here.
-var loadSites = sync.OnceValue(func() siteTable {
+// (sites.py:57-58 raises ValueError("sites.json is empty")). The input is
+// compile-time embedded content, which is the case go-standards §4.5 reserves
+// Must functions for; the panic is unreachable for any consumer of a build
+// whose tests ran.
+func mustParseSites(raw []byte) siteTable {
 	var rows []site
-	if err := json.Unmarshal(sitesJSON, &rows); err != nil {
+	if err := json.Unmarshal(raw, &rows); err != nil {
 		panic(fmt.Sprintf("radar: parse embedded sites.json: %v", err))
 	}
 	if len(rows) == 0 {
@@ -287,26 +460,26 @@ var loadSites = sync.OnceValue(func() siteTable {
 		index[r.ICAO] = r
 	}
 	return siteTable{ordered: rows, index: index}
-})
+}
 ```
 
 The distance helper, the normalizer and `earthRadiusKM` are NOT written here:
-they have no caller until Task 2, and `staticcheck`'s `unused` would flag all
-three (the const cascades off the unreachable function), making this task
-commit against a red `task lint:go`. They arrive with their first callers.
+they have no caller until Task 2, and `unused` would flag all three, making
+this task commit against a red `task go:lint`. They arrive with their first
+callers.
 
 - [ ] **Step 7: Run the test to verify it passes**
 
-Run: `go test .`
+Run: `go test -race .`
 Expected: `ok  	github.com/jacaudi/radar` and 2 tests pass under `go test -v .`
 
 - [ ] **Step 8: Create the client package directory**
 
-`git` cannot commit an empty directory, and `./client/...` does not resolve
+`git` cannot commit an empty directory, and `./radarclient/...` does not resolve
 without one, so the package gets its doc file now — which is where a package
-comment belongs anyway.
+comment belongs anyway (go-standards §11.2).
 
-Create `client/doc.go`:
+Create `radarclient/doc.go`:
 
 ```go
 // Package radarclient is a Go client for the radar service's v1 wire
@@ -318,49 +491,56 @@ Create `client/doc.go`:
 package radarclient
 ```
 
-- [ ] **Step 9: Split the taskfile**
+- [ ] **Step 9: Ignore the built linter binary**
 
-Edit `taskfile.yml`. Add one variable to the existing `vars:` block, directly under `SITE: KSGF`:
+Edit `.gitignore`, appending:
 
-```yaml
-  # Explicit, never ./... — task smoke runs npm install under tools/viewer/
-  # and the Go tool would walk node_modules/ from the repository root.
-  #
-  # `go vet`/`go test` HARD-FAIL on a pattern whose directory does not exist
-  # ("lstat ./internal/: no such file or directory", exit 1) — unlike a
-  # directory that merely holds no .go files, which is a warning and exit 0.
-  # So this list names only what exists; Task 6 widens it when it creates
-  # internal/.
-  GO_PKGS: ". ./client/..."
+```
+# Go: the custom golangci-lint binary built by `task go:gcl:build`, and
+# task's checksum cache for its sources/generates check.
+/bin/
+.task/
 ```
 
-Then replace the whole `test:`, `lint:`, `fmt:` and `sync:` task blocks (they currently occupy `taskfile.yml:18` through `taskfile.yml:49`; delete those blocks by name, not by line number, and leave the blank line before `build:`) with:
+- [ ] **Step 10: Split the taskfile**
+
+Edit `taskfile.yml`. Insert this block between the `vars:` block (which ends with `SITE: KSGF`) and `tasks:`, with one blank line on each side:
 
 ```yaml
+includes:
+  go:
+    taskfile: .taskfiles/go.yml
+```
+
+Then replace the whole `test:`, `lint:`, `fmt:` and `sync:` task blocks (the four blocks between `default:` and `build:`; delete them by name, not by line number, and leave the blank line before `build:`) with:
+
+```yaml
+  ci:
+    desc: Everything CI runs, both languages. Run this before merging.
+    cmds:
+      - task: py:lint
+      - task: py:test
+      - task: go:ci
+
   test:
     desc: Run both test suites — half the merge gate
     cmds:
-      - task: test:py
-      - task: test:go
+      - task: py:test
+      - task: go:test
 
-  test:py:
+  py:test:
     desc: Run the Python test suite
     dir: "{{.SERVICE_DIR}}"
     cmds:
       - uv run pytest -v
 
-  test:go:
-    desc: Run the Go test suite
-    cmds:
-      - go test {{.GO_PKGS}}
-
   lint:
     desc: Lint and type-check both languages — the other half of the merge gate
     cmds:
-      - task: lint:py
-      - task: lint:go
+      - task: py:lint
+      - task: go:lint
 
-  lint:py:
+  py:lint:
     desc: Lint and type-check the Python service
     dir: "{{.SERVICE_DIR}}"
     cmds:
@@ -372,23 +552,13 @@ Then replace the whole `test:`, `lint:`, `fmt:` and `sync:` task blocks (they cu
       - uv run ruff check ../tools
       - uv run ruff format --check ../tools
 
-  lint:go:
-    desc: Vet and lint the Go module
-    cmds:
-      - go vet {{.GO_PKGS}}
-      # The integration test is behind //go:build integration, so the run
-      # above never compiles it. Without this line a regression in it is
-      # invisible until task smoke runs, ~20 minutes later.
-      - go vet -tags integration {{.GO_PKGS}}
-      - golangci-lint run {{.GO_PKGS}}
-
   fmt:
     desc: Format both languages
     cmds:
-      - task: fmt:py
-      - task: fmt:go
+      - task: py:fmt
+      - task: go:fmt
 
-  fmt:py:
+  py:fmt:
     desc: Format the Python service
     dir: "{{.SERVICE_DIR}}"
     cmds:
@@ -397,55 +567,54 @@ Then replace the whole `test:`, `lint:`, `fmt:` and `sync:` task blocks (they cu
       - uv run ruff format ../tools
       - uv run ruff check --fix ../tools
 
-  fmt:go:
-    desc: Format the Go module
-    # Explicit paths, not "." — goimports recurses, and "." would reach
-    # tools/viewer/node_modules. Widened alongside GO_PKGS in Task 6.
-    cmds:
-      - goimports -w *.go client
-
   sync:
     desc: Install/refresh dependencies for both languages
     cmds:
-      - task: sync:py
-      - task: sync:go
+      - task: py:sync
+      - task: go:sync
 
-  sync:py:
+  py:sync:
     desc: Install/refresh Python dependencies
     dir: "{{.SERVICE_DIR}}"
     cmds:
       - uv sync
-
-  sync:go:
-    desc: Download Go module dependencies
-    cmds:
-      - go mod download
 ```
 
-- [ ] **Step 10: Verify the Python leg is unchanged and the Go leg runs**
+The Python leaves are byte-for-byte today's commands; only their names changed. `build`, every `smoke*` task and `viewer` are untouched.
 
-Run: `task test:go`
+- [ ] **Step 11: Verify the Go leg**
+
+Run: `task go:lint`
+Expected: the first run builds the linter — a line `task: [go:gcl:build] golangci-lint custom`, about 10-15 seconds, network required — and then `0 issues.` with exit 0. If the build cannot reach the network, report BLOCKED; do not fall back to the stock `golangci-lint`. If a finding is reported, fix the code, never the config.
+
+Run: `task go:test`
 Expected: exit 0, two lines:
 
 ```
-ok  	github.com/jacaudi/radar	0.2s
-?   	github.com/jacaudi/radar/client	[no test files]
+ok  	github.com/jacaudi/radar	1.2s
+?   	github.com/jacaudi/radar/radarclient	[no test files]
 ```
 
-`client/doc.go` is a real `.go` file, so `./client/...` matches a package that simply has no tests — `[no test files]`, not a "matched no packages" warning. If instead you see `lstat ./client/: no such file or directory`, Step 8 was skipped.
+`radarclient/doc.go` is a real `.go` file, so `./radarclient/...` matches a package that simply has no tests — `[no test files]`, not a "matched no packages" warning. If instead you see `lstat ./radarclient/: no such file or directory`, Step 8 was skipped.
 
-Run: `task test:py`
+Run: `task go:fmt:check`
+Expected: exit 0, no diff printed.
+
+Run: `task go:tidy:check`
+Expected: exit 0, no diff printed.
+
+Run: `task go:vuln`
+Expected: `No vulnerabilities found.`
+
+- [ ] **Step 12: Verify the Python leg is unchanged**
+
+Run: `task py:test`
 Expected: `370 passed` with 0 warnings.
 
-- [ ] **Step 11: Verify lint**
-
-Run: `task lint:go`
-Expected: exit 0, no findings. If `unused` fires, a helper was written before its caller — move it to Task 2.
-
-Run: `task lint:py`
+Run: `task py:lint`
 Expected: clean, exit 0.
 
-- [ ] **Step 12: Exclude Go sources from the Python image context**
+- [ ] **Step 13: Exclude Go sources from the Python image context**
 
 Edit `.dockerignore`, appending:
 
@@ -456,16 +625,28 @@ Edit `.dockerignore`, appending:
 go.mod
 go.sum
 *.go
-client/
+radarclient/
 internal/
 .golangci.yml
+.custom-gcl.yml
+.taskfiles/
+.task/
+bin/
 ```
 
-- [ ] **Step 13: Commit**
+- [ ] **Step 14: Run the whole gate once**
+
+Run: `task ci`
+Expected: exit 0 — `py:lint` clean, `370 passed`, then `go:ci`'s five checks in order (`fmt:check`, `tidy:check`, `lint` with `0 issues.`, `vuln` with `No vulnerabilities found.`, `test` with the two lines from Step 11).
+
+Run: `git status --short`
+Expected: `bin/` and `.task/` do **not** appear — Step 9 ignored them.
+
+- [ ] **Step 15: Commit**
 
 ```bash
-git add go.mod .golangci.yml sites.go sites_test.go client/doc.go taskfile.yml .dockerignore
-git commit -m "feat(client): module skeleton, the embedded site table, and a two-language taskfile"
+git add go.mod .custom-gcl.yml .golangci.yml .taskfiles/go.yml sites.go sites_test.go radarclient/doc.go taskfile.yml .dockerignore .gitignore
+git commit -m "feat(client): module skeleton, the embedded site table, the go-tricorder lint gate, and a two-language taskfile"
 ```
 
 ---
@@ -614,7 +795,7 @@ import (
 )
 ```
 
-Then append to `sites.go`:
+Then append to `sites.go`, leaving one blank line after the file's existing final `}` (gofmt requires it):
 
 ```go
 // earthRadiusKM matches sites.py:19. Only relative ordering matters for
@@ -699,7 +880,7 @@ Expected: PASS, 7 tests: `TestLoadSites_Has163Entries`, `TestLoadSites_IndexesBo
 
 - [ ] **Step 5: Verify lint**
 
-Run: `task lint:go`
+Run: `task go:lint`
 Expected: exit 0, no findings. `earthRadiusKM`, `haversineKM` and `NormalizeSite` arrived in this task together with their first callers, so `unused` has nothing to report at any commit.
 
 - [ ] **Step 6: Commit**
@@ -716,16 +897,16 @@ git commit -m "feat(client): NearestSite and IsValidSite over the embedded table
 **Kind:** additive
 
 **Files:**
-- Create: `client/errors.go`
-- Test: `client/errors_test.go`
+- Create: `radarclient/errors.go`
+- Test: `radarclient/errors_test.go`
 
 **Interfaces:**
-- Consumes: `package radarclient`, created by Task 1's `client/doc.go`, which carries the package comment. Do not add a second package comment here.
-- Produces: the six sentinels `ErrUnknownSite`, `ErrNoRecentScan`, `ErrDecodeFailed`, `ErrUnsupported`, `ErrQueueFull`, `ErrInternal`; `type APIError struct{ Code string; Detail string; Status int }` with `Error() string` and `Unwrap() error` on the pointer receiver; and the unexported `sentinelForCode map[string]error`. Task 7 constructs `*APIError` on every non-2xx and on the local unknown-site guard.
+- Consumes: `package radarclient`, created by Task 1's `radarclient/doc.go`, which carries the package comment. Do not add a second package comment here.
+- Produces: the six sentinels `ErrUnknownSite`, `ErrNoRecentScan`, `ErrDecodeFailed`, `ErrUnsupported`, `ErrQueueFull`, `ErrInternal`; `type APIError struct{ Code string; Detail string; Status int }` with `Error() string` and `Unwrap() error` on the pointer receiver; and the unexported `sentinelFor(code string) error`, a `switch` whose default is `ErrInternal`. Task 7 constructs `*APIError` on every non-2xx and on the local unknown-site guard.
 
 - [ ] **Step 1: Write the failing tests**
 
-Create `client/errors_test.go`:
+Create `radarclient/errors_test.go`:
 
 ```go
 package radarclient
@@ -802,20 +983,17 @@ func TestSentinels_AreMutuallyDistinct(t *testing.T) {
 			}
 		}
 	}
-	if got, want := len(sentinelForCode), 6; got != want {
-		t.Errorf("len(sentinelForCode) = %d, want %d (the closed set)", got, want)
-	}
 }
 ```
 
 - [ ] **Step 2: Run the tests to verify they fail**
 
-Run: `go test ./client/...`
+Run: `go test ./radarclient/...`
 Expected: FAIL — `undefined: APIError`, `undefined: ErrQueueFull`, and the rest.
 
 - [ ] **Step 3: Write the implementation**
 
-Create `client/errors.go`:
+Create `radarclient/errors.go`:
 
 ```go
 package radarclient
@@ -837,16 +1015,24 @@ var (
 	ErrInternal     = errors.New("internal error")
 )
 
-// sentinelForCode maps the wire's error code onto its sentinel. It mirrors
-// errors.py:22-31 and is closed: a code not in here unwraps to ErrInternal
+// sentinelFor maps the wire error code onto its sentinel. It mirrors
+// errors.py:22-31 and is closed: a code outside the set maps to ErrInternal
 // rather than becoming a seventh sentinel invented at runtime.
-var sentinelForCode = map[string]error{
-	"unknown_site":   ErrUnknownSite,
-	"unsupported":    ErrUnsupported,
-	"no_recent_scan": ErrNoRecentScan,
-	"decode_failed":  ErrDecodeFailed,
-	"queue_full":     ErrQueueFull,
-	"internal":       ErrInternal,
+func sentinelFor(code string) error {
+	switch code {
+	case "unknown_site":
+		return ErrUnknownSite
+	case "unsupported":
+		return ErrUnsupported
+	case "no_recent_scan":
+		return ErrNoRecentScan
+	case "decode_failed":
+		return ErrDecodeFailed
+	case "queue_full":
+		return ErrQueueFull
+	default:
+		return ErrInternal
+	}
 }
 
 // APIError is a structured error the service reported: the {"error", "detail"}
@@ -863,6 +1049,7 @@ type APIError struct {
 	Status int    // the HTTP status it arrived with
 }
 
+// Error renders the code, the status and the detail on one line.
 func (e *APIError) Error() string {
 	return fmt.Sprintf("radar: %s (HTTP %d): %s", e.Code, e.Status, e.Detail)
 }
@@ -870,28 +1057,23 @@ func (e *APIError) Error() string {
 // Unwrap returns the sentinel matching Code, or ErrInternal for a code
 // outside the closed set. It never returns nil: a caller's errors.Is against
 // any sentinel must give a defined answer.
-func (e *APIError) Unwrap() error {
-	if sentinel, ok := sentinelForCode[e.Code]; ok {
-		return sentinel
-	}
-	return ErrInternal
-}
+func (e *APIError) Unwrap() error { return sentinelFor(e.Code) }
 ```
 
 - [ ] **Step 4: Run the tests to verify they pass**
 
-Run: `go test -v ./client/...`
+Run: `go test -v ./radarclient/...`
 Expected: PASS, 4 top-level tests (`TestAPIError_UnwrapsToTheMatchingSentinel` runs 6 subtests).
 
 - [ ] **Step 5: Verify lint**
 
-Run: `task lint:go`
+Run: `task go:lint`
 Expected: exit 0, no findings.
 
 - [ ] **Step 6: Commit**
 
 ```bash
-git add client/errors.go client/errors_test.go
+git add radarclient/errors.go radarclient/errors_test.go
 git commit -m "feat(client): the six sentinels and the structured APIError"
 ```
 
@@ -902,16 +1084,17 @@ git commit -m "feat(client): the six sentinels and the structured APIError"
 **Kind:** additive
 
 **Files:**
-- Create: `client/metadata.go`
-- Test: `client/metadata_test.go`
+- Create: `radarclient/metadata.go`
+- Test: `radarclient/metadata_test.go`
+- Test: `radarclient/fuzz_test.go`
 
 **Interfaces:**
-- Consumes: `package radarclient` (declared by Task 1's `client/doc.go`).
+- Consumes: `package radarclient` (declared by Task 1's `radarclient/doc.go`).
 - Produces: `type Metadata` with the thirteen exported fields listed below, and `func decodeMetadata(raw []byte) (Metadata, error)`. Task 7 calls `decodeMetadata` twice — once on the `X-Radar-Metadata` header's bytes, once on the base64 envelope's `metadata` member. Task 10's contract test calls it on the committed fixture.
 
 - [ ] **Step 1: Write the failing tests**
 
-Create `client/metadata_test.go`:
+Create `radarclient/metadata_test.go`:
 
 ```go
 package radarclient
@@ -1052,12 +1235,12 @@ func TestDecodeMetadata_UnknownFieldsAreIgnored(t *testing.T) {
 
 - [ ] **Step 2: Run the tests to verify they fail**
 
-Run: `go test ./client/...`
+Run: `go test ./radarclient/...`
 Expected: FAIL — `undefined: decodeMetadata`, `undefined: Metadata`.
 
 - [ ] **Step 3: Write the implementation**
 
-Create `client/metadata.go`:
+Create `radarclient/metadata.go`:
 
 ```go
 package radarclient
@@ -1159,18 +1342,67 @@ func decodeMetadata(raw []byte) (Metadata, error) {
 
 - [ ] **Step 4: Run the tests to verify they pass**
 
-Run: `go test -v ./client/...`
+Run: `go test -v ./radarclient/...`
 Expected: PASS, 9 tests total in the package (4 from Task 3, 5 from this one).
+
+- [ ] **Step 4a: Add the fuzz target**
+
+go-standards §8.6: a decoder that reads untrusted bytes gets a `FuzzXxx` seeded from the table-test inputs. `decodeMetadata` reads an envelope straight off the network.
+
+Create `radarclient/fuzz_test.go`:
+
+```go
+package radarclient
+
+import (
+	"testing"
+	"time"
+)
+
+// FuzzDecodeMetadata feeds decodeMetadata arbitrary bytes: it reads an
+// envelope straight off the network, so it must never panic, and whatever it
+// accepts must honour the one invariant callers rely on — ScanTime is UTC.
+// go-standards §8.6.
+func FuzzDecodeMetadata(f *testing.F) {
+	f.Add([]byte(fullEnvelope))
+	f.Add([]byte(`{"scan_time":"2026-09-22T17:04:31+02:00","bbox":null}`))
+	f.Add([]byte(`{"scan_time":"22 Sep 2026 17:04"}`))
+	f.Add([]byte(`{not json`))
+	f.Add([]byte(``))
+	f.Fuzz(func(t *testing.T, raw []byte) {
+		md, err := decodeMetadata(raw)
+		if err != nil {
+			return
+		}
+		if md.ScanTime.Location() != time.UTC {
+			t.Errorf("ScanTime location = %v, want UTC", md.ScanTime.Location())
+		}
+	})
+}
+```
+
+`fullEnvelope` is the constant declared in `radarclient/metadata_test.go` in Step 1.
+
+To see it bite before trusting it: temporarily change `ScanTime: scanTime.UTC(),` in `radarclient/metadata.go` to `ScanTime: scanTime,` and run the seed corpus.
+
+Run: `go test ./radarclient/ -run FuzzDecodeMetadata`
+Expected: FAIL — seed #1 (the `+02:00` envelope) reports `ScanTime location = ..., want UTC`. Then put `ScanTime: scanTime.UTC(),` back by hand — the file is not committed yet, so `git checkout` cannot restore it.
+
+Run: `go test ./radarclient/ -run FuzzDecodeMetadata`
+Expected: `ok`.
+
+Run: `go test ./radarclient/ -run '^$' -fuzz FuzzDecodeMetadata -fuzztime 30s`
+Expected: `PASS` after about 30 seconds, no crasher written. If the fuzzer writes a file under `radarclient/testdata/fuzz/`, it found a real failure: report BLOCKED with the file's contents. Do not delete it.
 
 - [ ] **Step 5: Verify lint**
 
-Run: `task lint:go`
+Run: `task go:lint`
 Expected: exit 0, no findings.
 
 - [ ] **Step 6: Commit**
 
 ```bash
-git add client/metadata.go client/metadata_test.go
+git add radarclient/metadata.go radarclient/metadata_test.go radarclient/fuzz_test.go
 git commit -m "feat(client): the X-Radar-Metadata decoder, shared by both encodings"
 ```
 
@@ -1181,16 +1413,16 @@ git commit -m "feat(client): the X-Radar-Metadata decoder, shared by both encodi
 **Kind:** additive
 
 **Files:**
-- Create: `client/options.go`
-- Test: `client/options_test.go`
+- Create: `radarclient/options.go`
+- Test: `radarclient/options_test.go`
 
 **Interfaces:**
-- Consumes: `package radarclient` (declared by Task 1's `client/doc.go`).
-- Produces: `type Source string` (`SourceL2`, `SourceL3`) and `type Encoding string` (`EncodingRaw`, `EncodingBase64`), both with `String()`; the three interfaces `PNGOption{applyPNG(url.Values)}`, `GeoJSONOption{applyGeoJSON(url.Values)}` and `Option{PNGOption; GeoJSONOption}`; and **eight** constructors covering **nine** wire parameters, because `WithCenter` writes two — `WithSource(Source) Option`, `WithProduct(string) Option`, `WithEncoding(Encoding) Option`, `WithWidth(int) PNGOption`, `WithHeight(int) PNGOption`, `WithRangeKM(float64) PNGOption`, `WithCenter(lat, lon float64) PNGOption`, `WithMinDBZ(float64) GeoJSONOption`. Task 7 calls `applyPNG` / `applyGeoJSON` over a fresh `url.Values`. Task 9's `badopts` package relies on `WithRangeKM` NOT satisfying `GeoJSONOption`.
+- Consumes: `package radarclient` (declared by Task 1's `radarclient/doc.go`).
+- Produces: `type Source string` (`SourceL2`, `SourceL3`) and `type Encoding string` (`EncodingRaw`, `EncodingBase64`), both with `String()`; the two sealed interfaces `PNGOption{applyPNG(url.Values)}` and `GeoJSONOption{applyGeoJSON(url.Values)}`; the three exported struct types `SharedOption` (satisfies both), `PNGOnlyOption` and `GeoJSONOnlyOption`, each holding one unexported func and each a no-op at its zero value; and **eight** constructors covering **nine** wire parameters, because `WithCenter` writes two — `WithSource(Source) SharedOption`, `WithProduct(string) SharedOption`, `WithEncoding(Encoding) SharedOption`, `WithWidth(int) PNGOnlyOption`, `WithHeight(int) PNGOnlyOption`, `WithRangeKM(float64) PNGOnlyOption`, `WithCenter(lat, lon float64) PNGOnlyOption`, `WithMinDBZ(float64) GeoJSONOnlyOption`. The constructors return concrete types because go-standards §12 says to (the baseline's `ireturn`); there is no union `Option` interface. Task 7 calls `applyPNG` / `applyGeoJSON` over a fresh `url.Values`. Task 9's `badopts` package relies on `WithRangeKM` NOT satisfying `GeoJSONOption`.
 
 - [ ] **Step 1: Write the failing tests**
 
-Create `client/options_test.go`:
+Create `radarclient/options_test.go`:
 
 ```go
 package radarclient
@@ -1316,12 +1548,12 @@ func TestOptions_FloatsFormatWithoutTrailingZeros(t *testing.T) {
 
 - [ ] **Step 2: Run the tests to verify they fail**
 
-Run: `go test ./client/...`
+Run: `go test ./radarclient/...`
 Expected: FAIL — `undefined: WithSource`, `undefined: PNGOption`, `undefined: formatFloat`, and the rest.
 
 - [ ] **Step 3: Write the implementation**
 
-Create `client/options.go`:
+Create `radarclient/options.go`:
 
 ```go
 package radarclient
@@ -1337,10 +1569,13 @@ import (
 type Source string
 
 const (
+	// SourceL2 selects Level II volume chunks.
 	SourceL2 Source = "l2"
+	// SourceL3 selects Level III NIDS products.
 	SourceL3 Source = "l3"
 )
 
+// String returns the wire value.
 func (s Source) String() string { return string(s) }
 
 // Encoding is a transport detail: raw returns the payload under its own
@@ -1349,55 +1584,81 @@ func (s Source) String() string { return string(s) }
 type Encoding string
 
 const (
-	EncodingRaw    Encoding = "raw"
+	// EncodingRaw returns the payload under its own media type, with the
+	// metadata envelope in the X-Radar-Metadata header.
+	EncodingRaw Encoding = "raw"
+	// EncodingBase64 wraps the payload and the metadata in one JSON body.
 	EncodingBase64 Encoding = "base64"
 )
 
+// String returns the wire value.
 func (e Encoding) String() string { return string(e) }
 
-// The three option interfaces. Their apply methods are unexported, so the
-// interfaces are sealed: a consumer cannot implement PNGOption in its own
-// package.
+// PNGOption is an option Client.PNG accepts.
 //
-// Two families rather than one because the service rejects a PNG-only
-// parameter on a GeoJSON request AND min_dbz on a PNG request, both with
-// 400 unsupported (service.py:200-218). Two interfaces make that a compile
-// error instead of a network round trip:
+// Its method is unexported, so the interface is sealed: a consumer cannot
+// implement it in its own package.
 //
-//	cannot use radarclient.WithRangeKM(230) (value of interface type PNGOption)
-//	as GeoJSONOption value ... (missing method applyGeoJSON)
-type (
-	PNGOption     interface{ applyPNG(url.Values) }
-	GeoJSONOption interface{ applyGeoJSON(url.Values) }
-	Option        interface {
-		PNGOption
-		GeoJSONOption
-	}
-)
+// There are two option interfaces rather than one because the service rejects
+// a PNG-only parameter on a GeoJSON request AND min_dbz on a PNG request,
+// both with 400 unsupported (service.py:200-218). Two interfaces make that a
+// compile error instead of a network round trip:
+//
+//	cannot use radarclient.WithRangeKM(230) (value of struct type
+//	radarclient.PNGOnlyOption) as radarclient.GeoJSONOption value ...
+//	(missing method applyGeoJSON)
+type PNGOption interface{ applyPNG(q url.Values) }
+
+// GeoJSONOption is an option Client.GeoJSON accepts. It is sealed the same
+// way PNGOption is.
+type GeoJSONOption interface{ applyGeoJSON(q url.Values) }
 
 // Each option writes straight into the request's url.Values. A parameter is
 // in the query string exactly when its option was called, because key
 // presence IS the "was it supplied" fact — there is no parallel struct of
 // fields plus set-flags to keep in step. A tenth parameter is therefore one
 // new constructor and nothing else.
-type (
-	bothOption    func(url.Values)
-	pngOption     func(url.Values)
-	geojsonOption func(url.Values)
-)
+//
+// The constructors return the three concrete types below rather than the
+// interfaces (go-standards §12: accept interfaces, return structs). Their one
+// field is unexported, so a consumer still cannot build an option of its own.
 
-func (f bothOption) applyPNG(q url.Values)        { f(q) }
-func (f bothOption) applyGeoJSON(q url.Values)    { f(q) }
-func (f pngOption) applyPNG(q url.Values)         { f(q) }
-func (f geojsonOption) applyGeoJSON(q url.Values) { f(q) }
+// SharedOption is an option valid for both formats: it satisfies PNGOption
+// and GeoJSONOption. WithSource, WithProduct and WithEncoding return it. The
+// zero value is a no-op.
+type SharedOption struct{ set func(url.Values) }
+
+func (o SharedOption) applyPNG(q url.Values)     { applyOption(o.set, q) }
+func (o SharedOption) applyGeoJSON(q url.Values) { applyOption(o.set, q) }
+
+// PNGOnlyOption is an option valid only for Client.PNG. WithWidth,
+// WithHeight, WithRangeKM and WithCenter return it. The zero value is a
+// no-op.
+type PNGOnlyOption struct{ set func(url.Values) }
+
+func (o PNGOnlyOption) applyPNG(q url.Values) { applyOption(o.set, q) }
+
+// GeoJSONOnlyOption is an option valid only for Client.GeoJSON. WithMinDBZ
+// returns it. The zero value is a no-op.
+type GeoJSONOnlyOption struct{ set func(url.Values) }
+
+func (o GeoJSONOnlyOption) applyGeoJSON(q url.Values) { applyOption(o.set, q) }
+
+// applyOption runs set against q. A nil set is a zero-valued option, which
+// writes nothing.
+func applyOption(set func(url.Values), q url.Values) {
+	if set != nil {
+		set(q)
+	}
+}
 
 // formatFloat renders a float the way the wire wants it: 230, not
 // 230.000000.
 func formatFloat(v float64) string { return strconv.FormatFloat(v, 'f', -1, 64) }
 
 // WithSource selects the data source. Unset means the service's default.
-func WithSource(s Source) Option {
-	return bothOption(func(q url.Values) { q.Set("source", string(s)) })
+func WithSource(s Source) SharedOption {
+	return SharedOption{set: func(q url.Values) { q.Set("source", string(s)) }}
 }
 
 // WithProduct names the product to serve. The vocabulary is source-specific
@@ -1407,74 +1668,74 @@ func WithSource(s Source) Option {
 //
 // The empty string is a no-op: the service already treats an empty product
 // as unset (service.py:119).
-func WithProduct(p string) Option {
-	return bothOption(func(q url.Values) {
+func WithProduct(p string) SharedOption {
+	return SharedOption{set: func(q url.Values) {
 		if p == "" {
 			return
 		}
 		q.Set("product", p)
-	})
+	}}
 }
 
 // WithEncoding selects the response encoding. Unset means the service's
 // default of raw (app.py:188).
-func WithEncoding(e Encoding) Option {
-	return bothOption(func(q url.Values) { q.Set("encoding", string(e)) })
+func WithEncoding(e Encoding) SharedOption {
+	return SharedOption{set: func(q url.Values) { q.Set("encoding", string(e)) }}
 }
 
 // WithWidth sets the PNG width in pixels. The service enforces 200-4000
 // (app.py:189) and answers 400 unsupported outside it; this client does not
 // duplicate the bound.
-func WithWidth(w int) PNGOption {
-	return pngOption(func(q url.Values) { q.Set("width", strconv.Itoa(w)) })
+func WithWidth(w int) PNGOnlyOption {
+	return PNGOnlyOption{set: func(q url.Values) { q.Set("width", strconv.Itoa(w)) }}
 }
 
 // WithHeight sets the PNG height in pixels. Separate from WithWidth because
 // the wire defaults the two independently (app.py:189-190): bundling them
 // would force a caller wanting only width to reproduce DEFAULT_HEIGHT.
-func WithHeight(h int) PNGOption {
-	return pngOption(func(q url.Values) { q.Set("height", strconv.Itoa(h)) })
+func WithHeight(h int) PNGOnlyOption {
+	return PNGOnlyOption{set: func(q url.Values) { q.Set("height", strconv.Itoa(h)) }}
 }
 
 // WithRangeKM sets the PNG's plotted range. The service enforces 10-460.
-func WithRangeKM(km float64) PNGOption {
-	return pngOption(func(q url.Values) { q.Set("range_km", formatFloat(km)) })
+func WithRangeKM(km float64) PNGOnlyOption {
+	return PNGOnlyOption{set: func(q url.Values) { q.Set("range_km", formatFloat(km)) }}
 }
 
 // WithCenter re-centres the PNG. Both halves are written together: the wire
 // accepts either alone and substitutes the radar's own coordinate for the
 // missing one (png.py:73-74), and a half-set centre is meaningless — so this
 // makes it unrepresentable rather than merely discouraged.
-func WithCenter(lat, lon float64) PNGOption {
-	return pngOption(func(q url.Values) {
+func WithCenter(lat, lon float64) PNGOnlyOption {
+	return PNGOnlyOption{set: func(q url.Values) {
 		q.Set("center_lat", formatFloat(lat))
 		q.Set("center_lon", formatFloat(lon))
-	})
+	}}
 }
 
 // WithMinDBZ sets the GeoJSON isoband floor. Omitting this call omits the
 // parameter, and the service then folds ITS OWN configured default into the
 // cache key — that is the tri-state this mechanism preserves. An explicit
 // WithMinDBZ(0) is sent as min_dbz=0 and is distinguishable from omission.
-func WithMinDBZ(dbz float64) GeoJSONOption {
-	return geojsonOption(func(q url.Values) { q.Set("min_dbz", formatFloat(dbz)) })
+func WithMinDBZ(dbz float64) GeoJSONOnlyOption {
+	return GeoJSONOnlyOption{set: func(q url.Values) { q.Set("min_dbz", formatFloat(dbz)) }}
 }
 ```
 
 - [ ] **Step 4: Run the tests to verify they pass**
 
-Run: `go test -v ./client/...`
+Run: `go test -v ./radarclient/...`
 Expected: PASS, 14 tests in the package (4 + 5 + 5).
 
 - [ ] **Step 5: Verify lint**
 
-Run: `task lint:go`
+Run: `task go:lint`
 Expected: exit 0, no findings.
 
 - [ ] **Step 6: Commit**
 
 ```bash
-git add client/options.go client/options_test.go
+git add radarclient/options.go radarclient/options_test.go
 git commit -m "feat(client): functional options that write straight into url.Values"
 ```
 
@@ -1485,7 +1746,7 @@ git commit -m "feat(client): functional options that write straight into url.Val
 **Kind:** rewrite — `internal/httpretry/transport.go` and `transport_test.go` are copied from `/Users/acaudill/Projects/github/dras/dras/internal/httpretry/` and then restructured. Both files are listed under `Files: Modify:` for the A/B comparison, with the DRAS originals as the comparator.
 
 **Files: Modify:** `internal/httpretry/transport.go` (copied from `dras/dras/internal/httpretry/transport.go`, 271 lines, then restructured) and `internal/httpretry/transport_test.go` (copied from the DRAS 380-line test file, then rewritten). Both are listed here rather than under Create because the A/B comparison treats the DRAS originals as the comparator.
-- Modify: `taskfile.yml` (widen `GO_PKGS` and `fmt:go` — Step 2 below, after the directory exists)
+- Modify: `.taskfiles/go.yml` (widen `GO_PKGS` and `GO_FMT_PATHS` — Step 2 below, after the directory exists)
 
 **Interfaces:**
 - Consumes: nothing from earlier tasks.
@@ -1521,36 +1782,46 @@ The directory must exist first: `go vet` and `go test` hard-fail on a pattern
 whose directory is absent, so widening before Step 1 would break every Go
 command in the window between them.
 
-Edit `taskfile.yml`. In the `vars:` block, change:
+Edit `.taskfiles/go.yml`. In its `vars:` block, change:
 
 ```yaml
-  GO_PKGS: ". ./client/..."
+  GO_PKGS: ". ./radarclient/..."
 ```
 
 to:
 
 ```yaml
-  GO_PKGS: ". ./client/... ./internal/..."
+  GO_PKGS: ". ./radarclient/... ./internal/..."
 ```
 
-and in `fmt:go`, change `goimports -w *.go client` to:
+and change:
 
 ```yaml
-      - goimports -w *.go client internal
+  GO_FMT_PATHS: "*.go radarclient"
 ```
 
-Run: `task test:go`
-Expected: exit 0 — `ok` for the root package and `ok` for `client`, plus `internal/httpretry` reporting the DRAS tests. Some of those will fail at Step 4; right now the copied file and the copied tests still agree with each other.
+to:
+
+```yaml
+  GO_FMT_PATHS: "*.go radarclient internal"
+```
+
+The formatter fails on a path that does not exist (`lstat internal: no such file or directory`), for the same reason `go test` does — which is why both lists are widened here and not in Task 1.
+
+Run: `task go:test`
+Expected: exit 0 — `ok` for the root package and `ok` for `radarclient`, plus `internal/httpretry` reporting the DRAS tests. Some of those will fail at Step 4; right now the copied file and the copied tests still agree with each other.
+
+Do **not** run `task go:lint` yet: the files copied from DRAS have never been linted under this config and report about 30 findings. Step 7a deals with them.
 
 - [ ] **Step 3: Write the failing test for the table**
 
 Replace the whole of `internal/httpretry/transport_test.go` with the content below. This is the copied file with every `MaxAttempts:` line deleted, two tests rewritten, one renamed, and two new tests added. Write it out in full rather than editing hunk by hunk.
 
-Note the `defer func() { _ = resp.Body.Close() }()` form throughout. DRAS
-writes `defer resp.Body.Close()`, but DRAS ships no `.golangci.yml`; under
-this repo's config `errcheck` is enabled with `linters.default: none`, which
-applies no default exclusions, so the bare form is 8 findings and
-`task lint:go` cannot go green. Do not "simplify" it back.
+Note the `defer func() { _ = resp.Body.Close() }()` form throughout. The
+baseline excludes `errcheck` for `_test.go` files, so this is a style choice
+rather than a lint requirement here; keep it as written. This file was NOT
+pre-verified against the gate — Step 7a lists what the linter will say about it
+(`newRequest`'s parameter order, `http.NoBody`, three discarded responses).
 
 ```go
 package httpretry
@@ -2134,18 +2405,48 @@ Expected: PASS. 13 top-level tests: `TestAttemptsFor_EveryRowOfTheTable` (16 sub
 Run: `grep -n 'MaxAttempts\|maxAttempts\|shouldRetry\|slog\|DefaultTransport()' internal/httpretry/transport.go`
 Expected: **no matches at all**, including inside comments — step 5(a)'s replacement package doc deliberately says "a single global attempt cap" rather than naming the removed field, so this grep stays a clean signal. (`http.DefaultTransport` inside `RoundTrip`'s base defaulting has no parentheses and does not match `DefaultTransport()`.)
 
+- [ ] **Step 7a: Bring the port up to the lint gate**
+
+Steps 3–7 produce a transport that is correct and tested. It is not yet lint-clean: DRAS ships no linter config, and this is the one task whose code was not pre-verified against the gate.
+
+Run: `task go:lint`
+Expected at this point: findings, all under `internal/httpretry/`. Fix every one **in the code**, re-running `go test -race ./internal/...` after each change so the thirteen tests stay green. The classes measured on the DRAS originals on 2026-09-30, and the resolution for each:
+
+| Linter | Where | Resolution |
+|---|---|---|
+| `gocyclo` | `RoundTrip` (23; the limit is 15) | Split it into unexported helpers in the same file. Suggested seams: one helper that runs a **single attempt** (derives the per-attempt context, calls `Base.RoundTrip`, returns the response, the error and the cancel func), and one that **waits out the backoff** (computes `backoffFor`, sleeps on a timer, returns `ctx.Err()` if the parent context ends first). `RoundTrip` keeps the loop, the parent-cancel check and the `attemptsFor` terminal condition. Change no behaviour: same attempts, same backoff, same errors, same cancel-on-close. Each helper gets a doc comment. Do not add a field, a parameter that only one call site passes, or an exported name |
+| `errcheck` | `req.Body.Close()`, and `drainAndClose`'s `io.Copy` and `resp.Body.Close()` | These are a read-only close and a best-effort drain. Use go-standards §4.4's form: drop the `_ =` and write `//nolint:errcheck // <why>` on the line — `// read-only` for a close, `// best-effort drain; only connection reuse depends on it` for the copy |
+| `sloglint` ×2 | the `slog.Debug` block | Already deleted by Step 5(e) |
+| `gosec` G404 | the jitter line | Already suppressed by Step 5(h). The comment must stay in the `//nolint:gosec // G404: …` form |
+| `modernize` | two `if` clamps | Use the builtins `min` / `max` (Go 1.21, within the `go 1.25` ceiling) |
+| `embeddedstructfieldcheck` | the cancel-on-close body wrapper | Put one empty line between the embedded field and the regular fields |
+| `revive` `context-as-argument` | the test helper `newRequest(t, ctx)` | `ctx` goes first: `newRequest(ctx context.Context, t *testing.T)`, and update every call site. `thelper` accepts a `context.Context` ahead of `t` |
+| `gocritic` `httpNoBody` | `http.NewRequestWithContext(..., nil)` in the tests | Pass `http.NoBody` |
+| `bodyclose` | tests that discard the response: `_, err := tr.RoundTrip(...)`, `_, err := client.Do(req)` | Keep the response and close it when it is non-nil: `resp, err := …; if resp != nil { defer func() { _ = resp.Body.Close() }() }`. The assertions on `err` are unchanged |
+| `usetesting` | `context.Background()` in tests | Already `t.Context()` in Step 3's file |
+| `godoclint` / `revive` `exported` | any exported name without a doc comment | Add one, starting with the name |
+| `godot` | a top-level comment not ending in a period | Add the period |
+
+Anything not in this table: read the message, fix the code, and name the linter and the fix in the report. If a finding cannot be fixed without changing behaviour or without a `//nolint` this table does not grant, **stop and report BLOCKED** with the finding's text.
+
+Run: `task go:lint`
+Expected: `0 issues.`
+
+Run: `go test -race -v ./internal/... 2>&1 | grep -c '^--- PASS: Test'`
+Expected: `13` — the same thirteen as Step 6, none renamed, none removed.
+
 - [ ] **Step 8: Verify lint and the whole suite**
 
-Run: `task lint:go`
+Run: `task go:lint`
 Expected: exit 0, no findings.
 
-Run: `task test:go`
-Expected: `ok` for all three packages, 34 Go tests total (2 + 5 in `radar`, 14 in `client`, 13 in `httpretry`).
+Run: `task go:test`
+Expected: `ok` for all three packages, 34 Go tests total (2 + 5 in `radar`, 14 in `radarclient`, 13 in `httpretry`).
 
 - [ ] **Step 9: Commit**
 
 ```bash
-git add internal/httpretry taskfile.yml
+git add internal/httpretry .taskfiles/go.yml
 git commit -m "feat(client): port DRAS's retry transport onto a per-status attempt table"
 ```
 
@@ -2156,14 +2457,15 @@ git commit -m "feat(client): port DRAS's retry transport onto a per-status attem
 **Kind:** additive
 
 **Files:**
-- Create: `client/client.go`
-- Create: `client/sites.go`
-- Test: `client/client_test.go`
+- Create: `radarclient/client.go`
+- Create: `radarclient/sites.go`
+- Test: `radarclient/client_test.go`
+- Test: `radarclient/example_test.go`
 - Modify: `go.mod`, `go.sum` (the one direct dependency)
 
 **Interfaces:**
-- Consumes: `APIError`, `sentinelForCode` and the six sentinels (Task 3); `Metadata`, `decodeMetadata` (Task 4); `PNGOption`, `GeoJSONOption`, `Encoding`, `EncodingBase64` (Task 5); `httpretry.Transport` (Task 6); `radar.NearestSite`, `radar.IsValidSite` (Task 2).
-- Produces: `type Config struct{ BaseURL string; Timeout time.Duration; UserAgent string; Transport http.RoundTripper }`, `const DefaultTimeout = 60 * time.Second`, `func New(cfg Config) (*Client, error)`, `type Client`, `type Scan struct{ Data []byte; Metadata Metadata }`, `func (c *Client) PNG(ctx context.Context, site string, opts ...PNGOption) (*Scan, error)`, `func (c *Client) GeoJSON(ctx context.Context, site string, opts ...GeoJSONOption) (*Scan, error)`, and the re-exports `NearestSite`, `IsValidSite` and `NormalizeSite`. The package-level test fixtures `testEnvelope` (a string) and `testPayload` (a `[]byte`) are declared in `client/client_test.go` and are consumed by Task 8. Tasks 8, 9 and 11 all use this surface.
+- Consumes: `APIError` and the six sentinels (Task 3); `Metadata`, `decodeMetadata` (Task 4); `PNGOption`, `GeoJSONOption`, `Encoding`, `EncodingBase64` (Task 5); `httpretry.Transport` (Task 6); `radar.NearestSite`, `radar.IsValidSite` (Task 2).
+- Produces: `type Config struct{ BaseURL string; Timeout time.Duration; UserAgent string; Transport http.RoundTripper }`, `const DefaultTimeout = 60 * time.Second`, `func New(cfg Config) (*Client, error)`, `type Client`, `type Scan struct{ Data []byte; Metadata Metadata }`, `func (c *Client) PNG(ctx context.Context, site string, opts ...PNGOption) (*Scan, error)`, `func (c *Client) GeoJSON(ctx context.Context, site string, opts ...GeoJSONOption) (*Scan, error)`, and the re-exports `NearestSite`, `IsValidSite` and `NormalizeSite`. The package-level test fixtures `testEnvelope` (a string) and `testPayload` (a `[]byte`) are declared in `radarclient/client_test.go` and are consumed by Task 8. Tasks 8, 9 and 11 all use this surface.
 
 - [ ] **Step 1: Add the one direct dependency**
 
@@ -2178,12 +2480,13 @@ Note also that this command, not Step 6's `go mod tidy`, is what rewrites the `g
 
 - [ ] **Step 2: Write the failing tests**
 
-Create `client/client_test.go`:
+Create `radarclient/client_test.go`:
 
 ```go
 package radarclient
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
 	"encoding/json"
@@ -2337,7 +2640,7 @@ func TestTimeout_BoundsEachAttemptRatherThanTheCall(t *testing.T) {
 	// regression this test targets is "PerAttemptTimeout never gets set",
 	// there is NO deadline anywhere — http.Client.Timeout is zero by design
 	// — so c.PNG would never return, and the elapsed-time assertion below
-	// would never run. Without this, that regression hangs `task test:go`
+	// would never run. Without this, that regression hangs `task go:test`
 	// for go test's 10-minute default and then panics, instead of failing
 	// here in a few seconds with a message that says what broke.
 	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
@@ -2366,7 +2669,7 @@ func TestPNG_RawEncodingReadsTheHeaderAndTheBody(t *testing.T) {
 	if err != nil {
 		t.Fatalf("PNG: %v", err)
 	}
-	if string(scan.Data) != string(testPayload) {
+	if !bytes.Equal(scan.Data, testPayload) {
 		t.Errorf("Data = %q, want the payload bytes", scan.Data)
 	}
 	if scan.Metadata.Site != "TLX" || scan.Metadata.VCP != 212 {
@@ -2400,7 +2703,7 @@ func TestBothEncodings_YieldByteIdenticalData(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GeoJSON base64: %v", err)
 	}
-	if string(raw.Data) != string(b64.Data) {
+	if !bytes.Equal(raw.Data, b64.Data) {
 		t.Errorf("raw Data %q != base64 Data %q", raw.Data, b64.Data)
 	}
 	// reflect.DeepEqual, not !=: Metadata carries a []float64 and is
@@ -2583,7 +2886,7 @@ func TestTransportError_DoesNotLeakTheRequestURL(t *testing.T) {
 	// no address, so the assertion would hold even if wrapTransport did
 	// nothing. So: dial a port with nothing listening, through the real
 	// stack, and read the error that actually comes back.
-	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	listener, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatalf("Listen: %v", err)
 	}
@@ -2634,7 +2937,7 @@ func TestTransportError_UnwrapsToTheStdlibError(t *testing.T) {
 	// The handler blocks until the request context is done, so the ONLY
 	// thing that can end this call is the per-attempt deadline. If that
 	// deadline is ever dropped, PNG never returns — http.Client.Timeout is
-	// zero by design — and `task test:go` hangs for go test's 10-minute
+	// zero by design — and `task go:test` hangs for go test's 10-minute
 	// default and then panics.
 	//
 	// The backstop is WithCancel plus AfterFunc, NOT WithTimeout: a
@@ -2692,7 +2995,7 @@ func TestConfigTransport_IsWrappedByRetryNotBypassedByIt(t *testing.T) {
 	if got := base.calls.Load(); got != 3 {
 		t.Errorf("base transport saw %d calls, want 3 (retry must wrap it)", got)
 	}
-	if string(scan.Data) != string(testPayload) {
+	if !bytes.Equal(scan.Data, testPayload) {
 		t.Errorf("Data = %q, want the payload", scan.Data)
 	}
 }
@@ -2713,12 +3016,12 @@ func TestReExports_MatchTheRootPackage(t *testing.T) {
 
 - [ ] **Step 3: Run the tests to verify they fail**
 
-Run: `go test ./client/...`
+Run: `go test ./radarclient/...`
 Expected: FAIL — `undefined: New`, `undefined: Config`, `undefined: Client`, `undefined: DefaultTimeout`, `undefined: IsValidSite`.
 
 - [ ] **Step 4: Write the site re-exports**
 
-Create `client/sites.go`:
+Create `radarclient/sites.go`:
 
 ```go
 package radarclient
@@ -2751,7 +3054,7 @@ func NormalizeSite(code string) string { return radar.NormalizeSite(code) }
 
 - [ ] **Step 5: Write the client**
 
-Create `client/client.go`:
+Create `radarclient/client.go`:
 
 ```go
 package radarclient
@@ -2877,7 +3180,7 @@ func New(cfg Config) (*Client, error) {
 		// http.Client.Timeout is deliberately ZERO. A single deadline
 		// shared across retries lets one slow attempt starve the whole
 		// budget; the per-attempt deadline is the bound.
-		http: &http.Client{Transport: stack},
+		http: &http.Client{Transport: stack}, //nolint:tricorder // httptimeout: one deadline shared across retries would let a slow attempt starve the budget; httpretry.PerAttemptTimeout bounds each attempt
 	}, nil
 }
 
@@ -2944,7 +3247,7 @@ func (c *Client) do(ctx context.Context, site string, q url.Values) (*Scan, erro
 	}
 
 	path := "/v1/scan/" + url.PathEscape(normalized)
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.baseURL+path+"?"+q.Encode(), nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.baseURL+path+"?"+q.Encode(), http.NoBody)
 	if err != nil {
 		return nil, c.wrapTransport(path, err)
 	}
@@ -2963,8 +3266,8 @@ func (c *Client) do(ctx context.Context, site string, q url.Values) (*Scan, erro
 		// unbounded — its size is the service's own MAX_PAYLOAD_BYTES
 		// contract, and a second limit here would be that constant copied
 		// across a network boundary (Global Constraint 11).
-		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, maxErrorBodyBytes))
-		_ = resp.Body.Close()
+		io.Copy(io.Discard, io.LimitReader(resp.Body, maxErrorBodyBytes)) //nolint:errcheck // best-effort drain; only connection reuse depends on it
+		resp.Body.Close()                                                 //nolint:errcheck // read-only
 	}()
 
 	// Status FIRST. Error responses carry no X-Radar-Metadata — _error()
@@ -3001,12 +3304,19 @@ func (c *Client) wrapTransport(path string, err error) error {
 // decodeAPIError turns a non-2xx response into an *APIError, in the order
 // design §5.2 states.
 func decodeAPIError(resp *http.Response) error {
-	body, _ := io.ReadAll(io.LimitReader(resp.Body, maxErrorBodyBytes))
 	var envelope struct {
 		Error  string `json:"error"`
 		Detail string `json:"detail"`
 	}
-	if err := json.Unmarshal(body, &envelope); err != nil || envelope.Error == "" {
+	// A body that cannot be read is handled exactly like one that is not the
+	// envelope: both leave envelope.Error empty.
+	if body, err := io.ReadAll(io.LimitReader(resp.Body, maxErrorBodyBytes)); err == nil {
+		err = json.Unmarshal(body, &envelope)
+		if err != nil {
+			envelope.Error = ""
+		}
+	}
+	if envelope.Error == "" {
 		// Not the envelope at all: an ingress's HTML on a 502/503/504, or
 		// an empty body. The body is NOT echoed into Detail — an ingress
 		// error page is not a short human string. This matches what
@@ -3073,16 +3383,72 @@ Expected: `go.mod` now carries `go 1.25.0`, one direct `require` for `otelhttp v
 
 - [ ] **Step 7: Run the tests to verify they pass**
 
-Run: `go test -v ./client/...`
-Expected: PASS. 30 top-level tests in the `client` package (14 from Tasks 3-5, 16 from this one). `TestErrors_EveryShapeOnANon2xx` runs 10 subtests and `TestTransportFaults_AreNotMappedOntoTheSixCodes` runs 5.
+Run: `go test -v ./radarclient/...`
+Expected: PASS. 30 top-level tests in the `radarclient` package (14 from Tasks 3-5, 16 from this one). `TestErrors_EveryShapeOnANon2xx` runs 10 subtests and `TestTransportFaults_AreNotMappedOntoTheSixCodes` runs 5.
 
 **The package now takes about 10 seconds, and that is correct.** Three tests deliberately exhaust the retry budget against `New`'s hardcoded 1s/2s/4s jittered backoff, with no `Retry-After` to shorten it: `TestTransportError_UnwrapsToTheStdlibError` (~5s), `TestTimeout_BoundsEachAttemptRatherThanTheCall` (~4.5s) and `TestTransportError_DoesNotLeakTheRequestURL` (~1.5s). The jitter ceiling puts the worst case across the three at about 21s. Every other test in the package is under 10ms.
 
 If `TestConfigTransport_IsWrappedByRetryNotBypassedByIt` takes more than ~1 second, the `Retry-After: 0` header is not reaching `backoffFor` — check that `countingTransport` sets it on every response, not only the failures.
 
+- [ ] **Step 7a: Add the example**
+
+go-standards §2 and §8.1: API usage is shown by a testable `ExampleXxx` function in the external `_test` package, with an `// Output:` comment so `go test` runs it.
+
+Create `radarclient/example_test.go`:
+
+```go
+package radarclient_test
+
+import (
+	"context"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+
+	"github.com/jacaudi/radar/radarclient"
+)
+
+// A stand-in for the radar service, so the example runs without one.
+func exampleService() *httptest.Server {
+	const envelope = `{"site":"TLX","icao":"KTLX","source":"l3","product":"N0B",` +
+		`"requested_product":"N0B","format":"geojson","scan_time":"2026-09-22T17:04:31Z",` +
+		`"elevation_deg":0.5,"vcp":212,"bbox":null,"data_age_seconds":12.5,"complete":true,` +
+		`"service_version":"example"}`
+	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("X-Radar-Metadata", envelope)
+		w.Header().Set("Content-Type", "application/geo+json")
+		fmt.Fprint(w, `{"type":"FeatureCollection","features":[]}`)
+	}))
+}
+
+func ExampleClient_GeoJSON() {
+	srv := exampleService()
+	defer srv.Close()
+
+	c, err := radarclient.New(radarclient.Config{BaseURL: srv.URL})
+	if err != nil {
+		fmt.Println("new:", err)
+		return
+	}
+	scan, err := c.GeoJSON(context.Background(), "KTLX",
+		radarclient.WithSource(radarclient.SourceL3),
+		radarclient.WithMinDBZ(20),
+	)
+	if err != nil {
+		fmt.Println("geojson:", err)
+		return
+	}
+	fmt.Println(scan.Metadata.Site, scan.Metadata.Product, len(scan.Data))
+	// Output: TLX N0B 42
+}
+```
+
+Run: `go test -v ./radarclient/ -run ExampleClient_GeoJSON`
+Expected: `--- PASS: ExampleClient_GeoJSON`. To see it bite, change the `// Output:` line's `42` to `43`, run it again and confirm it FAILS with `got:` / `want:`, then change it back.
+
 - [ ] **Step 8: Verify the whole gate**
 
-Run: `task lint:go`
+Run: `task go:lint`
 Expected: exit 0, no findings.
 
 Run: `task test`
@@ -3091,7 +3457,7 @@ Expected: `370 passed` on the Python leg, `ok` on all three Go packages.
 - [ ] **Step 9: Commit**
 
 ```bash
-git add go.mod go.sum client/client.go client/sites.go client/client_test.go
+git add go.mod go.sum radarclient/client.go radarclient/sites.go radarclient/client_test.go radarclient/example_test.go
 git commit -m "feat(client): Config, New, the transport stack, and both encodings"
 ```
 
@@ -3102,17 +3468,17 @@ git commit -m "feat(client): Config, New, the transport stack, and both encoding
 **Kind:** additive
 
 **Files:**
-- Test: `client/retry_test.go`
+- Test: `radarclient/retry_test.go`
 
 **Interfaces:**
-- Consumes: `New`, `Config`, `Client.PNG`, and the package-level test fixtures `testEnvelope string` / `testPayload []byte` — all declared in Task 7's `client/client_test.go`, in this same package; and the table in `internal/httpretry` (Task 6).
+- Consumes: `New`, `Config`, `Client.PNG`, and the package-level test fixtures `testEnvelope string` / `testPayload []byte` — all declared in Task 7's `radarclient/client_test.go`, in this same package; and the table in `internal/httpretry` (Task 6).
 - Produces: nothing exported. This is the regression test against inheriting DRAS's stock `shouldRetry`.
 
 **Why it is its own task:** Task 6 proves `attemptsFor` in isolation. This proves `New` actually *wires* it — `cfg.Transport` is left **nil**, so the request travels the real `otelhttp → httpretry → cloned DefaultTransport` stack to a real `httptest` server. A client that built the stack wrongly passes every Task 6 test and fails here.
 
 - [ ] **Step 1: Write the failing test**
 
-Create `client/retry_test.go`:
+Create `radarclient/retry_test.go`:
 
 ```go
 package radarclient
@@ -3250,28 +3616,28 @@ with:
 	stack := otelhttp.NewTransport(base)
 ```
 
-Run: `go test ./client/ -run TestRetryTable`
+Run: `go test ./radarclient/ -run TestRetryTable`
 Expected: FAIL — the `503`, `500`, `408`, `429` and mixed-sequence rows report `server saw 1 attempts, want 2` (or `want 4`, or `want 3`). It must be a test failure, not a build failure; a build failure means the replacement was partial.
 
 Then restore the file from the last commit:
 
-Run: `git checkout -- client/client.go && git diff --stat client/client.go`
+Run: `git checkout -- radarclient/client.go && git diff --stat radarclient/client.go`
 Expected: no output from `git diff --stat` — the file is back to its committed state.
 
 - [ ] **Step 3: Run the test to verify it passes**
 
-Run: `go test -v ./client/ -run TestRetryTable`
-Expected: PASS, 17 subtests. Wall time for **this test** under 2 seconds; if a row takes seconds, `Retry-After: 0` is not reaching `backoffFor`. That bound is specific to `-run TestRetryTable` — the `client` package as a whole takes ~10s because of the three backoff-exhausting tests named in Task 7 Step 7, which is expected and not a failure of this check.
+Run: `go test -v ./radarclient/ -run TestRetryTable`
+Expected: PASS, 17 subtests. Wall time for **this test** under 2 seconds; if a row takes seconds, `Retry-After: 0` is not reaching `backoffFor`. That bound is specific to `-run TestRetryTable` — the `radarclient` package as a whole takes ~10s because of the three backoff-exhausting tests named in Task 7 Step 7, which is expected and not a failure of this check.
 
 - [ ] **Step 4: Verify the gate**
 
-Run: `task lint:go && task test:go`
+Run: `task go:lint && task go:test`
 Expected: both exit 0.
 
 - [ ] **Step 5: Commit**
 
 ```bash
-git add client/retry_test.go
+git add radarclient/retry_test.go
 git commit -m "test(client): assert every retry-table row through the stack New builds"
 ```
 
@@ -3282,8 +3648,8 @@ git commit -m "test(client): assert every retry-table row through the stack New 
 **Kind:** additive
 
 **Files:**
-- Create: `client/testdata/badopts/badopts.go`
-- Test: `client/vet_test.go`
+- Create: `radarclient/testdata/badopts/badopts.go`
+- Test: `radarclient/vet_test.go`
 
 **Interfaces:**
 - Consumes: `Client.GeoJSON`, `WithRangeKM` (Tasks 5 and 7).
@@ -3293,7 +3659,7 @@ git commit -m "test(client): assert every retry-table row through the stack New 
 
 - [ ] **Step 1: Write the failing test**
 
-Create `client/vet_test.go`:
+Create `radarclient/vet_test.go`:
 
 ```go
 package radarclient_test
@@ -3309,10 +3675,10 @@ import (
 // (service.py:200-218). Nothing else in the suite can assert that, because a
 // test that asserts a compile failure cannot itself compile.
 //
-// So: client/testdata/badopts is a package that must NOT build, and this
+// So: radarclient/testdata/badopts is a package that must NOT build, and this
 // test drives go vet at it and reads the message.
 func TestPNGOptionOnGeoJSONIsACompileError(t *testing.T) {
-	out, err := exec.Command("go", "vet", "./testdata/badopts").CombinedOutput()
+	out, err := exec.CommandContext(t.Context(), "go", "vet", "./testdata/badopts").CombinedOutput()
 	if err == nil {
 		t.Fatalf("go vet ./testdata/badopts succeeded; the option interfaces are not sealed.\n%s", out)
 	}
@@ -3325,16 +3691,16 @@ func TestPNGOptionOnGeoJSONIsACompileError(t *testing.T) {
 
 - [ ] **Step 2: Run the test to verify it fails**
 
-Run: `go test ./client/ -run TestPNGOptionOnGeoJSON`
+Run: `go test ./radarclient/ -run TestPNGOptionOnGeoJSON`
 Expected: FAIL — `go vet` cannot find the package `./testdata/badopts`, so `err != nil` but the output does not contain `missing method applyGeoJSON`; the assertion on the message fails. (If it reports `err == nil`, something else is wrong — report BLOCKED.)
 
 - [ ] **Step 3: Write the package that must not compile**
 
-Create `client/testdata/badopts/badopts.go`:
+Create `radarclient/testdata/badopts/badopts.go`:
 
 ```go
 // Package badopts must NOT compile. It is the subject of
-// client/vet_test.go's TestPNGOptionOnGeoJSONIsACompileError, which drives
+// radarclient/vet_test.go's TestPNGOptionOnGeoJSONIsACompileError, which drives
 // go vet at this directory and asserts the failure message.
 //
 // It lives under testdata/ so that no wildcard build, test, vet or lint
@@ -3344,7 +3710,7 @@ package badopts
 import (
 	"context"
 
-	radarclient "github.com/jacaudi/radar/client"
+	"github.com/jacaudi/radar/radarclient"
 )
 
 func mustNotCompile(c *radarclient.Client) {
@@ -3360,21 +3726,21 @@ func mustNotCompile(c *radarclient.Client) {
 
 - [ ] **Step 4: Run the test to verify it passes**
 
-Run: `go test -v ./client/ -run TestPNGOptionOnGeoJSON`
+Run: `go test -v ./radarclient/ -run TestPNGOptionOnGeoJSON`
 Expected: PASS.
 
 - [ ] **Step 5: Confirm no wildcard pattern picks the package up**
 
-Run: `go build . ./client/... ./internal/... && go vet . ./client/... ./internal/...`
+Run: `go build . ./radarclient/... ./internal/... && go vet . ./radarclient/... ./internal/...`
 Expected: both exit 0. If `badopts` is reached by these patterns, the file is in the wrong directory.
 
-Run: `task lint:go`
+Run: `task go:lint`
 Expected: exit 0. `golangci-lint` must not report `mustNotCompile` as unused, because it never walks `testdata`.
 
 - [ ] **Step 6: Commit**
 
 ```bash
-git add client/testdata/badopts/badopts.go client/vet_test.go
+git add radarclient/testdata/badopts/badopts.go radarclient/vet_test.go
 git commit -m "test(client): assert the option interfaces make a format mismatch a compile error"
 ```
 
@@ -3387,13 +3753,13 @@ git commit -m "test(client): assert the option interfaces make a format mismatch
 **Files:**
 - Create: `service/tests/fixtures/metadata_envelope.json`
 - Create: `service/tests/test_metadata_contract.py`
-- Test: `client/contract_test.go`
+- Test: `radarclient/contract_test.go`
 
 **Interfaces:**
 - Consumes: `decodeMetadata`, `Metadata` (Task 4); `radar_service.model.Metadata`, `DecodedScan`, `radar_service.sites.Site` on the Python side.
 - Produces: the committed fixture, read by both suites.
 
-**Why committed rather than generated:** `test:go` must not depend on `test:py` having run; the taskfile's aggregate does not order them for that purpose. A field added, removed or renamed in `model.py` fails the **Python** half, which is the gate.
+**Why committed rather than generated:** `go:test` must not depend on `py:test` having run; the taskfile's aggregate does not order them for that purpose. A field added, removed or renamed in `model.py` fails the **Python** half, which is the gate.
 
 - [ ] **Step 1: Write the failing Python half**
 
@@ -3404,7 +3770,7 @@ Create `service/tests/test_metadata_contract.py`:
 
 service/tests/fixtures/metadata_envelope.json is committed and read by BOTH
 suites: this test asserts Metadata.to_dict() still produces it, and
-client/contract_test.go asserts the Go decoder still reads it. A field added,
+radarclient/contract_test.go asserts the Go decoder still reads it. A field added,
 removed or renamed in model.py fails here first.
 """
 
@@ -3456,7 +3822,7 @@ Expected: FAIL — `FileNotFoundError` for `fixtures/metadata_envelope.json`.
 
 - [ ] **Step 3: Write the failing Go half**
 
-Create `client/contract_test.go`:
+Create `radarclient/contract_test.go`:
 
 ```go
 package radarclient
@@ -3515,11 +3881,11 @@ func TestMetadataDecoder_MatchesTheCommittedFixture(t *testing.T) {
 }
 ```
 
-Note the relative path: Go tests run with the working directory set to the package directory, so `client/` reaches the fixture as `../service/tests/fixtures/metadata_envelope.json`. This is a read of a committed file, not a write, so go-standards §8.1's "never write to the repo working directory from tests" is not in play.
+Note the relative path: Go tests run with the working directory set to the package directory, so `radarclient/` reaches the fixture as `../service/tests/fixtures/metadata_envelope.json`. This is a read of a committed file, not a write, so go-standards §8.1's "never write to the repo working directory from tests" is not in play.
 
 - [ ] **Step 4: Run the Go test to verify it fails**
 
-Run: `go test ./client/ -run TestMetadataDecoder_MatchesTheCommittedFixture`
+Run: `go test ./radarclient/ -run TestMetadataDecoder_MatchesTheCommittedFixture`
 Expected: FAIL — `read fixture: open ../service/tests/fixtures/metadata_envelope.json: no such file or directory`. Both halves are now red for the same reason, which is the point: the fixture is the contract.
 
 - [ ] **Step 5: Write the fixture**
@@ -3549,14 +3915,14 @@ Create `service/tests/fixtures/metadata_envelope.json`. It must be exactly what 
 Run: `cd service && uv run pytest tests/test_metadata_contract.py -v`
 Expected: PASS, 1 test, 0 warnings.
 
-Run: `go test -v ./client/ -run TestMetadataDecoder_MatchesTheCommittedFixture`
+Run: `go test -v ./radarclient/ -run TestMetadataDecoder_MatchesTheCommittedFixture`
 Expected: PASS.
 
-Run: `task test:py`
+Run: `task py:test`
 Expected: `371 passed` (370 baseline + 1), 0 warnings.
 
-Run: `task lint:py`
-Expected: exit 0 — `ruff check`, `ruff format --check` and `mypy src` all clean. If `ruff format --check` complains about the new file, run `task fmt:py` and re-check.
+Run: `task py:lint`
+Expected: exit 0 — `ruff check`, `ruff format --check` and `mypy src` all clean. If `ruff format --check` complains about the new file, run `task py:fmt` and re-check.
 
 - [ ] **Step 7: Verify the whole gate**
 
@@ -3569,7 +3935,7 @@ Expected: exit 0 on both legs.
 - [ ] **Step 8: Commit**
 
 ```bash
-git add service/tests/fixtures/metadata_envelope.json service/tests/test_metadata_contract.py client/contract_test.go
+git add service/tests/fixtures/metadata_envelope.json service/tests/test_metadata_contract.py radarclient/contract_test.go
 git commit -m "test: pin the metadata envelope contract with a fixture both suites read"
 ```
 
@@ -3580,8 +3946,9 @@ git commit -m "test: pin the metadata envelope contract with a fixture both suit
 **Kind:** additive
 
 **Files:**
-- Create: `client/client_integration_test.go`
+- Create: `radarclient/client_integration_test.go`
 - Modify: `taskfile.yml` (add `smoke:client`, wire it into `smoke`)
+- Modify: `.claude/CLAUDE.md` (Step 7a)
 
 **Interfaces:**
 - Consumes: the whole public surface (Task 7).
@@ -3591,7 +3958,7 @@ git commit -m "test: pin the metadata envelope contract with a fixture both suit
 
 - [ ] **Step 1: Write the integration test**
 
-Create `client/client_integration_test.go`:
+Create `radarclient/client_integration_test.go`:
 
 ```go
 //go:build integration
@@ -3599,13 +3966,14 @@ Create `client/client_integration_test.go`:
 package radarclient_test
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"os"
 	"testing"
 	"time"
 
-	radarclient "github.com/jacaudi/radar/client"
+	"github.com/jacaudi/radar/radarclient"
 )
 
 // baseURL is where task smoke:client points this test. A fixture cannot
@@ -3708,7 +4076,7 @@ func TestIntegration_PNGGeoJSONEncodingsAndAnErrorPath(t *testing.T) {
 		if err != nil {
 			t.Fatalf("GeoJSON base64: %v", err)
 		}
-		if string(raw.Data) != string(b64.Data) {
+		if !bytes.Equal(raw.Data, b64.Data) {
 			t.Errorf("encoding changed the payload: %d raw bytes vs %d base64 bytes",
 				len(raw.Data), len(b64.Data))
 		}
@@ -3763,25 +4131,25 @@ func TestIntegration_PNGGeoJSONEncodingsAndAnErrorPath(t *testing.T) {
 
 - [ ] **Step 2: Verify the tag keeps it out of the normal suite**
 
-Run: `go test ./client/...`
-Expected: `ok  	github.com/jacaudi/radar/client` — the Go test count is unchanged from Task 10.
+Run: `go test ./radarclient/...`
+Expected: `ok  	github.com/jacaudi/radar/radarclient` — the Go test count is unchanged from Task 10.
 
-Run: `go test -v ./client/ | grep -c 'RUN   TestIntegration' || true`
+Run: `go test -v ./radarclient/ | grep -c 'RUN   TestIntegration' || true`
 Expected: `0`. (The `|| true` matters: `grep -c` exits 1 when it counts zero, which a `set -e` shell would treat as a failure.)
 
 - [ ] **Step 3: Verify it compiles under the tag**
 
-Run: `go vet -tags integration ./client/...`
+Run: `go vet -tags integration ./radarclient/...`
 Expected: exit 0.
 
 - [ ] **Step 4: Verify the test actually exercises the network, rather than silently passing**
 
 A test that skips is not a test. Point it at a port with nothing listening and confirm it FAILS rather than skipping or passing:
 
-Run: `RADAR_BASE_URL=http://127.0.0.1:9 RADAR_SITE=KSGF go test -tags integration -count=1 -timeout 2m -run TestIntegration ./client/...`
+Run: `RADAR_BASE_URL=http://127.0.0.1:9 RADAR_SITE=KSGF go test -tags integration -count=1 -timeout 2m -run TestIntegration ./radarclient/...`
 Expected: FAIL in roughly 15 seconds. **Four of the five subtests fail**, each reporting a dial failure such as `PNG: radar GET /v1/scan/KSGF: dial tcp 127.0.0.1:9: connect: connection refused` (a network error gets 4 attempts, hence the ~15s). The fifth, `the local allowlist guard still fires`, **passes** — correctly, because it never leaves the process. A mixed result is the right red state here, not a wrong one. Port 9 is `discard`: reserved, and never listening.
 
-Run: `go test -tags integration -count=1 -v -run TestIntegration ./client/...`
+Run: `go test -tags integration -count=1 -v -run TestIntegration ./radarclient/...`
 Expected: `ok`, with `--- SKIP` and `RADAR_BASE_URL is unset; run via task smoke:client`. The `-v` is required — without it the skip is invisible and the bare `ok` is indistinguishable from a pass. This confirms the guard works, and is why the negative case above had to run first.
 
 - [ ] **Step 5: Add the taskfile leg**
@@ -3790,7 +4158,7 @@ Edit `taskfile.yml`. Add this task after `smoke:wire`:
 
 ```yaml
   smoke:client:
-    # NOT internal: the skip message in integration_test.go tells the reader
+    # NOT internal: the skip message in client_integration_test.go tells the reader
     # to run `task smoke:client`, and an internal task refuses to run by
     # name (exit 202). It still needs a container — start one with
     # `task smoke:up` first, or just run `task smoke`.
@@ -3808,7 +4176,7 @@ Edit `taskfile.yml`. Add this task after `smoke:wire`:
         # single pathological call is 4 attempts at the 180s per-attempt
         # deadline plus backoff (~12 minutes). 15m is a backstop against a
         # hung container, not a budget anyone should reach.
-        go test -tags integration -count=1 -v -timeout 15m -run TestIntegration ./client/...
+        go test -tags integration -count=1 -v -timeout 15m -run TestIntegration ./radarclient/...
 ```
 
 Then add the leg to the `smoke` task's command list, between `smoke:wire` and `smoke:viewer`:
@@ -3855,7 +4223,68 @@ If `smoke:client` fails while `smoke:wire` passed, the defect is in the client, 
 Run: `open tools/viewer/viewer-smoke.png` (or `gram tools/viewer/viewer-smoke.png`)
 Expected: a map with reflectivity painted on it. This plan adds no renderer change, so the image must look exactly as it did before the branch; a blank or changed map means `smoke:client` perturbed the container's cache or queue state and is a finding to report, not to ignore.
 
+- [ ] **Step 7a: Bring `.claude/CLAUDE.md` up to date**
+
+The project instructions still describe a Python-only repository and list the Go client as not built. Edit `.claude/CLAUDE.md`:
+
+1. **Layout** — in the fenced layout block, add these lines directly under the `sites.json` entry, keeping the block's column alignment:
+
+```
+go.mod, sites.go        package radar: the //go:embed of sites.json, NearestSite,
+                        IsValidSite. At the root because go:embed cannot reach ../.
+radarclient/            package radarclient: the Go client both parents import.
+internal/httpretry/     the retry transport, ported from dras; per-status attempts.
+.taskfiles/go.yml       the Go leg of the taskfile, included as `go:`.
+```
+
+2. **Commands** — replace the fenced command block with:
+
+```bash
+task ci       # everything: py:lint, py:test, then go:ci — run before merging
+task test     # py:test (uv run pytest -v) then go:test (go test -race)
+task lint     # py:lint (ruff, mypy) then go:lint (bin/custom-gcl run)
+task fmt      # py:fmt then go:fmt
+task sync     # uv sync, then go mod download
+task build    # docker build --platform linux/amd64 -t radar:dev .
+task smoke    # the application smoke test — see Testing below
+task viewer   # animated map of N consecutive scans, served locally
+```
+
+and add this paragraph directly under the existing "Python is pinned …" paragraph:
+
+```
+Go targets `go 1.25`. The Go package list is explicit — `GO_PKGS` in
+`.taskfiles/go.yml`, never `./...`, because `task smoke` puts `node_modules/`
+under the repo root. Lint runs through `bin/custom-gcl`: golangci-lint built
+with the go-tricorder plugin by `task go:gcl:build`, from `.custom-gcl.yml`.
+The stock `golangci-lint` cannot load `.golangci.yml`. Never edit either file
+to quiet a finding; fix the code.
+```
+
+3. **Testing** — in the "Merge gate" sentence, replace `` `task test` and `task lint` both clean, `mypy --strict` included. `` with `` `task ci` clean: both languages' lint and tests, `mypy --strict` and `0 issues.` from `bin/custom-gcl` included. ``
+
+4. **Smoke test** — in the sentence beginning "It builds the image", replace "runs eight wire-level checks
+and then renders real output onto a map" with "runs eight wire-level checks,
+drives the Go client against the same container, and then renders real output
+onto a map" (re-wrap the paragraph at the file's existing width). Then change "Ten checks" to "Eleven checks", insert a new item 9 and renumber the two after it:
+
+```
+9. **The Go client reads the same container**: a PNG, a GeoJSON
+   FeatureCollection, byte-identical data under base64, a real `400
+   unsupported` decoded into `ErrUnsupported`, and the local site guard
+```
+
+so the viewer check becomes 10 and the 500-pixel check becomes 11. In the paragraph that follows, "Check 10 is the one that matters" becomes "Check 11 is the one that matters", and "1–9 all pass" becomes "1–10 all pass".
+
+5. **Not yet built** — delete the clause `The Go client module (`github.com/jacaudi/radar/client`) that both parents import, ` so the sentence begins `OTLP metric push and traces …`.
+
+Run: `grep -nE "radar/client[^a-z]|Ten checks|Check 10 is" .claude/CLAUDE.md`
+Expected: no matches.
+
 - [ ] **Step 8: Final gate**
+
+Run: `task ci`
+Expected: exit 0 — `py:lint` clean, `371 passed`, then `go:ci`'s five checks, with `0 issues.` from the linter and `No vulnerabilities found.`
 
 Run: `task test`
 Expected: `371 passed` on the Python leg, `ok` on all three Go packages.
@@ -3869,13 +4298,15 @@ Expected: no output — every Go file is already formatted. The scope matters: `
 - [ ] **Step 9: Commit**
 
 ```bash
-git add client/client_integration_test.go taskfile.yml
+git add radarclient/client_integration_test.go taskfile.yml .claude/CLAUDE.md
 git commit -m "test(client): an integration leg on task smoke, against the real container"
 ```
 
 ---
 
 ## Self-review notes
+
+**Amended 2026-09-30.** See "Amendment 2026-09-30" at the top: the lint gate is go-tricorder's baseline, the client directory is `radarclient/`, option constructors return concrete types, and Tasks 1–5 and 7–11 were re-verified at `0 issues.` in a scratch module. Task 6 is adapted by its builder (Step 7a).
 
 **Spec coverage.** §2 layout → Tasks 1, 3-7; §2.1 embed → Task 1; §2.2's `.dockerignore` → Task 1 Step 12 (the module-zip size and the shared-tag policy stay follow-ups, as §11 says); §3 surface → Task 7; §3.1 validation → Task 7; §3.2 the 60s default → Task 7; §3.3 the three departures → Task 7 (`Scan.Data` as `[]byte`, `Transport` not `HTTPClient`, no `MediaType` field); §4 options → Task 5; §4.1 mechanism → Task 5; §4.2 no client-side ranges → Global Constraint 11; §4.3 `center` in / `view` out → Task 5 and Global Constraint 12; §5 errors → Tasks 3 and 7; §5.2 decode order → Task 7; §5.3 transport faults → Task 7; §5.4 the local guard → Task 7; §6.1 the port → Task 6; §6.2 the table → Tasks 6 and 8; §6.3 the stack → Task 7; §7 metadata → Task 4; §8 sites → Tasks 1 and 2; §9.1-§9.8 → Tasks 4-11 in order; §10 repository integration → Tasks 1 and 11.
 

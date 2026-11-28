@@ -8,6 +8,36 @@ client), §6 (the error model), §9 (the test plan), §10 (migration)
 **Module:** `github.com/jacaudi/radar`, directory `client/`, **package
 `radarclient`**
 
+> **Amended 2026-09-30 — go-standards.md is binding.** During execution the
+> plan's code was linted with go-tricorder's baseline (the config go-standards
+> §8.5 names) rather than stock `golangci-lint`, and four things in this
+> document changed as a result. The body below is left as approved; where it
+> disagrees with this note, this note wins. The full account is the
+> "Amendment 2026-09-30" section of
+> `docs/plans/2026-09-22-radar-go-client-implementation.md`.
+>
+> 1. **The directory is `radarclient/`, not `client/`** — the import path is
+>    `github.com/jacaudi/radar/radarclient`. The baseline's
+>    `package-directory-mismatch` requires the package name and the directory
+>    to match; the package identifier §2 argues for is unchanged.
+> 2. **Option constructors return concrete types** (§4). `WithSource`,
+>    `WithProduct` and `WithEncoding` return `SharedOption`; the PNG-only four
+>    return `PNGOnlyOption`; `WithMinDBZ` returns `GeoJSONOnlyOption`. Each is a
+>    struct holding one unexported func, so `PNGOption` and `GeoJSONOption` stay
+>    sealed and §4.5's compile error is unchanged. The union interface `Option`
+>    is removed — nothing accepts or returns it.
+> 3. **The site-table panic lives in `mustParseSites`** (§8); `loadSites` is
+>    still a lazy `sync.OnceValue`. The code→sentinel map (§5.1) is a function,
+>    `sentinelFor`. `RoundTrip` (§6.1) is split into helpers to meet the
+>    complexity limit, so the port is no longer line-diffable inside that
+>    function.
+> 4. **The gate is `task ci`** (§10): `.taskfiles/go.yml` is included as `go:`,
+>    lint runs through `bin/custom-gcl`, tests run with `-race`, and the leaves
+>    are `go:test` / `py:test` rather than `test:go` / `test:py`.
+>
+> Unchanged, deliberately: `http.Client.Timeout` and `ResponseHeaderTimeout`
+> both stay zero (§6.3), the first with a justified `//nolint`.
+
 ---
 
 ## 1. Why this document exists

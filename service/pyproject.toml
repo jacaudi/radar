@@ -27,11 +27,11 @@ build-backend = "hatchling.build"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/radar_service"]
-# NOTE: the wheel force-include of ../sites.json is added by Task 2, together
-# with sites.json itself. Hatchling validates forced includes on every build,
-# including the editable install `uv sync` performs, so declaring it here --
-# before Task 2 generates the file -- makes `uv sync`, `task test` and
-# `task lint` fail with FileNotFoundError for the whole of Task 1.
+
+# sites.json lives at the repo root so a Go consumer can go:embed it. Ship a
+# copy inside the package too, or an installed wheel has no site table.
+[tool.hatch.build.targets.wheel.force-include]
+"../sites.json" = "radar_service/sites.json"
 
 [dependency-groups]
 dev = [

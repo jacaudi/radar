@@ -1,0 +1,980 @@
+[
+  {
+    "code": "ABC",
+    "icao": "PABC",
+    "lat": 60.791944,
+    "lon": -161.87638
+  },
+  {
+    "code": "ABR",
+    "icao": "KABR",
+    "lat": 45.455833,
+    "lon": -98.413333
+  },
+  {
+    "code": "ABX",
+    "icao": "KABX",
+    "lat": 35.149722,
+    "lon": -106.82388
+  },
+  {
+    "code": "ACG",
+    "icao": "PACG",
+    "lat": 56.852778,
+    "lon": -135.52916
+  },
+  {
+    "code": "AEC",
+    "icao": "PAEC",
+    "lat": 64.511389,
+    "lon": -165.295
+  },
+  {
+    "code": "AHG",
+    "icao": "PAHG",
+    "lat": 60.725914,
+    "lon": -151.35146
+  },
+  {
+    "code": "AIH",
+    "icao": "PAIH",
+    "lat": 59.460767,
+    "lon": -146.30344
+  },
+  {
+    "code": "AKC",
+    "icao": "PAKC",
+    "lat": 58.679444,
+    "lon": -156.62944
+  },
+  {
+    "code": "AKQ",
+    "icao": "KAKQ",
+    "lat": 36.98405,
+    "lon": -77.007361
+  },
+  {
+    "code": "AMA",
+    "icao": "KAMA",
+    "lat": 35.233333,
+    "lon": -101.70927
+  },
+  {
+    "code": "AMX",
+    "icao": "KAMX",
+    "lat": 25.611083,
+    "lon": -80.412667
+  },
+  {
+    "code": "APD",
+    "icao": "PAPD",
+    "lat": 65.035114,
+    "lon": -147.50143
+  },
+  {
+    "code": "APX",
+    "icao": "KAPX",
+    "lat": 44.90635,
+    "lon": -84.719533
+  },
+  {
+    "code": "ARX",
+    "icao": "KARX",
+    "lat": 43.822778,
+    "lon": -91.191111
+  },
+  {
+    "code": "ATX",
+    "icao": "KATX",
+    "lat": 48.194611,
+    "lon": -122.49569
+  },
+  {
+    "code": "BBX",
+    "icao": "KBBX",
+    "lat": 39.495639,
+    "lon": -121.63161
+  },
+  {
+    "code": "BGM",
+    "icao": "KBGM",
+    "lat": 42.199694,
+    "lon": -75.984722
+  },
+  {
+    "code": "BHX",
+    "icao": "KBHX",
+    "lat": 40.498583,
+    "lon": -124.29216
+  },
+  {
+    "code": "BIS",
+    "icao": "KBIS",
+    "lat": 46.770833,
+    "lon": -100.76055
+  },
+  {
+    "code": "BLX",
+    "icao": "KBLX",
+    "lat": 45.853778,
+    "lon": -108.6068
+  },
+  {
+    "code": "BMX",
+    "icao": "KBMX",
+    "lat": 33.172417,
+    "lon": -86.770167
+  },
+  {
+    "code": "BOX",
+    "icao": "KBOX",
+    "lat": 41.955778,
+    "lon": -71.136861
+  },
+  {
+    "code": "BRO",
+    "icao": "KBRO",
+    "lat": 25.916,
+    "lon": -97.418967
+  },
+  {
+    "code": "BUF",
+    "icao": "KBUF",
+    "lat": 42.948789,
+    "lon": -78.736781
+  },
+  {
+    "code": "BYX",
+    "icao": "KBYX",
+    "lat": 24.5975,
+    "lon": -81.703167
+  },
+  {
+    "code": "CAE",
+    "icao": "KCAE",
+    "lat": 33.948722,
+    "lon": -81.118278
+  },
+  {
+    "code": "CBW",
+    "icao": "KCBW",
+    "lat": 46.03925,
+    "lon": -67.806431
+  },
+  {
+    "code": "CBX",
+    "icao": "KCBX",
+    "lat": 43.490217,
+    "lon": -116.23603
+  },
+  {
+    "code": "CCX",
+    "icao": "KCCX",
+    "lat": 40.923167,
+    "lon": -78.003722
+  },
+  {
+    "code": "CLE",
+    "icao": "KCLE",
+    "lat": 41.413217,
+    "lon": -81.859867
+  },
+  {
+    "code": "CLX",
+    "icao": "KCLX",
+    "lat": 32.655528,
+    "lon": -81.042194
+  },
+  {
+    "code": "CRI",
+    "icao": "KCRI",
+    "lat": 35.238333,
+    "lon": -97.46
+  },
+  {
+    "code": "CRP",
+    "icao": "KCRP",
+    "lat": 27.784017,
+    "lon": -97.51125
+  },
+  {
+    "code": "CXX",
+    "icao": "KCXX",
+    "lat": 44.511,
+    "lon": -73.166431
+  },
+  {
+    "code": "CYS",
+    "icao": "KCYS",
+    "lat": 41.151919,
+    "lon": -104.80603
+  },
+  {
+    "code": "DAX",
+    "icao": "KDAX",
+    "lat": 38.501111,
+    "lon": -121.67783
+  },
+  {
+    "code": "DDC",
+    "icao": "KDDC",
+    "lat": 37.760833,
+    "lon": -99.968889
+  },
+  {
+    "code": "DFX",
+    "icao": "KDFX",
+    "lat": 29.273139,
+    "lon": -100.28033
+  },
+  {
+    "code": "DGX",
+    "icao": "KDGX",
+    "lat": 32.279944,
+    "lon": -89.984444
+  },
+  {
+    "code": "DIX",
+    "icao": "KDIX",
+    "lat": 39.947089,
+    "lon": -74.410731
+  },
+  {
+    "code": "DLH",
+    "icao": "KDLH",
+    "lat": 46.836944,
+    "lon": -92.209722
+  },
+  {
+    "code": "DMX",
+    "icao": "KDMX",
+    "lat": 41.7312,
+    "lon": -93.722869
+  },
+  {
+    "code": "DOX",
+    "icao": "KDOX",
+    "lat": 38.825767,
+    "lon": -75.440117
+  },
+  {
+    "code": "DTX",
+    "icao": "KDTX",
+    "lat": 42.7,
+    "lon": -83.471667
+  },
+  {
+    "code": "DVN",
+    "icao": "KDVN",
+    "lat": 41.611667,
+    "lon": -90.580833
+  },
+  {
+    "code": "DYX",
+    "icao": "KDYX",
+    "lat": 32.5385,
+    "lon": -99.254333
+  },
+  {
+    "code": "EAX",
+    "icao": "KEAX",
+    "lat": 38.81025,
+    "lon": -94.264472
+  },
+  {
+    "code": "EMX",
+    "icao": "KEMX",
+    "lat": 31.89365,
+    "lon": -110.63025
+  },
+  {
+    "code": "ENX",
+    "icao": "KENX",
+    "lat": 42.586556,
+    "lon": -74.064083
+  },
+  {
+    "code": "EOX",
+    "icao": "KEOX",
+    "lat": 31.460556,
+    "lon": -85.459389
+  },
+  {
+    "code": "EPZ",
+    "icao": "KEPZ",
+    "lat": 31.873056,
+    "lon": -106.698
+  },
+  {
+    "code": "ESX",
+    "icao": "KESX",
+    "lat": 35.70135,
+    "lon": -114.89165
+  },
+  {
+    "code": "EVX",
+    "icao": "KEVX",
+    "lat": 30.565033,
+    "lon": -85.921667
+  },
+  {
+    "code": "EWX",
+    "icao": "KEWX",
+    "lat": 29.704056,
+    "lon": -98.028611
+  },
+  {
+    "code": "EYX",
+    "icao": "KEYX",
+    "lat": 35.09785,
+    "lon": -117.56075
+  },
+  {
+    "code": "FCX",
+    "icao": "KFCX",
+    "lat": 37.0244,
+    "lon": -80.273969
+  },
+  {
+    "code": "FDR",
+    "icao": "KFDR",
+    "lat": 34.362194,
+    "lon": -98.976667
+  },
+  {
+    "code": "FDX",
+    "icao": "KFDX",
+    "lat": 34.634167,
+    "lon": -103.61888
+  },
+  {
+    "code": "FFC",
+    "icao": "KFFC",
+    "lat": 33.36355,
+    "lon": -84.56595
+  },
+  {
+    "code": "FSD",
+    "icao": "KFSD",
+    "lat": 43.587778,
+    "lon": -96.729444
+  },
+  {
+    "code": "FSX",
+    "icao": "KFSX",
+    "lat": 34.574333,
+    "lon": -111.19844
+  },
+  {
+    "code": "FTG",
+    "icao": "KFTG",
+    "lat": 39.786639,
+    "lon": -104.5458
+  },
+  {
+    "code": "FWS",
+    "icao": "KFWS",
+    "lat": 32.573,
+    "lon": -97.30315
+  },
+  {
+    "code": "GGW",
+    "icao": "KGGW",
+    "lat": 48.206361,
+    "lon": -106.62469
+  },
+  {
+    "code": "GJX",
+    "icao": "KGJX",
+    "lat": 39.062169,
+    "lon": -108.21376
+  },
+  {
+    "code": "GLD",
+    "icao": "KGLD",
+    "lat": 39.366944,
+    "lon": -101.70027
+  },
+  {
+    "code": "GRB",
+    "icao": "KGRB",
+    "lat": 44.498633,
+    "lon": -88.111111
+  },
+  {
+    "code": "GRK",
+    "icao": "KGRK",
+    "lat": 30.721833,
+    "lon": -97.382944
+  },
+  {
+    "code": "GRR",
+    "icao": "KGRR",
+    "lat": 42.893889,
+    "lon": -85.544889
+  },
+  {
+    "code": "GSP",
+    "icao": "KGSP",
+    "lat": 34.883306,
+    "lon": -82.219833
+  },
+  {
+    "code": "GUA",
+    "icao": "PGUA",
+    "lat": 13.455833,
+    "lon": 144.811111
+  },
+  {
+    "code": "GWX",
+    "icao": "KGWX",
+    "lat": 33.896917,
+    "lon": -88.329194
+  },
+  {
+    "code": "GYX",
+    "icao": "KGYX",
+    "lat": 43.891306,
+    "lon": -70.256361
+  },
+  {
+    "code": "HDC",
+    "icao": "KHDC",
+    "lat": 30.5193,
+    "lon": -90.4074
+  },
+  {
+    "code": "HDX",
+    "icao": "KHDX",
+    "lat": 33.077,
+    "lon": -106.12003
+  },
+  {
+    "code": "HGX",
+    "icao": "KHGX",
+    "lat": 29.4719,
+    "lon": -95.078733
+  },
+  {
+    "code": "HKI",
+    "icao": "PHKI",
+    "lat": 21.893889,
+    "lon": -159.5525
+  },
+  {
+    "code": "HKM",
+    "icao": "PHKM",
+    "lat": 20.125278,
+    "lon": -155.77777
+  },
+  {
+    "code": "HMO",
+    "icao": "PHMO",
+    "lat": 21.132778,
+    "lon": -157.18027
+  },
+  {
+    "code": "HNX",
+    "icao": "KHNX",
+    "lat": 36.314181,
+    "lon": -119.63213
+  },
+  {
+    "code": "HPX",
+    "icao": "KHPX",
+    "lat": 36.736972,
+    "lon": -87.285583
+  },
+  {
+    "code": "HTX",
+    "icao": "KHTX",
+    "lat": 34.930556,
+    "lon": -86.083611
+  },
+  {
+    "code": "HWA",
+    "icao": "PHWA",
+    "lat": 19.095,
+    "lon": -155.56888
+  },
+  {
+    "code": "ICT",
+    "icao": "KICT",
+    "lat": 37.654444,
+    "lon": -97.443056
+  },
+  {
+    "code": "ICX",
+    "icao": "KICX",
+    "lat": 37.59105,
+    "lon": -112.86218
+  },
+  {
+    "code": "ILN",
+    "icao": "KILN",
+    "lat": 39.420483,
+    "lon": -83.82145
+  },
+  {
+    "code": "ILX",
+    "icao": "KILX",
+    "lat": 40.1505,
+    "lon": -89.336792
+  },
+  {
+    "code": "IND",
+    "icao": "KIND",
+    "lat": 39.7075,
+    "lon": -86.280278
+  },
+  {
+    "code": "INX",
+    "icao": "KINX",
+    "lat": 36.175131,
+    "lon": -95.564161
+  },
+  {
+    "code": "IWA",
+    "icao": "KIWA",
+    "lat": 33.289233,
+    "lon": -111.66991
+  },
+  {
+    "code": "IWX",
+    "icao": "KIWX",
+    "lat": 41.358611,
+    "lon": -85.7
+  },
+  {
+    "code": "JAX",
+    "icao": "KJAX",
+    "lat": 30.484633,
+    "lon": -81.7019
+  },
+  {
+    "code": "JGX",
+    "icao": "KJGX",
+    "lat": 32.675683,
+    "lon": -83.350833
+  },
+  {
+    "code": "JKL",
+    "icao": "KJKL",
+    "lat": 37.590833,
+    "lon": -83.313056
+  },
+  {
+    "code": "JUA",
+    "icao": "TJUA",
+    "lat": 18.115667,
+    "lon": -66.078167
+  },
+  {
+    "code": "KJK",
+    "icao": "KKJK",
+    "lat": 35.924167,
+    "lon": 126.622222
+  },
+  {
+    "code": "KSG",
+    "icao": "KKSG",
+    "lat": 37.207569,
+    "lon": 127.285561
+  },
+  {
+    "code": "LBB",
+    "icao": "KLBB",
+    "lat": 33.654139,
+    "lon": -101.81416
+  },
+  {
+    "code": "LCH",
+    "icao": "KLCH",
+    "lat": 30.125306,
+    "lon": -93.215889
+  },
+  {
+    "code": "LGX",
+    "icao": "KLGX",
+    "lat": 47.116944,
+    "lon": -124.10666
+  },
+  {
+    "code": "LIX",
+    "icao": "KLIX",
+    "lat": 30.336667,
+    "lon": -89.825417
+  },
+  {
+    "code": "LNX",
+    "icao": "KLNX",
+    "lat": 41.957944,
+    "lon": -100.57622
+  },
+  {
+    "code": "LOT",
+    "icao": "KLOT",
+    "lat": 41.604444,
+    "lon": -88.084444
+  },
+  {
+    "code": "LRX",
+    "icao": "KLRX",
+    "lat": 40.73955,
+    "lon": -116.8027
+  },
+  {
+    "code": "LSX",
+    "icao": "KLSX",
+    "lat": 38.698611,
+    "lon": -90.682778
+  },
+  {
+    "code": "LTX",
+    "icao": "KLTX",
+    "lat": 33.98915,
+    "lon": -78.429108
+  },
+  {
+    "code": "LVX",
+    "icao": "KLVX",
+    "lat": 37.975278,
+    "lon": -85.943889
+  },
+  {
+    "code": "LWX",
+    "icao": "KLWX",
+    "lat": 38.976111,
+    "lon": -77.4875
+  },
+  {
+    "code": "LZK",
+    "icao": "KLZK",
+    "lat": 34.8365,
+    "lon": -92.262194
+  },
+  {
+    "code": "MAF",
+    "icao": "KMAF",
+    "lat": 31.943461,
+    "lon": -102.18925
+  },
+  {
+    "code": "MAX",
+    "icao": "KMAX",
+    "lat": 42.081169,
+    "lon": -122.71736
+  },
+  {
+    "code": "MBX",
+    "icao": "KMBX",
+    "lat": 48.393056,
+    "lon": -100.86444
+  },
+  {
+    "code": "MHX",
+    "icao": "KMHX",
+    "lat": 34.775908,
+    "lon": -76.876189
+  },
+  {
+    "code": "MKX",
+    "icao": "KMKX",
+    "lat": 42.9679,
+    "lon": -88.550667
+  },
+  {
+    "code": "MLB",
+    "icao": "KMLB",
+    "lat": 28.113194,
+    "lon": -80.654083
+  },
+  {
+    "code": "MOB",
+    "icao": "KMOB",
+    "lat": 30.679444,
+    "lon": -88.24
+  },
+  {
+    "code": "MPX",
+    "icao": "KMPX",
+    "lat": 44.848889,
+    "lon": -93.565528
+  },
+  {
+    "code": "MQT",
+    "icao": "KMQT",
+    "lat": 46.531111,
+    "lon": -87.548333
+  },
+  {
+    "code": "MRX",
+    "icao": "KMRX",
+    "lat": 36.168611,
+    "lon": -83.401944
+  },
+  {
+    "code": "MSX",
+    "icao": "KMSX",
+    "lat": 47.041,
+    "lon": -113.98622
+  },
+  {
+    "code": "MTX",
+    "icao": "KMTX",
+    "lat": 41.262778,
+    "lon": -112.44777
+  },
+  {
+    "code": "MUX",
+    "icao": "KMUX",
+    "lat": 37.155222,
+    "lon": -121.89844
+  },
+  {
+    "code": "MVX",
+    "icao": "KMVX",
+    "lat": 47.527778,
+    "lon": -97.325556
+  },
+  {
+    "code": "MXX",
+    "icao": "KMXX",
+    "lat": 32.53665,
+    "lon": -85.78975
+  },
+  {
+    "code": "NKX",
+    "icao": "KNKX",
+    "lat": 32.919017,
+    "lon": -117.0418
+  },
+  {
+    "code": "NQA",
+    "icao": "KNQA",
+    "lat": 35.344722,
+    "lon": -89.873333
+  },
+  {
+    "code": "OAX",
+    "icao": "KOAX",
+    "lat": 41.320369,
+    "lon": -96.366819
+  },
+  {
+    "code": "ODN",
+    "icao": "KODN",
+    "lat": 26.3078,
+    "lon": 127.903469
+  },
+  {
+    "code": "OHX",
+    "icao": "KOHX",
+    "lat": 36.247222,
+    "lon": -86.5625
+  },
+  {
+    "code": "OKX",
+    "icao": "KOKX",
+    "lat": 40.865528,
+    "lon": -72.863917
+  },
+  {
+    "code": "OTX",
+    "icao": "KOTX",
+    "lat": 47.680417,
+    "lon": -117.62677
+  },
+  {
+    "code": "OUN",
+    "icao": "KOUN",
+    "lat": 35.236058,
+    "lon": -97.46235
+  },
+  {
+    "code": "PAH",
+    "icao": "KPAH",
+    "lat": 37.068333,
+    "lon": -88.771944
+  },
+  {
+    "code": "PBZ",
+    "icao": "KPBZ",
+    "lat": 40.531717,
+    "lon": -80.217967
+  },
+  {
+    "code": "PDT",
+    "icao": "KPDT",
+    "lat": 45.69065,
+    "lon": -118.85293
+  },
+  {
+    "code": "PLA",
+    "icao": "KPLA",
+    "lat": 38.73028,
+    "lon": -27.32167
+  },
+  {
+    "code": "POE",
+    "icao": "KPOE",
+    "lat": 31.155278,
+    "lon": -92.976111
+  },
+  {
+    "code": "PUX",
+    "icao": "KPUX",
+    "lat": 38.45955,
+    "lon": -104.18135
+  },
+  {
+    "code": "RAX",
+    "icao": "KRAX",
+    "lat": 35.665519,
+    "lon": -78.48975
+  },
+  {
+    "code": "RGX",
+    "icao": "KRGX",
+    "lat": 39.754056,
+    "lon": -119.46202
+  },
+  {
+    "code": "RIW",
+    "icao": "KRIW",
+    "lat": 43.066089,
+    "lon": -108.4773
+  },
+  {
+    "code": "RLX",
+    "icao": "KRLX",
+    "lat": 38.311111,
+    "lon": -81.722778
+  },
+  {
+    "code": "RTX",
+    "icao": "KRTX",
+    "lat": 45.715039,
+    "lon": -122.965
+  },
+  {
+    "code": "SFX",
+    "icao": "KSFX",
+    "lat": 43.1056,
+    "lon": -112.68613
+  },
+  {
+    "code": "SGF",
+    "icao": "KSGF",
+    "lat": 37.235239,
+    "lon": -93.400419
+  },
+  {
+    "code": "SHV",
+    "icao": "KSHV",
+    "lat": 32.450833,
+    "lon": -93.84125
+  },
+  {
+    "code": "SJT",
+    "icao": "KSJT",
+    "lat": 31.371278,
+    "lon": -100.4925
+  },
+  {
+    "code": "SOX",
+    "icao": "KSOX",
+    "lat": 33.817733,
+    "lon": -117.636
+  },
+  {
+    "code": "SRX",
+    "icao": "KSRX",
+    "lat": 35.290417,
+    "lon": -94.361889
+  },
+  {
+    "code": "TBW",
+    "icao": "KTBW",
+    "lat": 27.7055,
+    "lon": -82.401778
+  },
+  {
+    "code": "TFX",
+    "icao": "KTFX",
+    "lat": 47.459583,
+    "lon": -111.38533
+  },
+  {
+    "code": "TLH",
+    "icao": "KTLH",
+    "lat": 30.397583,
+    "lon": -84.328944
+  },
+  {
+    "code": "TLX",
+    "icao": "KTLX",
+    "lat": 35.333361,
+    "lon": -97.277761
+  },
+  {
+    "code": "TWX",
+    "icao": "KTWX",
+    "lat": 38.99695,
+    "lon": -96.23255
+  },
+  {
+    "code": "TYX",
+    "icao": "KTYX",
+    "lat": 43.755694,
+    "lon": -75.679861
+  },
+  {
+    "code": "UDX",
+    "icao": "KUDX",
+    "lat": 44.124722,
+    "lon": -102.83
+  },
+  {
+    "code": "UEX",
+    "icao": "KUEX",
+    "lat": 40.320833,
+    "lon": -98.441944
+  },
+  {
+    "code": "VAX",
+    "icao": "KVAX",
+    "lat": 30.890278,
+    "lon": -83.001806
+  },
+  {
+    "code": "VBX",
+    "icao": "KVBX",
+    "lat": 34.83855,
+    "lon": -120.39791
+  },
+  {
+    "code": "VNX",
+    "icao": "KVNX",
+    "lat": 36.740617,
+    "lon": -98.127717
+  },
+  {
+    "code": "VTX",
+    "icao": "KVTX",
+    "lat": 34.412017,
+    "lon": -119.17875
+  },
+  {
+    "code": "VWX",
+    "icao": "KVWX",
+    "lat": 38.26025,
+    "lon": -87.724528
+  },
+  {
+    "code": "YUX",
+    "icao": "KYUX",
+    "lat": 32.495281,
+    "lon": -114.65671
+  }
+]

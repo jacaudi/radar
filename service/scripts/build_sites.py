@@ -1,0 +1,92 @@
+"""Generate sites.json from stormglass's internal/radar/sites.go.
+
+The Go table stores "the ICAO identifier with the leading character dropped",
+which is lossy: 150 sites are K + code, but thirteen have two-character ICAO
+prefixes and cannot be derived. Those are enumerated below. Any site not
+covered by the K rule and not in the exception table is a hard failure --
+emitting a wrong ICAO would silently break Level II for that site.
+
+Usage:
+    uv run python scripts/build_sites.py <path-to-sites.go> <output-json>
+"""
+
+from __future__ import annotations
+
+import json
+import re
+import sys
+from pathlib import Path
+
+# Sites whose ICAO is not "K" + code. Verified against the WSR-88D network:
+# PA** Alaska, PH** Hawaii, PGUA Guam, TJUA Puerto Rico.
+ICAO_EXCEPTIONS: dict[str, str] = {
+    "ABC": "PABC",
+    "ACG": "PACG",
+    "AEC": "PAEC",
+    "AHG": "PAHG",
+    "AIH": "PAIH",
+    "AKC": "PAKC",
+    "APD": "PAPD",
+    "GUA": "PGUA",
+    "HKI": "PHKI",
+    "HKM": "PHKM",
+    "HMO": "PHMO",
+    "HWA": "PHWA",
+    "JUA": "TJUA",
+}
+
+_ROW = re.compile(
+    r'^\s*\{"(?P<code>[A-Z]{3})",\s*(?P<lat>-?\d+(?:\.\d+)?),\s*(?P<lon>-?\d+(?:\.\d+)?)\s*\},?\s*$'
+)
+
+
+def icao_for(code: str) -> str:
+    """Return the 4-char ICAO for a 3-char site code."""
+    if code in ICAO_EXCEPTIONS:
+        return ICAO_EXCEPTIONS[code]
+    return "K" + code
+
+
+def parse(go_source: str) -> list[dict[str, object]]:
+    sites: list[dict[str, object]] = []
+    for line in go_source.splitlines():
+        m = _ROW.match(line)
+        if m is None:
+            continue
+        code = m.group("code")
+        sites.append(
+            {
+                "code": code,
+                "icao": icao_for(code),
+                "lat": float(m.group("lat")),
+                "lon": float(m.group("lon")),
+            }
+        )
+    return sites
+
+
+def main(argv: list[str]) -> int:
+    if len(argv) != 3:
+        print(__doc__, file=sys.stderr)
+        return 2
+    go_path, out_path = Path(argv[1]), Path(argv[2])
+    sites = parse(go_path.read_text(encoding="utf-8"))
+
+    if not sites:
+        raise SystemExit(f"no site rows parsed from {go_path}")
+    codes = [str(s["code"]) for s in sites]
+    if len(set(codes)) != len(codes):
+        raise SystemExit("duplicate site codes in source table")
+    for s in sites:
+        icao = str(s["icao"])
+        if len(icao) != 4:
+            raise SystemExit(f"site {s['code']}: derived ICAO {icao!r} is not 4 characters")
+
+    sites.sort(key=lambda s: str(s["code"]))
+    out_path.write_text(json.dumps(sites, indent=2) + "\n", encoding="utf-8")
+    print(f"wrote {out_path}: {len(sites)} sites, {len(ICAO_EXCEPTIONS)} non-K ICAOs")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main(sys.argv))

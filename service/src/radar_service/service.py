@@ -189,6 +189,18 @@ class RadarService:
         one layer down); it only coalesces duplicate work for one key.
         """
         ttl = self._config.discovery_ttl_seconds
+
+        # Validate the product BEFORE anything is keyed on it. `product`
+        # arrives from the query string with only a length bound, so a
+        # per-key lock created ahead of validation lets any caller grow
+        # _discovery_key_locks without limit -- one retained Lock per
+        # distinct rejected string, at a point before queue admission so
+        # nothing rate-limits it. Both sources reject an unknown product
+        # at the top of latest(), before any S3 call, so delegating here
+        # costs nothing and keeps the source's own message.
+        if product not in source.products:
+            return source.latest(site, product)
+
         key = (source.name, site.code, product)
 
         with self._discovery_lock:

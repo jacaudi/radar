@@ -331,6 +331,24 @@ def test_download_and_decode_run_inside_the_queue(parts) -> None:
     assert seen["decode"].startswith("radar-render")
 
 
+def test_a_rejected_product_never_creates_a_per_key_lock(parts) -> None:
+    """The per-key discovery lock must not be keyed on unvalidated input.
+
+    `product` reaches serve() from the query string with only a length bound,
+    and rejection happens before queue admission, so nothing rate-limits it.
+    Creating the lock ahead of validation retained one Lock per distinct
+    bogus string -- measured at 5000 entries from 5000 rejected requests.
+    """
+    svc, _source, _renderer, _cache = parts
+    for i in range(50):
+        with pytest.raises(ServiceError) as caught:
+            svc.serve(_req(product=f"bogus-{i}"))
+        assert caught.value.code == "unsupported"
+
+    assert svc._discovery_key_locks == {}
+    assert svc._discovery == {}
+
+
 def test_discovery_cache_expires(parts) -> None:
     """Without a monotonic seam this cannot be written at all.
 

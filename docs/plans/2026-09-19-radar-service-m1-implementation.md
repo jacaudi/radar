@@ -5052,6 +5052,11 @@ class FakeSource:
         self.decode_calls = 0
         self.identity = "vol-1"
         self.ref_or_none: bool = True
+        # Mutable so tests can simulate a Level II volume growing
+        # mid-cycle: same identity, more chunks landed. Defaults match
+        # the literals previously hardcoded in latest().
+        self.locator: tuple[str, ...] = ("k",)
+        self.complete: bool = True
 
     def latest(self, site, product):
         self.latest_calls += 1
@@ -5259,7 +5264,7 @@ def test_format_is_part_of_the_cache_key(parts) -> None:
     scan and options would share one entry, and the second caller would
     receive PNG bytes under Content-Type: application/geo+json.
     """
-    svc, _source, renderer, _cache = parts
+    svc, _source, _renderer, _cache = parts
     png = svc.serve(_req(fmt="png"))
     svc._renderer_factory = _geojson_factory  # type: ignore[attr-defined]
     geojson = svc.serve(_req(fmt="geojson"))
@@ -5319,8 +5324,15 @@ def test_discovery_cache_expires(parts) -> None:
 
     Measured: removing the TTL comparison entirely -- so a discovery
     result is cached forever -- survived the whole file.
+
+    The `parts` fixture builds its Config with discovery_ttl_seconds=0,
+    which every other test here relies on so repeated serve() calls
+    re-discover. This test must override it: without the override TTL
+    caching is off entirely and every assertion below is true for the
+    wrong reason.
     """
     svc, source, _renderer, _cache = parts
+    svc._config = Config(discovery_ttl_seconds=30)  # type: ignore[attr-defined]
     ticks = [1000.0]
     svc._monotonic = lambda: ticks[0]  # type: ignore[attr-defined]
 

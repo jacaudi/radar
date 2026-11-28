@@ -281,22 +281,18 @@ Two properties do the load-bearing work here, and neither is optional:
 The `render_queue` check is always reported in `/ready`'s body and always
 exported to Prometheus, independent of whether it is gating status.
 
-**Where operators should override to `false`.** Two topologies where flipping
-readiness is actively harmful, both of which exist today:
+The default is `true` because `radar` is deployed as its **own standalone
+Service**, not as a sidecar container inside a consumer's Pod (§9). In that
+topology readiness withdrawal is real load balancing: a saturated replica is
+taken out of the Service's endpoints, its siblings absorb the traffic, and no
+unrelated workload is affected. That is the shape the service should behave
+well in without configuration.
 
-1. **DRAS's Pod.** The renderer runs as a second container in the dras Pod, and
-   Kubernetes aggregates container readiness to the Pod — so a saturated
-   renderer would pull the unrelated dras worker out of rotation. DRAS's chart
-   sets `READY_FAIL_ON_QUEUE_FULL=false`; see §9 Phase 2.
-2. **Any single-replica deployment.** With no sibling to shed to, withdrawing
-   the only endpoint converts a slowdown into a hard outage. Stormglass's
-   Compose and single-replica Kubernetes deployments set it `false`; see §9
-   Phase 3.
-
-The default is `true` because the deployment shape this project exists to
-enable — `radar` as a standalone multi-replica Deployment shared by both
-parents — is the one where readiness-based shedding is genuinely correct, and
-that is where the service should behave well without configuration.
+**Where operators should override to `false`.** One case: a **single-replica
+deployment**, where there is no sibling to shed to and withdrawing the only
+endpoint converts a slowdown into a hard outage. Stormglass's Compose stack and
+any single-replica Kubernetes values set it `false`; see §9 Phase 3. Raise the
+replica count and the default becomes correct again.
 
 ### 2.6 Site table
 
@@ -426,7 +422,7 @@ on invalid config.
 | `RENDER_QUEUE_TIMEOUT` | `10` | seconds a request waits for a worker before `queue_full` |
 | `READY_REQUIRE_SOURCES` | `l2,l3` | which source checks gate `/ready` (§7.3) |
 | `READY_CACHE_SECONDS` | `30` | TTL on network readiness checks |
-| `READY_FAIL_ON_QUEUE_FULL` | `true` | sustained queue saturation flips `/ready`; set `false` for sidecar or single-replica deploys (§2.5) |
+| `READY_FAIL_ON_QUEUE_FULL` | `true` | sustained queue saturation flips `/ready`; set `false` for single-replica deploys (§2.5) |
 | `READY_QUEUE_SATURATED_SECONDS` | `15` | hysteresis window in both directions for the above |
 
 S3 access is anonymous (`UNSIGNED`) against public buckets; no credentials are
@@ -618,20 +614,28 @@ Removal from the parent repos is **last**. Both sidecars are load-bearing
 today, and neither repo is touched until the new service is green and
 published.
 
+**`radar` is its own Service.** It is deployed as a standalone Deployment +
+Service that both parents reach over the network by URL, not as a sidecar
+container inside either parent's Pod. This is a change from DRAS's current
+topology, where the renderer is a second container in the dras Pod, and it is
+what makes the readiness behavior in §2.5 correct by default.
+
 **Phase 1 — build `radar`.** Both sources, both renderers, full matrix, health
 checks, Go client, CI green, image published to `ghcr.io/jacaudi/radar`.
 Nothing in DRAS or Stormglass changes.
 
+**Phase 1.5 — deploy `radar` standalone.** Its own Deployment, Service, and
+probes (`/health` liveness, `/ready` readiness and startup), reachable at a
+stable in-cluster URL before either parent is repointed at it.
+
 **Phase 2 — cut DRAS over.**
 - Replace `dras/internal/renderer` with `radarclient` behind DRAS's existing
   `image.Source` adapter; handle `vcp` becoming `*int`.
-- Repoint `chart/values.yaml` at `ghcr.io/jacaudi/radar`.
-- Update probes: `/healthz` → `/health` for liveness, `/ready` for readiness
-  and startup.
-- **Set `READY_FAIL_ON_QUEUE_FULL=false` in the chart.** The renderer is a
-  second container in the dras Pod, so container readiness aggregates to the
-  Pod — leaving the default `true` would let render saturation pull the dras
-  worker out of rotation. §2.5.
+- **Remove the renderer container from the dras Pod.** `chart/values.yaml`'s
+  single-pod two-container layout collapses back to one container; the
+  renderer image, its resource block, its probes, and its shared volume all
+  come out, replaced by a `RADAR_URL` pointing at the Phase 1.5 Service. This
+  is the largest chart change in the migration, not an image bump.
 - Verify against a live render before proceeding.
 
 **Phase 3 — cut Stormglass over.**
@@ -639,9 +643,9 @@ Nothing in DRAS or Stormglass changes.
   `internal/httpserver/radar.go` and its Contract C status mapping.
 - Update `deploy/docker-compose.yml`, `deploy/kubernetes/values.yaml`, and the
   Dockerfile `HEALTHCHECK` path.
-- **Set `READY_FAIL_ON_QUEUE_FULL=false`** in Compose and in any
-  single-replica Kubernetes values — with no sibling replica to shed to,
-  withdrawing the only endpoint turns a slowdown into an outage. §2.5.
+- **Set `READY_FAIL_ON_QUEUE_FULL=false`** on any single-replica `radar`
+  deployment, including the Compose stack — with no sibling replica to shed
+  to, withdrawing the only endpoint turns a slowdown into an outage. §2.5.
 - Verify the browser radar card against a live scan before proceeding.
 
 **Phase 4 — delete.** Only once both parents are verified in place:

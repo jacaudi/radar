@@ -188,6 +188,14 @@ dev = [
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 asyncio_mode = "auto"
+# Py-ART 2.2.5 emits a module-level deprecation notice steering callers to
+# xradar on every read_nexrad_archive call. It is a forward-looking notice,
+# not behavioural drift, and this suite's convention is pristine output --
+# four recurring lines would mask the next real warning. Scoped to that one
+# message so every other warning still surfaces.
+filterwarnings = [
+    "ignore:.*NEXRAD Level 2 module is deprecated.*:UserWarning",
+]
 
 [tool.ruff]
 line-length = 100
@@ -2614,7 +2622,11 @@ class Level2Source:
         self._client = client if client is not None else boto3.client(
             "s3",
             region_name=region,
-            config=BotocoreConfig(signature_version=UNSIGNED, max_pool_connections=64),
+            # Derived, not hardcoded: a caller raising list_workers past the
+            # pool size gets connection contention and botocore warnings.
+            config=BotocoreConfig(
+                signature_version=UNSIGNED, max_pool_connections=list_workers
+            ),
         )
 
     def latest(self, site: Site, product: str) -> ScanRef | None:
@@ -2640,7 +2652,25 @@ class Level2Source:
         def stamp_of(item: tuple[int, list[tuple[str, dt.datetime]]]) -> str:
             return item[1][-1][0].rsplit("/", 1)[-1][:_STAMP_LEN]
 
-        _slot, entries = max(non_empty, key=stamp_of)
+        def has_started_only(item: tuple[int, list[tuple[str, dt.datetime]]]) -> bool:
+            """True when a slot holds nothing but a volume-header chunk.
+
+            Serving an in-progress volume is deliberate -- the renderer works
+            on whatever chunks are present, and a partial render expires with
+            the cache. That reasoning assumes there is something to render.
+            A slot holding only the -S chunk has the volume header and the
+            first radials and nothing else, so it decodes to a fraction of a
+            sweep or fails outright -- and because it carries the newest
+            stamp, it would beat the complete volume next to it for the first
+            seconds of every 4-6 minute cycle, at every site.
+            """
+            suffixes = [key.rsplit("/", 1)[-1][-2:] for key, _ in item[1]]
+            return all(suffix == "-S" for suffix in suffixes)
+
+        usable = [item for item in non_empty if not has_started_only(item)]
+        # Fall back to the header-only volume only when it is all there is:
+        # a 502 the caller can retry beats inventing a scan that is not there.
+        _slot, entries = max(usable or non_empty, key=stamp_of)
         stamp = stamp_of((_slot, entries))
 
         # A slot mid-overwrite can hold two volumes; keep only the winner's.
@@ -2776,15 +2806,25 @@ def select_sweep(radar: Any) -> int:
     with_data = [i for i in candidates if _field_count(radar, i, "reflectivity") > 0]
     if with_data:
         return max(with_data)
-    if candidates:
-        return max(candidates)
-    return int(np.argmin(angles))
+    # No further fallback: candidates always contains argmin(angles), because
+    # argmin is by definition within tolerance of the minimum, so a
+    # `if candidates` branch here would be unreachable and would read as
+    # though the tolerance band might miss.
+    return max(candidates)
 
 
 def _field_count(radar: Any, sweep: int, field: str) -> int:
-    """Valid (unmasked) sample count for one field in one sweep."""
+    """Valid (unmasked) sample count for one field in one sweep.
+
+    Returns -1 for a field the volume does not carry at all, which is a
+    different thing from a field that is present with no valid gates.
+    select_sweep tests velocity == 0 to identify a surveillance cut, so an
+    absent velocity field returning 0 would mark EVERY sweep surveillance and
+    silently hand back the Doppler cut -- the exact defect the velocity rule
+    exists to prevent.
+    """
     if field not in radar.fields:
-        return 0
+        return -1
     try:
         data = radar.get_field(sweep, field)
     except (KeyError, IndexError):
@@ -2823,16 +2863,20 @@ def _vcp(radar: Any) -> int:
 
     Uses `is not None` rather than a truthy check so a present-but-zero value
     is not silently treated as missing.
+
+    Raises rather than returning 0 when the header carries no VCP: 0 is not a
+    valid VCP, so returning it satisfies the non-null-int constraint by
+    fabricating a value, and ships a scan whose header says something untrue.
     """
     raw = radar.metadata.get("vcp_pattern")
     if raw is None:
         raw = radar.metadata.get("vcp")
     if raw is None:
-        return 0
+        raise ServiceError("decode_failed", "volume header carries no VCP")
     try:
         return int(raw)
-    except (TypeError, ValueError):
-        return 0
+    except (TypeError, ValueError) as exc:
+        raise ServiceError("decode_failed", "volume header carries no VCP") from exc
 ```
 
 - [ ] **Step 3b: Register the source**

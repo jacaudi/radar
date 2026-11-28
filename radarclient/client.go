@@ -300,8 +300,12 @@ func decodeAPIError(resp *http.Response) error {
 	// A body that cannot be read is handled exactly like one that is not the
 	// envelope: both leave envelope.Error empty.
 	if body, err := io.ReadAll(io.LimitReader(resp.Body, maxErrorBodyBytes)); err == nil {
-		err = json.Unmarshal(body, &envelope)
-		if err != nil {
+		// A member of the wrong JSON type is skipped and the rest still
+		// decodes, so a mistyped detail costs the detail and not the code.
+		// Any other failure means the body is not JSON, and whatever was
+		// decoded before it stopped is not trusted.
+		var typeErr *json.UnmarshalTypeError
+		if err := json.Unmarshal(body, &envelope); err != nil && !errors.As(err, &typeErr) {
 			envelope.Error = ""
 		}
 	}
@@ -318,8 +322,13 @@ func decodeAPIError(resp *http.Response) error {
 	}
 	// A code outside the closed set keeps its Code and unwraps to
 	// ErrInternal (APIError.Unwrap). Never a nil error, never a seventh
-	// sentinel invented at runtime.
-	return &APIError{Code: envelope.Error, Detail: envelope.Detail, Status: resp.StatusCode}
+	// sentinel invented at runtime. A detail that is empty, absent or of the
+	// wrong type falls back to the status text, as the branch above does.
+	return &APIError{
+		Code:   envelope.Error,
+		Detail: cmp.Or(envelope.Detail, statusText(resp.StatusCode)),
+		Status: resp.StatusCode,
+	}
 }
 
 func statusText(status int) string {

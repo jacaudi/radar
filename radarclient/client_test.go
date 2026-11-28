@@ -317,6 +317,64 @@ func TestErrors_EveryShapeOnANon2xx(t *testing.T) {
 	}
 }
 
+// The envelope's two members are decoded independently. A detail the client
+// cannot use — the wrong JSON type, empty, or absent — costs the detail and
+// nothing else: the code still selects its sentinel, and Detail falls back to
+// the status text. A code the client cannot use still means "internal".
+func TestErrors_AnUnusableDetailDoesNotCostTheCode(t *testing.T) {
+	cases := []struct {
+		name         string
+		status       int
+		body         string
+		wantCode     string
+		wantDetail   string
+		wantSentinel error
+	}{
+		{"a string detail is kept as sent", 400, `{"error":"unsupported","detail":"invalid width"}`,
+			"unsupported", "invalid width", ErrUnsupported},
+		{"a number detail", 404, `{"error":"no_recent_scan","detail":123}`,
+			"no_recent_scan", "Not Found", ErrNoRecentScan},
+		{"an object detail", 503, `{"error":"queue_full","detail":{"a":1}}`,
+			"queue_full", "Service Unavailable", ErrQueueFull},
+		{"a mistyped detail ahead of the code", 400, `{"detail":[1],"error":"unsupported"}`,
+			"unsupported", "Bad Request", ErrUnsupported},
+		{"an empty detail", 404, `{"error":"no_recent_scan","detail":""}`,
+			"no_recent_scan", "Not Found", ErrNoRecentScan},
+		{"no detail member", 502, `{"error":"decode_failed"}`,
+			"decode_failed", "Bad Gateway", ErrDecodeFailed},
+		{"a mistyped code is not a code", 404, `{"error":7,"detail":"x"}`,
+			"internal", "Not Found", ErrInternal},
+		{"a syntax error after a valid code", 404, `{"error":"no_recent_scan","detail":}`,
+			"internal", "Not Found", ErrInternal},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				// Retry-After: 0 keeps the retried 503 row fast.
+				w.Header().Set("Retry-After", "0")
+				w.WriteHeader(tc.status)
+				_, _ = w.Write([]byte(tc.body))
+			}))
+			defer srv.Close()
+
+			_, err := newTestClient(t, srv.URL).PNG(t.Context(), "TLX")
+			var apiErr *APIError
+			if !errors.As(err, &apiErr) {
+				t.Fatalf("errors.As did not yield *APIError; err = %v", err)
+			}
+			if apiErr.Code != tc.wantCode {
+				t.Errorf("Code = %q, want %q", apiErr.Code, tc.wantCode)
+			}
+			if apiErr.Detail != tc.wantDetail {
+				t.Errorf("Detail = %q, want %q", apiErr.Detail, tc.wantDetail)
+			}
+			if !errors.Is(err, tc.wantSentinel) {
+				t.Errorf("errors.Is(err, %v) = false; err = %v", tc.wantSentinel, err)
+			}
+		})
+	}
+}
+
 func TestTransportFaults_AreNotMappedOntoTheSixCodes(t *testing.T) {
 	cases := []struct {
 		name    string

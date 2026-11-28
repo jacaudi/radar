@@ -17,13 +17,16 @@ import re
 from typing import Any
 
 import geojsoncontour  # type: ignore[import-untyped]
+import matplotlib.colors as mcolors
 import matplotlib.pyplot as plt
 import numpy as np
+import pyart  # type: ignore[import-untyped]  # noqa: F401 - registers "NWSRef"
 
 from radar_service.config import Config
 from radar_service.errors import ServiceError
 from radar_service.model import DecodedScan, RenderOptions, iso_z
 from radar_service.renderers.base import RenderResult, extent_of
+from radar_service.renderers.style import RenderStyle
 
 
 class GeoJsonRenderer:
@@ -32,6 +35,9 @@ class GeoJsonRenderer:
     name = "geojson"
     media_type = "application/geo+json"
     accepts_view_options = False
+
+    def __init__(self, style: RenderStyle | None = None) -> None:
+        self._style = style if style is not None else RenderStyle.from_env()
 
     def render(self, scan: DecodedScan, opts: RenderOptions, config: Config) -> RenderResult:
         # bbox is computed from the UNDECIMATED gates, deliberately separate
@@ -65,7 +71,21 @@ class GeoJsonRenderer:
         levels = config.dbz_level_values()
         fig, ax = plt.subplots()
         try:
-            contours = ax.tricontourf(lon, lat, values, levels=levels, extend="neither")
+            # cmap and norm, not matplotlib's defaults: the band colours
+            # geojsoncontour copies into each feature's `fill` are what a
+            # GeoJSON client draws, so they must be the same scale the PNG
+            # renderer plots. norm spans the FULL [vmin, vmax] range rather
+            # than the requested levels, so a band's colour does not shift
+            # when GEOJSON_DBZ_LEVELS changes.
+            contours = ax.tricontourf(
+                lon,
+                lat,
+                values,
+                levels=levels,
+                extend="neither",
+                cmap=self._style.cmap,
+                norm=mcolors.Normalize(vmin=self._style.vmin, vmax=self._style.vmax),
+            )
             collection: dict[str, Any] = geojsoncontour.contourf_to_geojson(
                 contours, ndigits=5, serialize=False
             )

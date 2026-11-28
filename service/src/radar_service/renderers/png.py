@@ -201,7 +201,7 @@ def _render_figure(
             title_flag=True,
             vmin=style.vmin,
             vmax=style.vmax,
-            cmap="NWSRef",
+            cmap=style.cmap,
             embellish=False,  # We add our own basemap features above.
         )
 

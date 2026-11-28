@@ -73,8 +73,8 @@ _MAX_RENDER_WORKERS = 4
 # a CIRCULAR import, not merely an expensive one. Second, config.py is
 # imported by renderers/style.py and by main.py before anything touches a
 # source, and the registry pulls pyart, cartopy and matplotlib into that path.
-# The duplication is guarded by a test (Step 1) that imports both from the
-# test module, where no cycle applies.
+# The duplication is guarded by test_valid_sources_matches_the_source_registry,
+# which imports both from the test module, where no cycle applies.
 _VALID_SOURCES = frozenset({"l2", "l3"})
 # The same set: requiring every configured source is the safe default, and
 # writing the literal twice would let the two drift.

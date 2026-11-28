@@ -164,7 +164,7 @@ def test_refresh_retries_a_failed_static_check(monkeypatch: pytest.MonkeyPatch, 
 
 
 def test_refresh_does_not_rerun_a_passing_static_check(monkeypatch: pytest.MonkeyPatch, s3) -> None:
-    """cartopy_cache reads ~72k records; re-running it every 30s is waste."""
+    """cartopy_cache opens nine shapefiles and checks headers; re-running it every 30s is waste."""
     mon = _monitor(Config())
     mon._put(_result("cartopy_cache", kind="static", status="pass"))
 

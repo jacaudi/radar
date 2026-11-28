@@ -50,7 +50,7 @@ def test_an_idle_queue_passes() -> None:
 
 def test_the_detail_reports_depth_and_workers() -> None:
     r = _monitor(FakeQueue(capacity=8, depth=3, busy=4), _Clock())._render_queue_check()
-    assert "3/8" in r.detail and "4" in r.detail
+    assert r.detail == "3/8 queued, 4 workers busy"
 
 
 def test_brief_saturation_does_not_flip_it() -> None:

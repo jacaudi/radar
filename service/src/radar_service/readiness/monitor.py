@@ -4,7 +4,7 @@ The division of labour is §7.2's: static and startup checks are evaluated
 once at boot and latched; failed static checks are retried by the refresher
 so a fixed permission recovers without a restart; network checks are
 refreshed on a background thread; and exactly one check -- render_queue --
-is evaluated inline (Task 6).
+is evaluated inline.
 
 Nothing here performs I/O on a probe request.
 """
@@ -106,9 +106,10 @@ class ReadinessMonitor:
     def refresh(self, client: Any | None = None) -> None:
         """One pass: both buckets, plus any static check that is failing.
 
-        Passing static checks are NOT re-run. cartopy_cache reads ~72,000
-        shapefile records and nothing it tests can change without a restart;
-        re-reading it every 30 seconds would be pure waste.
+        Passing static checks are NOT re-run. cartopy_cache opens nine
+        shapefiles and validates each one's header -- no record count -- and
+        nothing it tests can change without a restart; re-reading it every 30
+        seconds would be pure waste.
         """
         required = self._config.ready_require_sources
         self._put(

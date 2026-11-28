@@ -80,4 +80,5 @@ def test_an_empty_document_is_never_ready() -> None:
 def test_document_carries_status_version_and_checks_in_order() -> None:
     doc = ReadinessSnapshot(checks=(_check("first"), _check("second"))).to_dict("1.4.0")
     assert list(doc) == ["status", "version", "checks"]
+    assert doc["version"] == "1.4.0"
     assert [c["name"] for c in doc["checks"]] == ["first", "second"]

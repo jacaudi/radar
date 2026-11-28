@@ -158,12 +158,12 @@ def build_app(config: Config | None = None, service: _Servable | None = None) ->
     _provider, render_metrics, instruments = shared_metrics()
     app.state.metrics = instruments
 
-    # /health, /ready and /metrics are registered BEFORE /v1/scan/{site} and
-    # must stay that way: §7.6 mechanism 5 requires the probe routes to be
-    # ahead of, and exempt from, any middleware on the render path. There is
-    # no such middleware today, which is exactly why this comment exists --
-    # the first one added would otherwise silently make the probes wait behind
-    # a 40-second render.
+    # §7.6 mechanism 5 wants the probe routes exempt from any middleware on
+    # the render path. Registration order does NOT achieve that: Starlette's
+    # build_middleware_stack wraps the whole router, so middleware added later
+    # will wrap /health, /ready and /metrics too. There is no middleware today.
+    # Whoever adds the first one must implement the exemption explicitly --
+    # a path check inside the middleware, or a separate sub-app for the probes.
     @app.get("/metrics")
     async def metrics() -> Response:
         """Prometheus text exposition. Requires nothing external."""

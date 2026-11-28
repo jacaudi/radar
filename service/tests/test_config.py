@@ -243,14 +243,14 @@ def test_ready_require_sources_tolerates_spacing(monkeypatch: pytest.MonkeyPatch
 
 def test_ready_require_sources_rejects_an_unknown_source(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("READY_REQUIRE_SOURCES", "l2,l4")
-    with pytest.raises(ValueError, match="READY_REQUIRE_SOURCES"):
+    with pytest.raises(ValueError, match="unknown source"):
         Config.from_env()
 
 
 def test_ready_require_sources_rejects_empty_selection(monkeypatch: pytest.MonkeyPatch) -> None:
     """An empty required set would make /ready green with both buckets down."""
     monkeypatch.setenv("READY_REQUIRE_SOURCES", ",")
-    with pytest.raises(ValueError, match="READY_REQUIRE_SOURCES"):
+    with pytest.raises(ValueError, match="must name at least one source"):
         Config.from_env()
 
 

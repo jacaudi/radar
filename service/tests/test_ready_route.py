@@ -9,6 +9,7 @@ from fastapi.testclient import TestClient
 from radar_service.app import build_app
 from radar_service.config import Config
 from radar_service.readiness.model import CheckResult, ReadinessSnapshot
+from radar_service.version import VERSION
 
 from .test_app import FakeService
 
@@ -47,7 +48,7 @@ def test_ready_returns_200_and_the_document() -> None:
     body = resp.json()
     assert body["status"] == "ready"
     assert body["checks"][0]["name"] == "sites_table"
-    assert "version" in body
+    assert body["version"] == VERSION
 
 
 def test_not_ready_returns_503_with_the_same_shape() -> None:
@@ -58,6 +59,7 @@ def test_not_ready_returns_503_with_the_same_shape() -> None:
     assert body["status"] == "not_ready"
     assert "error" not in body
     assert body["checks"][0]["status"] == "fail"
+    assert resp.headers["cache-control"] == "no-store"
 
 
 def test_ready_is_not_cached() -> None:

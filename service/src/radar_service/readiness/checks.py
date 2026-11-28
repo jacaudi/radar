@@ -260,10 +260,13 @@ def check_bucket(
 
         s3 = client
         if s3 is None:
-            # 2.5s each, one attempt: connect + read cannot exceed §7.2's
-            # 5-second budget. This runs on the refresher, never on a probe,
-            # but an unbounded connect would wedge the refresher and stale
-            # every result.
+            # The socket phases are bounded at 2.5s each (connect, read), one
+            # attempt. But DNS resolution (socket.getaddrinfo) runs BEFORE
+            # settimeout applies and is bounded only by the OS resolver, not
+            # by botocore -- so a hung resolver can make a refresh pass take
+            # considerably longer than the 5s the socket timeouts suggest.
+            # This runs on the refresher, never on a probe, but an unbounded
+            # connect would wedge the refresher and stale every result.
             s3 = boto3.client(
                 "s3",
                 region_name=region,
@@ -302,8 +305,8 @@ def check_bucket(
 
 # Document order, matching §7.2's example body. Each entry carries the NAME
 # of the result it produces: the refresher retries a failed static check by
-# that name (Task 5), and deriving it from `fn.__name__` breaks the moment a
-# check is wrapped or substituted.
+# that name, and deriving it from `fn.__name__` breaks the moment a check is
+# wrapped or substituted.
 STATIC_CHECKS: tuple[tuple[str, Callable[[], CheckResult]], ...] = (
     ("sites_table", check_sites_table),
     ("pyart_import", check_pyart_import),

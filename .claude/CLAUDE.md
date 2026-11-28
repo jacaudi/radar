@@ -53,7 +53,7 @@ packaged artifact works against real data.
 
 ### 1. Unit tests — TDD, and they must stay silent
 
-`service/tests/`, 18 modules. Write the failing test first; S3 is faked with
+`service/tests/`, 28 modules. Write the failing test first; S3 is faked with
 `moto`. The suite's convention is **pristine output**: `task test` passes with
 0 warnings, and four `filterwarnings` entries in `pyproject.toml` are scoped to
 exact upstream messages so the next real warning still surfaces. Do not widen
@@ -90,7 +90,8 @@ which must pass:
 7. `?min_dbz=` is rejected on `format=png` rather than silently ignored
 8. A **bad env value exits non-zero** rather than starting — Global Constraint
    9, and the one Blocking finding of the M1 whole-branch review
-9. The viewer loads every frame with no page error
+9. The viewer loads every frame with no page error, and each frame's
+   GeoJSON is a FeatureCollection carrying features
 10. **At least 500 pixels are painted onto the map**
 
 Check 10 is the one that matters, and the reason `tools/viewer` exists: 1–9
@@ -137,4 +138,7 @@ has the detail.
 The Go client module (`github.com/jacaudi/radar/client`) that both parents
 import, OTLP metric push and traces (§8.2 Sink 1, §8.3), and the archiving
 subsystem (`ARCHIVE_URI`, and the `archive_dest` readiness check that appears
-only when it is set).
+only when it is set). Also deliberately out of scope for this milestone:
+`radar_render_queue_wait_seconds` (unimplementable without modifying
+`RenderQueue`) and the design's under-load probe test (needs a load harness
+this branch does not build).

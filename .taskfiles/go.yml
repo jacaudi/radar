@@ -87,7 +87,8 @@ tasks:
       # Reads RADAR_BASE_URL and RADAR_SITE from the environment; the test
       # skips without them. -timeout bounds the whole LEG, and go test's 10m
       # default is not enough: five subtests make five network calls between
-      # them, and a single pathological call is 4 attempts at the 180s
+      # them (seven when the base64 pair is retried), and a single
+      # pathological call is 4 attempts at the 180s
       # per-attempt deadline plus backoff (~12 minutes). 15m is a backstop
       # against a hung container, not a budget anyone should reach.
       - go test -tags integration -count=1 -v -timeout 15m -run TestIntegration {{.GO_PKGS}}

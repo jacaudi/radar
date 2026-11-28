@@ -3522,23 +3522,38 @@ from __future__ import annotations
 
 import os
 from dataclasses import dataclass
+from typing import NoReturn
+
+
+def _blank(key: str) -> NoReturn:
+    raise ValueError(f"{key} is set but empty; unset it to use the default")
 
 
 def _bool_env(key: str, default: bool) -> bool:
     raw = os.environ.get(key)
-    if raw is None or raw == "":
+    if raw is None:
         return default
+    if not raw.strip():
+        _blank(key)
     return raw.strip().lower() in {"1", "true", "yes", "on"}
 
 
 def _float_env(key: str, default: float) -> float:
     raw = os.environ.get(key)
-    return default if raw is None or raw == "" else float(raw)
+    if raw is None:
+        return default
+    if not raw.strip():
+        _blank(key)
+    return float(raw)
 
 
 def _int_env(key: str, default: int) -> int:
     raw = os.environ.get(key)
-    return default if raw is None or raw == "" else int(raw)
+    if raw is None:
+        return default
+    if not raw.strip():
+        _blank(key)
+    return int(raw)
 
 
 @dataclass(frozen=True)

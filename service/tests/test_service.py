@@ -1,3 +1,4 @@
+import threading
 from datetime import UTC, datetime, timedelta
 
 import pytest
@@ -28,6 +29,12 @@ class FakeSource:
         self.decode_calls = 0
         self.identity = "vol-1"
         self.ref_or_none: bool = True
+        # Mutable so tests can simulate a Level II volume growing mid-cycle:
+        # same identity, more chunks landed. Defaults match the literals the
+        # plan's fence originally hardcoded here, so every test that doesn't
+        # touch these keeps its prior behavior.
+        self.locator: tuple[str, ...] = ("k",)
+        self.complete: bool = True
 
     def latest(self, site, product):
         self.latest_calls += 1
@@ -43,8 +50,8 @@ class FakeSource:
             identity=self.identity,
             scan_time=WHEN,
             uploaded_at=WHEN,
-            complete=True,
-            locator=("k",),
+            complete=self.complete,
+            locator=self.locator,
         )
 
     def download(self, ref):
@@ -224,6 +231,119 @@ def _geojson_factory(_name):
             "render": lambda self, s, o, c: RenderResult(payload=b"{}", bbox=None),
         },
     )()
+
+
+@pytest.mark.parametrize(
+    "first,second",
+    [
+        ({"width": 400}, {"width": 401}),
+        ({"height": 400}, {"height": 401}),
+        ({"range_km": 100.0}, {"range_km": 200.0}),
+        ({"center_lat": 35.0, "center_lon": -97.0}, {"center_lat": 36.0, "center_lon": -97.0}),
+        ({"center_lat": 35.0, "center_lon": -97.0}, {"center_lat": 35.0, "center_lon": -98.0}),
+    ],
+    ids=["width", "height", "range_km", "center_lat", "center_lon"],
+)
+def test_every_render_option_is_part_of_the_cache_key(parts, first, second) -> None:
+    """One case per dimension.
+
+    A test that varies only width lets height, range_km and both centers be
+    deleted from the key with the suite still green -- measured: four
+    separate deletions each survived the whole file.
+    """
+    svc, _source, renderer, _cache = parts
+    svc.serve(_req(opts=RenderOptions(**first)))
+    svc.serve(_req(opts=RenderOptions(**second)))
+    assert renderer.calls == 2
+
+
+def test_format_is_part_of_the_cache_key(parts) -> None:
+    """The worst single omission: a PNG and a GeoJSON request for the same
+    scan and options would share one entry, and the second caller would
+    receive PNG bytes under Content-Type: application/geo+json.
+    """
+    svc, _source, _renderer, _cache = parts
+    png = svc.serve(_req(fmt="png"))
+    svc._renderer_factory = _geojson_factory  # type: ignore[attr-defined]
+    geojson = svc.serve(_req(fmt="geojson"))
+    assert png.media_type != geojson.media_type
+    assert geojson.cache_hit is False
+
+
+def test_a_growing_level2_volume_is_not_served_from_cache(parts) -> None:
+    """Same identity, more chunks: different bytes, so a different key.
+
+    A Level II identity is the volume-start stamp, constant for the whole
+    4-6 minute volume, while the chunk set grows throughout it.
+    """
+    svc, source, renderer, _cache = parts
+    source.complete = False
+    svc.serve(_req())
+    # Same identity; more chunks have landed.
+    source.locator = ("k", "k2")
+    source.complete = True
+    second = svc.serve(_req())
+    assert renderer.calls == 2
+    assert second.cache_hit is False
+
+
+def test_download_and_decode_run_inside_the_queue(parts) -> None:
+    """The bound only bounds if the expensive work is inside it.
+
+    Hoisting download and decode above submit() leaves the queue bounding
+    the render alone while an 8.5 MB fetch and a pyart decode run
+    unbounded -- measured: that inversion survived the whole file.
+    RenderQueue names its workers, so the thread name is the evidence.
+    """
+    svc, source, _renderer, _cache = parts
+    seen: dict[str, str] = {}
+
+    real_download = source.download
+    real_decode = source.decode
+
+    def download(ref):  # type: ignore[no-untyped-def]
+        seen["download"] = threading.current_thread().name
+        return real_download(ref)
+
+    def decode(raw, ref):  # type: ignore[no-untyped-def]
+        seen["decode"] = threading.current_thread().name
+        return real_decode(raw, ref)
+
+    source.download = download  # type: ignore[method-assign]
+    source.decode = decode  # type: ignore[method-assign]
+    svc.serve(_req())
+
+    assert seen["download"].startswith("radar-render")
+    assert seen["decode"].startswith("radar-render")
+
+
+def test_discovery_cache_expires(parts) -> None:
+    """Without a monotonic seam this cannot be written at all.
+
+    Measured: removing the TTL comparison entirely -- so a discovery
+    result is cached forever -- survived the whole file.
+
+    The `parts` fixture builds its Config with discovery_ttl_seconds=0
+    (every other test in this file relies on that to make repeated serve()
+    calls re-discover), so this test overrides it to a positive TTL --
+    without that override, TTL caching is off entirely and every assertion
+    below is false by construction.
+    """
+    svc, source, _renderer, _cache = parts
+    svc._config = Config(discovery_ttl_seconds=30)  # type: ignore[attr-defined]
+    ticks = [1000.0]
+    svc._monotonic = lambda: ticks[0]  # type: ignore[attr-defined]
+
+    svc.serve(_req())
+    assert source.latest_calls == 1
+
+    ticks[0] += svc._config.discovery_ttl_seconds - 1
+    svc.serve(_req())
+    assert source.latest_calls == 1, "still inside the TTL"
+
+    ticks[0] += 2
+    svc.serve(_req())
+    assert source.latest_calls == 2, "TTL expired, discovery must re-run"
 
 
 def test_png_only_options_are_rejected_for_geojson(parts) -> None:

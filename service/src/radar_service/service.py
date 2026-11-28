@@ -68,6 +68,12 @@ class RadarService:
         queue: RenderQueue,
         renderer_factory: Callable[[str], Renderer] = get_renderer,
         clock: Callable[[], datetime] = lambda: datetime.now(UTC),
+        # A SECOND clock, deliberately. `clock` is a wall clock and answers
+        # "how old is this scan"; a wall clock must never drive a TTL,
+        # because an NTP step backwards would extend every entry. They are
+        # separate seams because they measure different things -- and
+        # without this one, no test can observe discovery expiring.
+        monotonic: Callable[[], float] = time.monotonic,
     ) -> None:
         self._config = config
         self._sources = sources
@@ -75,6 +81,7 @@ class RadarService:
         self._queue = queue
         self._renderer_factory = renderer_factory
         self._clock = clock
+        self._monotonic = monotonic
         self._discovery: dict[tuple[str, str, str], _Discovered] = {}
         self._discovery_lock = threading.Lock()
 
@@ -162,7 +169,7 @@ class RadarService:
     def _discover(self, source: Source, site: Site, product: str) -> ScanRef | None:
         ttl = self._config.discovery_ttl_seconds
         key = (source.name, site.code, product)
-        now = time.monotonic()
+        now = self._monotonic()
 
         if ttl > 0:
             with self._discovery_lock:
@@ -235,6 +242,18 @@ def _cache_key(ref: ScanRef, fmt: str, opts: RenderOptions) -> str:
             ref.requested_product,
             fmt,
             ref.identity,
+            # Volume PROGRESS, not just volume identity. A Level II
+            # identity is the volume-start stamp alone, but within that one
+            # identity the chunk set grows for 4-6 minutes and `complete`
+            # flips False->True. Without this, a caller arriving early
+            # renders 3 of 17 chunks and every later caller in the cycle is
+            # served that partial image -- with a `complete: false` that is
+            # no longer true -- because PayloadCache has no TTL, only LRU.
+            # level2.py justifies serving in-progress volumes on the premise
+            # that a partial render expires with the cache; this is what
+            # makes that premise true. Level III locators are always one
+            # key, so this is a constant there and costs nothing.
+            f"n{len(ref.locator)}",
             f"{opts.width}x{opts.height}",
             f"r{opts.range_km:.1f}",
             f"c{center[0]},{center[1]}",

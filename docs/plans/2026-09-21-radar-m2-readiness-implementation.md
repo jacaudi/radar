@@ -52,7 +52,8 @@ Copied from the spec and from the repo's `.claude/CLAUDE.md`. Every task's requi
 | `RenderQueue` is NOT modified | `capacity`, `depth`, `busy`, `saturated_since` and `unsaturated_since` already exist and are maintained on every admit and release | — |
 | §7.4's `radar_render_queue_wait_seconds` histogram is NOT implemented | The wait duration is only observable inside `RenderQueue.submit()`, between admit and start, and this branch does not modify `RenderQueue`. The five gauges §7.4 also names are all derivable from existing state and ARE implemented | Queue wait time stays unmeasured; adding it later is one histogram plus one `record()` call inside `submit()` |
 | `render_queue`'s detail reads `"{depth}/{capacity} queued"` where `capacity` is `workers + depth` (`renderqueue.py:51`), not §7.2's example `"3/8 queued, 4/4 workers busy"` | Same ruling: the denominator is what the unmodified queue exposes. At defaults it reads `0/12`, not `0/8` | An operator comparing the document to §7.2's example sees a different denominator; the deployment doc states it, and `radar_render_queue_capacity` carries the same semantics |
-| `check_smoke_render` runs OUTSIDE the bounded render pool | It runs once, on the readiness thread, before the pool is doing anything on a cold start. Routing it through `RenderQueue` would make bootstrap contend with real traffic for a worker slot, and `main.run()` starts the monitor before the first request | During the bootstrap window the worst case is `RENDER_WORKERS + 1` concurrent renders, so `main.py`'s `worst_case_resident_mb` log understates peak by roughly one render (~250 MB per design §2.4) for that window. Task 9 does not change that arithmetic; §2.4's 2Gi limit has the headroom, but a deployment tuned to the logged figure would be tight for ~60 s |
+| `render_queue`'s failing detail is `"saturated for 20s (>= 15s window); 8/8 queued, 0 workers busy"`, not §2.5's `"queue_full"` | §2.5's one-word detail says only that the check failed, which its `status` already says. The window that actually held and the depth at the time are what an operator needs at 3am, and §7.2 asks every detail to be actionable | A reader diffing the document against §2.5's example sees a longer string; nothing consumes the detail programmatically |
+| `check_smoke_render` runs OUTSIDE the bounded render pool | It runs once, on the readiness thread, before the pool is doing anything on a cold start. Routing it through `RenderQueue` would make bootstrap contend with real traffic for a worker slot, and `main.run()` starts the monitor before the first request | Two costs. **Memory:** the bootstrap-window worst case is `RENDER_WORKERS + 1` concurrent renders, so `main.py`'s `worst_case_resident_mb` log understates peak by roughly one render (~250 MB per design §2.4) for that window; §2.4's 2Gi has the headroom, but a deployment tuned to the logged figure is tight for ~60 s. **Concurrency:** `renderers/png.py:85,254` and `renderers/geojson.py:80,112` use `matplotlib.pyplot`, whose `Gcf` figure manager is global and not thread-safe, and until now every pyplot call was inside `RenderQueue`. This is a +1 on a hazard the pool already accepts at 4 concurrent renders, not a new class — but the readiness thread is the first pyplot user the pool does not bound. Making it airtight means `matplotlib.figure.Figure` instead of `plt.figure` in the renderers, which is a renderer change and out of M2's scope |
 | `atexit.register(monitor.stop)` is accepted despite `stop()`'s 10s join | The thread is a daemon, so this only shortens shutdown; the join is immediate unless the refresher is mid-S3 call (≤5s) or mid-bootstrap | Worst case adds 10s to a shutdown budget `.claude/CLAUDE.md` already documents as ~48s against a 60s grace period: 58s, inside it but with little margin |
 | Startup checks run on the background thread, not before `uvicorn.run()` | §7.4: "Py-ART and cartopy imports plus the smoke render take tens of seconds, deployments need a **startup probe** on `/ready` with a generous failure threshold". Binding the listener first and reporting `not_ready` until the checks latch is exactly that contract. The monitor carries a `_bootstrapped` flag for this: `app.state.readiness` is assigned before the thread latches anything, so "no checks yet" has to be a stated failing check rather than an inferred absence (Task 5) | Blocking the bind would exceed `task smoke`'s 30s health wait and any startup probe tuned for a fast bind |
 
@@ -753,6 +754,12 @@ from radar_service.readiness.model import CheckKind, CheckResult, CheckStatus
 # is the ONE definition: service/scripts/cartopy_cache.py imports it. Adding a
 # layer to basemap.py means adding it here, which warms it at build time AND
 # checks it at startup -- the two cannot drift.
+# NB: the name is inherited verbatim from scripts/cartopy_cache.py and is not
+# strictly accurate -- only COASTLINE is physical. STATES is
+# cultural/admin_1_states_provinces_lakes and BORDERS is
+# cultural/admin_0_boundary_lines_land. Kept so the two files read alike, and
+# harmless because the check reads `.category` off each feature object rather
+# than assuming it.
 PHYSICAL_50M = ("STATES", "COASTLINE", "BORDERS")
 # 10m because 50m drops every inland lake smaller than a Great Lake.
 PHYSICAL_10M = ("LAND", "LAKES")
@@ -940,6 +947,10 @@ from radar_service.readiness.checks import (
 )
 ```
 
+After editing, run `cd service && uv run ruff check --fix scripts/` — import
+placement is `I001`'s business, not yours, and the rollback section sanctions
+`--fix`. Expected: `All checks passed!`.
+
 The rest of the script is unchanged: it already reads those four names, and
 it keeps calling `shp.natural_earth`, which downloads. That asymmetry is the
 point: the warmer's job in the builder stage is to *fetch* the layers, and
@@ -963,7 +974,12 @@ the layer named, rather than as a ~100 MB fetch inside the suite. If that is
 what you see, warm the cache once with
 `cd service && uv run python scripts/cartopy_cache.py warm` and re-run.
 
-**If `test_mpl_configdir_fails_when_the_directory_is_not_writable` passes unexpectedly**, the suite is running as uid 0, where `chmod 0o500` does not stop a write. Note it in the report and continue; both the dev and CI paths run unprivileged.
+**If `test_mpl_configdir_fails_when_the_directory_is_not_writable` FAILS with
+`assert 'pass' == 'fail'`**, the suite is running as uid 0, where `chmod 0o500`
+does not stop root from writing — so the check correctly reports `pass` and the
+test's expectation cannot hold. That is an environment fact, not a defect: note
+it in the report and continue. Both the dev and CI paths run unprivileged, so
+this should not arise.
 
 - [ ] **Step 6: Verify the warmer still runs**
 
@@ -1114,8 +1130,10 @@ smoke_fixture_path().read_bytes()
 
 Then, in each file, check whether `FIXTURES` and `Path` are still referenced. `test_matrix.py`, `test_png.py` and `test_geojson.py` also read `KATX_test.ar2v.gz` through `FIXTURES`, so both stay. In `test_min_dbz.py` the fixture constant becomes unused — delete `FIXTURES` and, if nothing else uses it, `from pathlib import Path`.
 
-Run: `cd service && uv run ruff check tests/`
-Expected: `All checks passed!` — authoritative for unused **imports** (`F401`). It does NOT flag an unused module-level constant, so `FIXTURES = Path(...)` in `test_min_dbz.py` has to be removed by hand, as named above; ruff will then flag the now-unused `Path` import.
+Run: `cd service && uv run ruff check --fix tests/ && uv run ruff check tests/`
+Expected: `All checks passed!`. The `--fix` pass settles import placement
+(`I001`) so you never have to reason about it; the second pass is the gate and
+is authoritative for unused **imports** (`F401`). It does NOT flag an unused module-level constant, so `FIXTURES = Path(...)` in `test_min_dbz.py` has to be removed by hand, as named above; ruff will then flag the now-unused `Path` import.
 
 - [ ] **Step 5: Update the tests' README**
 
@@ -1441,8 +1459,12 @@ def test_snapshot_performs_no_io(monkeypatch: pytest.MonkeyPatch) -> None:
     def forbidden(*a, **k):
         raise AssertionError("a check ran on the probe path")
 
+    # Every path snapshot() could take, not just two: STATIC_CHECKS covers the
+    # four static checks, and these are the remaining callables in the module
+    # anything on this path could reach.
+    monkeypatch.setattr(chk, "STATIC_CHECKS", (("sites_table", forbidden),))
     monkeypatch.setattr(chk, "check_bucket", forbidden)
-    monkeypatch.setattr(chk, "check_sites_table", forbidden)
+    monkeypatch.setattr(chk, "check_smoke_render", forbidden)
 
     # "bootstrap" leads because this monitor has not bootstrapped; the point
     # of the test is that building the document ran no check at all. Only the
@@ -1836,8 +1858,9 @@ class ReadinessMonitor:
         is a function of (previous verdict, the queue's monotonic marks, now),
         so an extra evaluation can only let a transition fire at the earliest
         instant its condition already holds -- but a caller scraping this in a
-        loop should know it moves probe state, and should call it ONCE per
-        scrape rather than per metric.
+        loop should know it moves probe state, and should call it as FEW times
+        per scrape as it can -- register_observables takes two, one per gauge
+        that needs the check list, not one per metric.
         """
         with self._lock:
             latched = [(name, r, self._latched_at[name]) for name, r in self._latched.items()]
@@ -2488,7 +2511,14 @@ Run: `cd service && uv add opentelemetry-api opentelemetry-sdk opentelemetry-exp
 Expected: resolution succeeds and `uv.lock` is updated.
 
 Then run: `cd service && uv pip list | grep -Ei "opentelemetry-api|opentelemetry-sdk|opentelemetry-exporter-prometheus|prometheus-client"`
-Expected: four versions printed. Edit `service/pyproject.toml` so each of the four uses `==<that version>`, matching the file's existing style, then run `cd service && uv sync` and confirm it is a no-op resolve.
+Expected: four versions printed. Edit `service/pyproject.toml` so each of the four uses `==<that version>`, matching the file's existing style, then run `cd service && uv sync`.
+
+Expected: `Audited N packages` with **no `+` or `-` lines** — nothing installed
+or removed. **`uv.lock` IS expected to change**, and that is not a failure:
+tightening `>=1.44.0` to `==1.44.0` rewrites the `requires-dist` metadata.
+Confirm with `git diff service/uv.lock` that the only changes are specifier
+strings for those four packages — no version bumps, no hash changes, no other
+package touched. Anything else IS a stop.
 
 All four are **direct** dependencies, not transitive: `metrics.py` imports `CollectorRegistry` and `generate_latest` from `prometheus_client`, and Task 9 imports `CallbackOptions` and `Observation` from `opentelemetry.metrics`, which `opentelemetry-api` ships (the SDK does not). The run contract lists all four.
 
@@ -2703,6 +2733,12 @@ In `service/src/radar_service/app.py`, after the `/ready` handler, with `from ra
     _provider, render_metrics, instruments = shared_metrics()
     app.state.metrics = instruments
 
+    # /health, /ready and /metrics are registered BEFORE /v1/scan/{site} and
+    # must stay that way: §7.6 mechanism 5 requires the probe routes to be
+    # ahead of, and exempt from, any middleware on the render path. There is
+    # no such middleware today, which is exactly why this comment exists --
+    # the first one added would otherwise silently make the probes wait behind
+    # a 40-second render.
     @app.get("/metrics")
     async def metrics() -> Response:
         """Prometheus text exposition. Requires nothing external."""
@@ -2730,14 +2766,52 @@ i.render_duration.record(14.0, {'source':'l2','format':'png'})
 print(render().decode())
 "
 ```
-Expected: Prometheus text. **Copy the exported metric names verbatim** into a new `## Exported metric names` section of `docs/running-the-container.md`, placed **immediately before `## 6. Tear down`** (Task 9 Step 10 adds its probe section in the same place, after this one). Add a line saying the names are generated from real output because the exporter mangles names.
+Expected: Prometheus text.
 
-Copy the **full label sets**, not just the family names. The exporter adds
-`otel_scope_name`, `otel_scope_schema_url` and `otel_scope_version` to every
-series, and emits a `target_info` series carrying a per-process random
-`service_instance_id`. Both are defaults of `PrometheusMetricReader`
-(`scope_info_enabled=True`, `disable_target_info=False`) and both will show up
-in anyone's dashboard, so the table has to show them.
+Add it to `docs/running-the-container.md` as a new section numbered **`## 6.`**,
+placed immediately before the existing `## 6. Tear down` (which Task 9 Step 11
+renumbers to `## 8.`). Use exactly this skeleton — only the **values** in the
+table come from the run above:
+
+````markdown
+## 6. Exported metric names
+
+Generated from real `/metrics` output, not copied from the design. The
+exporter mangles names (`_resolve_metric_name` → prefix + `sanitize_full_name`,
+`map_unit()`, `_populate_counter_family` appending `_total`), so every
+`radar_*` name in the design is intent, not contract.
+
+Every series also carries `otel_scope_name="radar"`, `otel_scope_schema_url=""`
+and `otel_scope_version=""`, and the exposition opens with a `target_info`
+series whose `service_instance_id` is random per process. Both are
+`PrometheusMetricReader` defaults (`scope_info_enabled=True`,
+`disable_target_info=False`) and both will appear in your dashboards.
+
+| Exported name | Type | Labels beyond `otel_scope_*` |
+|---|---|---|
+| `target_info` | gauge | `service_instance_id`, `service_name`, `service_version`, `telemetry_sdk_*` |
+| `radar_requests_total` | counter | `source`, `format`, `outcome` |
+| `radar_render_duration_seconds_bucket` / `_count` / `_sum` | histogram | `source`, `format`, `le` |
+| `radar_dependency_up` | gauge | `name`, `kind` |
+| `radar_dependency_check_duration_seconds` | gauge | `name` |
+| `radar_dependency_last_success_timestamp_seconds` | gauge | `name` |
+| `radar_render_queue_depth` | gauge | — |
+| `radar_render_queue_capacity` | gauge | — |
+| `radar_render_workers_busy` | gauge | — |
+
+`radar_render_duration_seconds` measures **the whole request**, not just the
+render: it is recorded around `service.serve()`, so a cache hit lands in the
+0.5s bucket beside a 14s cold render. Expect a bimodal distribution and do not
+read p99 as render cost.
+
+`radar_dependency_up{kind="startup",name="bootstrap"}` exists only during the
+~60s after a restart and then disappears. Prometheus holds a vanished gauge's
+last value for 5 minutes, so write alerts as
+`radar_dependency_up{kind!="startup"} == 0` rather than matching every series.
+````
+
+**If the captured names differ from the table**, the table is wrong and the
+run is right: correct the table and note it in the report.
 
 - [ ] **Step 8: Full suite and linters**
 
@@ -3115,6 +3189,9 @@ from radar_service.metrics import register_observables, shared_metrics
 from radar_service.readiness import ReadinessMonitor
 ```
 
+Then `cd service && uv run ruff check --fix src/radar_service/main.py` to settle
+their placement. Expected: `All checks passed!`.
+
 - [ ] **Step 7: Run the tests**
 
 Run: `cd service && uv run pytest tests/test_readiness_wiring.py -q`
@@ -3125,16 +3202,30 @@ Expected: PASS, 0 warnings, **365 passed**.
 
 - [ ] **Step 8: Extend the smoke test**
 
-In `taskfile.yml`, inside `smoke:wire`, add these **three** commands immediately after the `min_dbz` line. `/ready` is polled rather than read once: the monitor bootstraps on a background thread and a PNG render takes ~40s under emulation, so a single immediate read would race it.
+In `taskfile.yml`, inside `smoke:wire`, insert these commands **immediately
+after the `/health` line and before the `--max-time 180` PNG render**, not at
+the end of the block.
 
-**The budget is 180 seconds, not 90.** Bootstrap measures ~25 s natively
-(`pyart_import` ~10 s, `cartopy_cache` ~2 s, `smoke_render` ~12 s, S3 ~1 s).
-Under the `linux/amd64` emulation this image runs on, `.claude/CLAUDE.md`'s own
-10–16 s → ~40 s ratio puts that at roughly 60–75 s, and the startup smoke
-render competes for CPU with the L2 wire render earlier in this block, so a
-90-second budget would flake on a constrained runner rather than fail honestly.
-180 s costs nothing when the service is healthy — the loop breaks on the first
-success.
+**Position is load-bearing.** `smoke:up` waits only on `/health`, so before M2
+nothing else ran at container start. Now the readiness thread is importing
+Py-ART, reading 71,806 shapefile records and rendering its own PNG+GeoJSON. Put
+the wire render first and the two compete for CPU under emulation, and the
+render's own `--max-time 180` becomes the timeout most likely to blow — failing
+as what looks like a render regression. Draining the bootstrap first removes the
+contention entirely and costs nothing: the poll breaks on its first success.
+
+**The budget is 180 seconds.** Bootstrap measures ~17 s natively (`pyart_import`
+~2 s, `cartopy_cache` ~2 s, `smoke_render` ~13 s, S3 ~1 s). Under the
+`linux/amd64` emulation this image runs on, `.claude/CLAUDE.md`'s own 10–16 s →
+~40 s ratio puts that near 60 s. 180 s leaves room for a constrained runner
+without ever being reached on a healthy service.
+
+**Every check is a hard gate — `X && echo ok` is not one.** `set -e` does not
+abort on a failing left operand of `&&`; that is explicit in both bash and
+POSIX `sh`, and `sh -c 'set -e; false | grep -q x && echo NO; echo REACHED'`
+prints `REACHED`. So a check written that way prints one fewer `ok` line in a
+40-line log and **exits 0**. Nobody reads a missing line. Every new check below
+uses `|| { echo FAIL...; exit 1; }`.
 
 ```yaml
         for i in $(seq 1 180); do
@@ -3143,33 +3234,99 @@ success.
           sleep 1
         done
         echo "  ok  /ready reports ready"
-        curl -sf http://localhost:{{.PORT}}/ready | grep -q '"name":"smoke_render"' && echo "  ok  /ready enumerates its dependencies"
-        curl -sf http://localhost:{{.PORT}}/metrics | grep -q 'radar_dependency_up' && echo "  ok  /metrics exports dependency gauges"
+        curl -sf http://localhost:{{.PORT}}/ready | grep -q '"name":"smoke_render"' \
+          || { echo "  FAIL /ready does not enumerate smoke_render"; exit 1; }
+        echo "  ok  /ready enumerates its dependencies"
+        curl -sf http://localhost:{{.PORT}}/metrics | grep -q 'radar_dependency_up' \
+          || { echo "  FAIL /metrics does not export radar_dependency_up"; exit 1; }
+        echo "  ok  /metrics exports dependency gauges"
 ```
 
-The `/metrics` assertion targets `radar_dependency_up`, which an observable gauge reports on every scrape, rather than a request counter that only exists once a scan has been served — so the check does not depend on the order of the block above it.
+The `/metrics` assertion targets `radar_dependency_up`, which an observable
+gauge reports on every scrape, rather than a request counter that only exists
+once a scan has been served — so the check does not depend on a scan having run.
 
-- [ ] **Step 9: Update `.claude/CLAUDE.md`**
+**Note for a restricted network:** with the default `READY_REQUIRE_SOURCES=l2,l3`
+the poll needs **both** NOAA buckets listable, even though the wire checks below
+exercise only `source=l2`. If the poll times out, the printed document names the
+failing bucket; a `s3_l3` failure is an environment problem, not a code one.
 
-**Append** these three items after the existing item 8 — do not replace item 8,
-which is the 500-pixel check and is the one that matters:
+- [ ] **Step 9: Make the four existing wire checks gate too**
+
+The same `X && echo ok` shape is already on `taskfile.yml:92, 94, 95, 96` —
+`/health`, `real PNG`, `error envelope` and `min_dbz rejected` all print one
+fewer line and exit 0 on failure. Step 10 is about to write "Ten checks, **all
+of which must pass**" into `.claude/CLAUDE.md`, which is the repo's own argument
+that `task smoke` is the thing a green unit suite cannot replace. Shipping that
+sentence over four checks that cannot fail is worse than not writing it.
+
+Rewrite each of the four in the same shape as the new ones — the `&&` becomes
+`||` with a `FAIL` message and `exit 1`, and the `ok` line moves to its own
+command:
+
+```yaml
+        curl -sf http://localhost:{{.PORT}}/health | grep -q '"status":"ok"' \
+          || { echo "  FAIL /health"; exit 1; }
+        echo "  ok  /health"
+```
+
+and likewise for `file /tmp/smoke.png | grep -q 'PNG image data'`,
+`grep -q '"error":"unknown_site"'` and `grep -q '"error":"unsupported"'`. The
+`bad config exits non-zero` check on lines 97-99 already gates correctly and is
+not touched.
+
+Run: `task smoke`
+Expected: the same eight `ok` lines under `== wire ==` as before this step.
+
+- [ ] **Step 10: Update `.claude/CLAUDE.md`**
+
+**Replace the whole numbered list** (currently eight items, under a sentence
+saying "Ten") with the ten below, and the two sentences around it. The list is
+rewritten rather than appended to for three reasons, all of which are wrong in
+the file today: it was never in run order, it claims a GeoJSON check that
+`smoke:wire` does not perform, and its count did not match its own length.
+
+Replace line 79, `It builds the image, starts the container, runs five
+wire-level checks and`, with:
 
 ```markdown
-9. **`/ready` reports `ready`** once the monitor has bootstrapped, and
-10. **enumerates every dependency by name**, including `smoke_render`
-11. **`/metrics` exports the dependency gauges**
+It builds the image, starts the container, runs eight wire-level checks and
 ```
 
-Then two sentence fixes in the same file, both currently wrong and both made
-worse by the three new items:
+Replace the list, and the sentence introducing it on line 81, with exactly
+this — in the order the checks actually run:
 
-- line 79: "runs five wire-level checks" → "runs eight wire-level checks"
-- line 81: "Ten checks, all of which must pass:" → "Eleven checks, all of
-  which must pass:" (it already said Ten over an eight-item list)
+```markdown
+everything down even when a check fails. Ten checks, in run order, all of
+which must pass:
 
-And one outside it: `taskfile.yml:63`'s comment "Five wire-level checks, then
-the viewer" → "Eight wire-level checks, then the viewer". Add `taskfile.yml`
-to this task's Files list if it is not already there — it is, for Step 8.
+1. `/health` returns 200
+2. **`/ready` reports `ready`** once the monitor has bootstrapped
+3. **`/ready` enumerates every dependency by name**, including `smoke_render`
+4. **`/metrics` exports the dependency gauges**
+5. A **real PNG** comes back for `format=png`
+6. An **error path** returns the envelope with a code from the closed set
+7. `?min_dbz=` is rejected on `format=png` rather than silently ignored
+8. A **bad env value exits non-zero** rather than starting — Global Constraint
+   9, and the one Blocking finding of the M1 whole-branch review
+9. The viewer loads every frame with no page error
+10. **At least 500 pixels are painted onto the map**
+```
+
+Then replace the paragraph beginning "Check 8 is the one that matters" with:
+
+```markdown
+Check 10 is the one that matters, and the reason `tools/viewer` exists: 1–9
+all pass on a response that is valid and still renders blank. A valid PNG of
+a blank map is still a broken render.
+```
+
+The GeoJSON item is **deleted, not reinstated.** `smoke:wire` has never
+checked GeoJSON, and adding that check is not in M2's scope; a contract
+document that lists a check nobody runs is worse than one that lists eight.
+
+And one edit outside that file: `taskfile.yml:63`'s comment "Five wire-level
+checks, then the viewer" → "Eight wire-level checks, then the viewer".
 
 In the "Not yet built" section, replace the contents with:
 
@@ -3180,9 +3337,13 @@ subsystem (`ARCHIVE_URI`, and the `archive_dest` readiness check that appears
 only when it is set).
 ```
 
-- [ ] **Step 10: Document both routes**
+- [ ] **Step 11: Document both routes**
 
-Add this section to `docs/running-the-container.md`, immediately before the tear-down section. It is literal; do not paraphrase it.
+Add this section to `docs/running-the-container.md` as **`## 7.`**, directly
+after the `## 6. Exported metric names` section Task 8 Step 7 added, then
+renumber the existing `## 6. Tear down` heading to `## 8. Tear down`. The file
+numbers every section `## 0.` through `## 6.`; leaving the two new ones
+unnumbered would break that. It is otherwise literal; do not paraphrase it.
 
 ````markdown
 ## Probes: `/health`, `/ready`, and `/metrics`
@@ -3252,20 +3413,23 @@ correct again.
 `/metrics` serves Prometheus text exposition and requires nothing external.
 ````
 
-- [ ] **Step 11: Run the full smoke test**
+- [ ] **Step 12: Run the full smoke test**
 
 Run: `task smoke`
 Expected: exit 0, with the three new `ok` lines. This builds the image, so it also exercises the fixture shipping in the wheel (Task 4) and the monitor starting in the real process.
 
 **If `/ready` never becomes ready**, read the printed document: it names the failing check. A `cartopy_cache` or `mpl_configdir` failure inside the container but not on the host is a real packaging bug and the point of the check — report it rather than loosening the poll.
 
-- [ ] **Step 12: Linters and commit**
+- [ ] **Step 13: Linters and commit**
 
 Run: `task lint`
 Expected: `All checks passed!` and `Success: no issues found`.
 
 ```bash
-git add -A
+git add service/src/radar_service/service.py service/src/radar_service/metrics.py \
+        service/src/radar_service/app.py service/src/radar_service/main.py \
+        service/tests/test_readiness_wiring.py \
+        taskfile.yml .claude/CLAUDE.md docs/running-the-container.md
 git commit -m "feat(readiness): start the monitor, export §7.4's metrics, smoke both
 
 RadarService exposes its queue so the monitor evaluates saturation from the

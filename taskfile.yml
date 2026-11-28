@@ -100,6 +100,8 @@ tasks:
         echo "  ok  /ready reports ready"
         curl -sf http://localhost:{{.PORT}}/ready | grep -q '"name":"smoke_render"' \
           || { echo "  FAIL /ready does not enumerate smoke_render"; exit 1; }
+        curl -sf http://localhost:{{.PORT}}/ready | grep -q '"name":"smoke_decode_l2"' \
+          || { echo "  FAIL /ready does not enumerate smoke_decode_l2"; exit 1; }
         echo "  ok  /ready enumerates its dependencies"
         curl -sf http://localhost:{{.PORT}}/metrics | grep -q 'radar_dependency_up' \
           || { echo "  FAIL /metrics does not export radar_dependency_up"; exit 1; }

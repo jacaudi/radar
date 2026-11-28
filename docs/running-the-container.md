@@ -229,7 +229,8 @@ on it during each restart. Exclude it **by name**, not by kind:
 radar_dependency_up{name!="bootstrap"} == 0
 ```
 
-Filtering on `kind!="startup"` would also exclude `smoke_render`, which is
+Filtering on `kind!="startup"` would also exclude `smoke_render` and
+`smoke_decode_l2`, which are
 the check most worth alerting on — it is the one that catches an image that
 builds, starts green, and fails at first render.
 
@@ -241,14 +242,25 @@ answers in milliseconds. The image's `HEALTHCHECK` uses it.
 `/ready` is **readiness**: `200` when every required check passes, `503`
 otherwise, with a body naming each dependency and why it failed.
 
-**One gap worth knowing:** `smoke_render` decodes a Level III fixture, so it
-exercises the shared decode-render path, cartopy, matplotlib and the PNG
-writer — but not `pyart.io.read_nexrad_archive` or its compiled extension.
-A Level II decode that imports cleanly and fails on first call would pass
-every readiness check and fail the first `source=l2` request. The Level II
-fixture is 8.5 MB and lives in `service/tests/`, which `.dockerignore`
-excludes from the image, so closing this means shipping a small Level II
-chunk in the package.
+**Both decode paths are covered, by two checks rather than one.**
+`smoke_render` decodes a Level III fixture and renders it in both formats,
+exercising cartopy, matplotlib and the PNG writer. `smoke_decode_l2` decodes
+a 403 KiB two-chunk Level II fixture, because Level III goes through a
+different reader — so `pyart.io.read_nexrad_archive`, the Message-31 parser,
+the per-chunk bz2 decompression, sweep selection and VCP extraction run
+nowhere else at startup. It decodes only: the render path is already
+covered, and a Level II render would add 10–16s natively, ~40s under
+emulation, to every boot.
+
+Neither check exercises pyart's compiled `nexrad_interpolate` extension.
+`import pyart` dlopens it, so `pyart_import` covers its loading, but
+`_fast_interpolate_scan_*` is only called for a volume whose scans have
+mixed gate spacing, which this fixture does not have. Covering the call
+would need a mixed-spacing fixture, and pyart warns when it interpolates.
+
+`smoke_decode_l2` is `required` only when `READY_REQUIRE_SOURCES` includes
+`l2`, the same rule the `s3_l2` bucket check follows: a Level III-only
+deployment is not held out of rotation by a Level II path it never uses.
 
 ```bash
 curl -s http://localhost:8080/ready | jq '.status, (.checks[] | {name, status, detail})'

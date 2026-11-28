@@ -1688,7 +1688,7 @@ class RenderOptions:
     view: str | None = None
 
 
-def _iso_z(value: datetime) -> str:
+def iso_z(value: datetime) -> str:
     """RFC3339 with a Z suffix rather than +00:00.
 
     The Z is an ASSERTION that the value is UTC, so this is the one place
@@ -1758,7 +1758,7 @@ class Metadata:
             "product": self.product,
             "requested_product": self.requested_product,
             "format": self.fmt,
-            "scan_time": _iso_z(self.scan_time),
+            "scan_time": iso_z(self.scan_time),
             "elevation_deg": self.elevation_deg,
             "vcp": self.vcp,
             # A copy: bbox is the one mutable field on a frozen dataclass,
@@ -3093,6 +3093,20 @@ def test_empty_field_yields_an_empty_collection_not_an_error(
     assert result.bbox is None
 
 
+def test_get_renderer_builds_only_what_exists() -> None:
+    """Fails in Task 9, which is the point.
+
+    Task 9 adds the "png" branch to get_renderer. This asserts today's shape so
+    that omission cannot pass silently; the Task 9 builder updates it.
+    """
+    from radar_service import renderers
+
+    assert renderers.get_renderer("geojson").name == "geojson"
+    with pytest.raises(ServiceError) as caught:
+        renderers.get_renderer("png")
+    assert caught.value.code == "unsupported"
+
+
 def test_registry_lists_both_renderers() -> None:
     from radar_service import renderers
 
@@ -3311,14 +3325,19 @@ DEFAULT_RENDERER = "png"
 
 
 def get_renderer(name: str) -> Renderer:
+    """Construct a renderer by name.
+
+    Task 9 adds the "png" branch along with png.py. Until then this builds the
+    renderers that exist: a branch importing a module the next task creates is
+    analysed by mypy --strict regardless of runtime reachability, so it needs
+    two narrow ignores that someone has to remember to delete. RENDERER_NAMES
+    still advertises both, because it is the wire contract the HTTP layer
+    validates against and it does not change between tasks.
+    """
     if name == "geojson":
         from radar_service.renderers.geojson import GeoJsonRenderer
 
         return GeoJsonRenderer()
-    if name == "png":
-        from radar_service.renderers.png import PngRenderer
-
-        return PngRenderer()
     raise ServiceError("unsupported", f"format must be one of {list(RENDERER_NAMES)}")
 
 
@@ -3331,7 +3350,7 @@ __all__ = [
 ]
 ```
 
-**Note:** `get_renderer("png")` raises `ImportError` until Task 9 creates `png.py`. No test in this task calls it.
+**Note:** `get_renderer` builds only the renderers that exist. Task 9 adds the `png` branch along with `png.py`. `RENDERER_NAMES` and `DEFAULT_RENDERER` already advertise both, because they are the wire contract Task 13 validates against and must not change between tasks. `test_get_renderer_builds_only_what_exists` asserts today's shape, so it fails in Task 9 and forces that builder to update it.
 
 - [ ] **Step 6: Run the test to verify it passes**
 
@@ -3756,7 +3775,23 @@ Ported from DRAS's `render.py`. Four things change: the options split, the color
 
 **Files:**
 - Create: `service/src/radar_service/renderers/png.py` (from `dras_renderer/render.py`)
+- Modify: `service/src/radar_service/renderers/__init__.py` (add the `png` branch; Task 7 deferred it)
 - Test: `service/tests/test_png.py`
+
+**Registering the renderer:** Task 7's `get_renderer` handles only `geojson`, and
+`test_get_renderer_builds_only_what_exists` asserts that — so it fails as soon as
+`png.py` lands, which is the signal. Add the branch:
+
+```python
+    if name == "png":
+        from radar_service.renderers.png import PngRenderer
+
+        return PngRenderer()
+```
+
+directly above the `raise`, drop the paragraph in the docstring about Task 9, and
+update that test to assert both renderers build. No `type: ignore` is needed once
+`png.py` exists.
 
 **Interfaces:**
 - Consumes: `model.DecodedScan`, `model.RenderOptions`, `renderers.style.RenderStyle`, `renderers.base.RenderResult`, `config.Config`, `errors.ServiceError`, and every public function from Task 8.

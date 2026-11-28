@@ -32,7 +32,7 @@ Copied from the spec and from the repo's `.claude/CLAUDE.md`. Every task's requi
 1. **`go 1.25` is the module's target, and the ceiling for language and stdlib features.** `errors.AsType[T]` (1.26) and `new(val)` (1.26) are **not available** — use `errors.As` with a declared variable, and `x := v; &x` if a pointer to a value is ever needed. Everything up to and including 1.25 *is* expected: `any`, `errors.Is`/`errors.Join`, `min`/`max`, `slices`/`maps`/`cmp`, `sync.OnceValue`, `for i := range n`, `t.Context()` in tests, `b.Loop()` in benchmarks, `strings.SplitSeq` when iterating, `wg.Go`. Note that `go get` normalises the directive to `go 1.25.0` the first time it runs (Task 7); that is expected and must be committed as written.
 2. **`package radarclient` in directory `client/`.** Not `package client`. The root package is `package radar` in the repository root directory.
 3. **`sites.json` does not move.** `service/pyproject.toml:37-38` force-includes it from the repository root into the wheel. `//go:embed ../sites.json` does not compile (`invalid pattern syntax`); the embed lives in the root package.
-4. **The Go package list is always explicit, never `./...`.** `task smoke` runs `npm install` under `tools/viewer/`, and the Go tool walks `node_modules/` from the repository root. The list is **staged**, because `go vet`/`go test` hard-fail on a pattern whose directory does not exist: it is `. ./client/...` from Task 1, and Task 6 widens it to `. ./client/... ./internal/...` in the task that creates `internal/`. Never widen it earlier and never narrow it later.
+4. **The Go package list is always explicit, never `./...`.** `task smoke` runs `npm install` under `tools/viewer/`, and the Go tool walks `node_modules/` from the repository root. The list is **staged**, because `go vet`/`go test` hard-fail on a pattern whose directory does not exist: it is `. ./client/...` from Task 1, and Task 6 widens it to `. ./client/... ./internal/...` in its Step 2, immediately after its Step 1 creates `internal/`. Never widen it earlier and never narrow it later.
 5. **`task test` and `task lint` are the merge gate across BOTH languages** and must be clean. Each splits into a `:py` leaf, a `:go` leaf and an aggregate; the Python leaves keep `dir: service/` and are byte-for-byte today's commands.
 6. **Pristine output on both sides.** `task test:py` passes with 0 warnings; do not widen `filterwarnings` in `service/pyproject.toml` and do not add `filterwarnings = ["error"]`. `task lint:go` runs `go vet` **and** `golangci-lint run` and both must report zero issues.
 7. **`.golangci.yml` is golangci-lint v2 format** (`version: "2"` at the top; the installed binary is 2.13.2 and rejects v1 config). Enabled: `errcheck`, `gocritic`, `gosec`, `govet`, `staticcheck`, `unused` — go-standards §8.5's minimum set. A `//nolint` is allowed only with a justifying comment on the same line.
@@ -73,7 +73,7 @@ Applies to every task; no task repeats it.
 - **A step's `Expected:` does not match and the step has no stated branch for that outcome:** stop and report `BLOCKED` with the actual output. Do not improvise.
 - **`go mod tidy` cannot reach the module proxy** (Task 7): report `BLOCKED`. Do not vendor, do not hand-write `go.sum`, do not drop `otelhttp` and ship an un-instrumented transport.
 - **Docker is unreachable** (Task 11 only): `docker info` fails → commit the task's code and report `PAUSED — Docker unavailable`. Never install or start a daemon, and never mark Task 11 complete without `task smoke` having run: it is the only thing that proves the client works against real data.
-- **The DRAS source repository is missing or changed** (Task 6 only): run `git checkout -- taskfile.yml` to undo Step 1's `GO_PKGS` widening, then report `BLOCKED`. Do not write the retry transport from scratch — the port's value is that it stays diffable against the original.
+- **The DRAS source repository is missing or changed** (Task 6 only): report `BLOCKED`. Task 6's Step 1 is the copy and Step 2 is the taskfile widening, in that order, so a failure here has edited nothing. Do not write the retry transport from scratch — the port's value is that it stays diffable against the original.
 - **`task smoke` exceeds a foreground command's limit** (Task 11): run it detached and poll its log, as that step specifies. A timed-out foreground call is not a smoke-test failure.
 - **Task 1's taskfile split breaks the Python leg:** `git checkout HEAD -- taskfile.yml` restores it; nothing else in that task touches an existing file except `.dockerignore`.
 - **Every task ends in a commit.** A task that cannot reach its commit leaves the worktree dirty.
@@ -376,6 +376,10 @@ Then replace the whole `test:`, `lint:`, `fmt:` and `sync:` task blocks (they cu
     desc: Vet and lint the Go module
     cmds:
       - go vet {{.GO_PKGS}}
+      # The integration test is behind //go:build integration, so the run
+      # above never compiles it. Without this line a regression in it is
+      # invisible until task smoke runs, ~20 minutes later.
+      - go vet -tags integration {{.GO_PKGS}}
       - golangci-lint run {{.GO_PKGS}}
 
   fmt:
@@ -1481,7 +1485,7 @@ git commit -m "feat(client): functional options that write straight into url.Val
 **Kind:** rewrite — `internal/httpretry/transport.go` and `transport_test.go` are copied from `/Users/acaudill/Projects/github/dras/dras/internal/httpretry/` and then restructured. Both files are listed under `Files: Modify:` for the A/B comparison, with the DRAS originals as the comparator.
 
 **Files: Modify:** `internal/httpretry/transport.go` (copied from `dras/dras/internal/httpretry/transport.go`, 271 lines, then restructured) and `internal/httpretry/transport_test.go` (copied from the DRAS 380-line test file, then rewritten). Both are listed here rather than under Create because the A/B comparison treats the DRAS originals as the comparator.
-- Modify: `taskfile.yml` (widen `GO_PKGS` and `fmt:go` — Step 1 below)
+- Modify: `taskfile.yml` (widen `GO_PKGS` and `fmt:go` — Step 2 below, after the directory exists)
 
 **Interfaces:**
 - Consumes: nothing from earlier tasks.
@@ -1491,7 +1495,31 @@ git commit -m "feat(client): functional options that write straight into url.Val
 
 **Why this is a restructure and not a `shouldRetry` swap:** the DRAS transport supports one global `MaxAttempts` — the field at `transport.go:32-34`, defaulted at `81-84`, the loop bound at `110`, `isLast` at `144`. A per-status budget cannot be expressed by swapping a boolean predicate, because the loop bound *and* the terminal condition must both read the table's number.
 
-- [ ] **Step 1: Widen the Go package list to cover the directory this task creates**
+- [ ] **Step 1: Copy the two files verbatim**
+
+First confirm the source is present and is the revision this task was written against:
+
+Run: `wc -l /Users/acaudill/Projects/github/dras/dras/internal/httpretry/*.go`
+Expected: `271` for `transport.go` and `380` for `transport_test.go`.
+
+**If that path does not exist, or is unreadable, or the line counts differ:** do NOT improvise a substitute and do NOT write the transport from scratch. Report `BLOCKED — the DRAS httpretry source is not at the expected path or has changed`, quoting what you found. Nothing has been edited at this point, so there is nothing to undo — which is why this step comes before the taskfile widening. The port's whole value is that it stays diffable against the original.
+
+Then:
+
+```bash
+mkdir -p internal/httpretry
+cp /Users/acaudill/Projects/github/dras/dras/internal/httpretry/transport.go internal/httpretry/transport.go
+cp /Users/acaudill/Projects/github/dras/dras/internal/httpretry/transport_test.go internal/httpretry/transport_test.go
+```
+
+Run: `wc -l internal/httpretry/*.go`
+Expected: `271 internal/httpretry/transport.go` and `380 internal/httpretry/transport_test.go`.
+
+- [ ] **Step 2: Widen the Go package list, now that the directory exists**
+
+The directory must exist first: `go vet` and `go test` hard-fail on a pattern
+whose directory is absent, so widening before Step 1 would break every Go
+command in the window between them.
 
 Edit `taskfile.yml`. In the `vars:` block, change:
 
@@ -1511,29 +1539,8 @@ and in `fmt:go`, change `goimports -w *.go client` to:
       - goimports -w *.go client internal
 ```
 
-Do this BEFORE Step 2 creates the directory and it is still harmless, but do
-not do it any earlier: `go vet` hard-fails on a pattern whose directory does
-not exist.
-
-- [ ] **Step 2: Copy the two files verbatim**
-
-First confirm the source is present and is the revision this task was written against:
-
-Run: `wc -l /Users/acaudill/Projects/github/dras/dras/internal/httpretry/*.go`
-Expected: `271` for `transport.go` and `380` for `transport_test.go`.
-
-**If that path does not exist, or is unreadable, or the line counts differ:** do NOT improvise a substitute and do NOT write the transport from scratch. First run `git checkout -- taskfile.yml` to undo Step 1's widening — leaving `GO_PKGS` naming an `internal/` that was never created hard-fails `task test:go` and `task lint:go` repo-wide, for this task and for any retry of it. Then report `BLOCKED — the DRAS httpretry source is not at the expected path or has changed`, quoting what you found. The port's whole value is that it stays diffable against the original.
-
-Then:
-
-```bash
-mkdir -p internal/httpretry
-cp /Users/acaudill/Projects/github/dras/dras/internal/httpretry/transport.go internal/httpretry/transport.go
-cp /Users/acaudill/Projects/github/dras/dras/internal/httpretry/transport_test.go internal/httpretry/transport_test.go
-```
-
-Run: `wc -l internal/httpretry/*.go`
-Expected: `271 internal/httpretry/transport.go` and `380 internal/httpretry/transport_test.go`.
+Run: `task test:go`
+Expected: exit 0 — `ok` for the root package and `ok` for `client`, plus `internal/httpretry` reporting the DRAS tests. Some of those will fail at Step 4; right now the copied file and the copied tests still agree with each other.
 
 - [ ] **Step 3: Write the failing test for the table**
 
@@ -2326,13 +2333,25 @@ func TestTimeout_BoundsEachAttemptRatherThanTheCall(t *testing.T) {
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}
+	// The context deadline is load-bearing, not belt-and-braces. If the
+	// regression this test targets is "PerAttemptTimeout never gets set",
+	// there is NO deadline anywhere — http.Client.Timeout is zero by design
+	// — so c.PNG would never return, and the elapsed-time assertion below
+	// would never run. Without this, that regression hangs `task test:go`
+	// for go test's 10-minute default and then panics, instead of failing
+	// here in a few seconds with a message that says what broke.
+	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+	defer cancel()
+
 	start := time.Now()
-	if _, err := c.PNG(t.Context(), "TLX"); err == nil {
+	if _, err := c.PNG(ctx, "TLX"); err == nil {
 		t.Fatal("expected an error once every attempt timed out")
 	}
 	// 4 attempts at 40ms, plus backoff. Far under DefaultTimeout, and far
 	// over a single 40ms attempt — which is what proves it is PER-attempt.
-	if elapsed := time.Since(start); elapsed > 20*time.Second {
+	// At the ceiling this is the context deadline firing, which is the
+	// failure, not the pass.
+	if elapsed := time.Since(start); elapsed > 15*time.Second {
 		t.Errorf("elapsed = %v; Timeout did not reach PerAttemptTimeout", elapsed)
 	}
 }
@@ -3770,9 +3789,11 @@ Edit `taskfile.yml`. Add this task after `smoke:wire`:
       - |
         set -e
         echo "== client =="
-        # -timeout bounds the whole leg: a 500 row is 4 attempts at the
-        # 180s per-attempt deadline, so an unbounded run could hang for
-        # ~12 minutes inside task smoke.
+        # -timeout bounds the whole LEG, and go test's 10m default is not
+        # enough: five subtests make six network calls between them, and a
+        # single pathological call is 4 attempts at the 180s per-attempt
+        # deadline plus backoff (~12 minutes). 15m is a backstop against a
+        # hung container, not a budget anyone should reach.
         go test -tags integration -count=1 -v -timeout 15m -run TestIntegration ./client/...
 ```
 

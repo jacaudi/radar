@@ -10,19 +10,15 @@ DEFAULT_RENDERER = "png"
 
 
 def get_renderer(name: str) -> Renderer:
-    """Construct a renderer by name.
-
-    Task 9 adds the "png" branch along with png.py. Until then this builds the
-    renderers that exist: a branch importing a module the next task creates is
-    analysed by mypy --strict regardless of runtime reachability, so it needs
-    two narrow ignores that someone has to remember to delete. RENDERER_NAMES
-    still advertises both, because it is the wire contract the HTTP layer
-    validates against and it does not change between tasks.
-    """
+    """Construct a renderer by name."""
     if name == "geojson":
         from radar_service.renderers.geojson import GeoJsonRenderer
 
         return GeoJsonRenderer()
+    if name == "png":
+        from radar_service.renderers.png import PngRenderer
+
+        return PngRenderer()
     raise ServiceError("unsupported", f"format must be one of {list(RENDERER_NAMES)}")
 
 

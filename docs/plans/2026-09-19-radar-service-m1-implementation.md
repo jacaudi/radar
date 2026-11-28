@@ -2313,7 +2313,7 @@ __all__ = [
 - [ ] **Step 6: Run the test to verify it passes**
 
 Run: `cd service && uv run pytest tests/test_level3.py -v`
-Expected: PASS — 15 passed (10 from Step 1, plus the registry, build_sources, anonymous-client and two S3-failure cases).
+Expected: PASS — 14 passed. That is 13 test functions, one of which (the S3-failure case) is parametrized over two exception hierarchies.
 
 If `test_decode_the_committed_fixture` fails on `scan.vcp == 35`, print `NEXRADLevel3File(path).prod_descr` and confirm the key name under Py-ART 2.2.5 before changing the assertion — the spec's measurement was taken on 1.19.5 and this is one of the version-sensitive behaviors Task 5 exists to verify.
 

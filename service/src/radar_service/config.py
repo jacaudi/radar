@@ -40,24 +40,25 @@ _DEFAULT_MAX_PAYLOAD_BYTES = 64 * 1024 * 1024
 _DEFAULT_CACHE_MAX_BYTES = 256 * 1024 * 1024
 _DEFAULT_CACHE_MAX_ENTRIES = 256
 _DEFAULT_GEOJSON_DECIMATE = 1
-_DEFAULT_GEOJSON_DBZ_LEVELS = (15, 80, 5)
+_DEFAULT_GEOJSON_DBZ_LEVELS = (20, 80, 5)
 _DEFAULT_RENDER_QUEUE_TIMEOUT = 10.0
 # 230 km is the NWS base-reflectivity range. Past it the 0.5-degree beam is
 # high enough that returns are mostly AP, clutter and biota; it is also where
 # most of a GeoJSON payload's gate count lives.
 _DEFAULT_RANGE_LIMIT_KM = 230.0
-# The GeoJSON DATA floor. It matches the PNG's clutter_min_dbz (15.0) by
-# default, but stays a SEPARATE knob: the PNG's is a display decision about
-# what belongs on a map, this one is a data decision about what belongs on the
-# wire, and an operator may legitimately want them to differ.
+# The GeoJSON DATA floor, deliberately ABOVE the PNG's clutter_min_dbz (15.0).
+# The two are separate knobs because they answer different questions: the
+# PNG's is a display decision about what belongs on a map, this one is a data
+# decision about what belongs on the wire.
 #
-# 15, arrived at by looking: a 0 dBZ floor put the 0-5 and 5-10 dBZ bands over
-# more of the map than every band above 20 dBZ combined. Those returns are
-# real -- drizzle, virga, the fringe of a shield -- but at long range the beam
-# is wide enough that they smear across the display and bury the weather. 15
-# is also the NWS threshold the PNG has always used, so one scan now covers
-# the same extent in either format unless an operator says otherwise.
-_DEFAULT_GEOJSON_MIN_DBZ = 15.0
+# 20, arrived at by looking at rendered maps, twice. A 0 dBZ floor put the 0-5
+# and 5-10 bands over more of the viewport than every band above 20 combined;
+# raising it to 15 fixed that but left the 15-20 band still smearing at long
+# range, where the beam is wide enough to spread the faintest returns across
+# whole counties. The asymmetry with the PNG is the point: a raster pixel of
+# weak echo costs nothing, whereas every GeoJSON band is polygon geometry a
+# client pays to transfer, parse and draw.
+_DEFAULT_GEOJSON_MIN_DBZ = 20.0
 # NEXRAD encodes reflectivity over roughly -32..+95 dBZ. A floor outside that
 # is either a no-op or silently empties every response.
 _MIN_ENCODABLE_DBZ = -32.0

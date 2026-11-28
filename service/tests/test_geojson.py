@@ -79,8 +79,13 @@ def test_renders_from_level3(l3_scan: DecodedScan) -> None:
 
 
 def test_renders_from_level2(l2_scan: DecodedScan) -> None:
-    """The new matrix cell: a Level II volume contoured to GeoJSON."""
-    result = _render(l2_scan)
+    """The new matrix cell: a Level II volume contoured to GeoJSON.
+
+    Explicit floor: the ATX fixture is a quiet scan with nothing above
+    20 dBZ, and this test is about the CELL producing geometry, not about
+    where GEOJSON_MIN_DBZ happens to sit today.
+    """
+    result = _render(l2_scan, Config(geojson_min_dbz=5.0))
     doc = json.loads(result.payload)
     assert doc["type"] == "FeatureCollection"
     assert len(doc["features"]) > 0
@@ -99,9 +104,9 @@ def test_features_carry_dbz_band_bounds(l3_scan: DecodedScan) -> None:
 def test_default_levels_top_out_at_75_not_80(l3_scan: DecodedScan) -> None:
     doc = json.loads(_render(l3_scan).payload)
     assert max(f["properties"]["dbz_max"] for f in doc["features"]) <= 80
-    # The floor is GEOJSON_MIN_DBZ, which defaults to 15.0 -- the same value
-    # the PNG's clutter filter uses.
-    assert min(f["properties"]["dbz_min"] for f in doc["features"]) >= 15
+    # The floor is GEOJSON_MIN_DBZ, which defaults to 20.0 -- deliberately
+    # ABOVE the PNG's 15 dBZ clutter cut. See test_geojson_edges.
+    assert min(f["properties"]["dbz_min"] for f in doc["features"]) >= 20
 
 
 def test_bbox_is_lon_lat_ordered(l3_scan: DecodedScan) -> None:
@@ -116,8 +121,13 @@ def test_payload_is_single_line_json(l3_scan: DecodedScan) -> None:
 
 
 def test_decimate_shrinks_the_payload(l2_scan: DecodedScan) -> None:
-    full = _render(l2_scan, Config())
-    thinned = _render(l2_scan, Config(geojson_decimate=4))
+    # An explicit low floor, not the default: this test is about DECIMATION,
+    # and the ATX fixture is a quiet scan with nothing above 20 dBZ. Leaving
+    # it on the default floor makes the assertion compare two empty
+    # collections and pass vacuously the moment GEOJSON_MIN_DBZ moves.
+    full = _render(l2_scan, Config(geojson_min_dbz=5.0))
+    thinned = _render(l2_scan, Config(geojson_min_dbz=5.0, geojson_decimate=4))
+    assert len(full.payload) > 173, "fixture must carry echo above the test floor"
     assert len(thinned.payload) < len(full.payload)
 
 
@@ -128,8 +138,9 @@ def test_bbox_is_the_same_regardless_of_decimation(l2_scan: DecodedScan) -> None
     unevenly and makes it disagree with the PNG renderer's bbox for the
     identical scan.
     """
-    full = _render(l2_scan, Config(geojson_decimate=1))
-    thinned = _render(l2_scan, Config(geojson_decimate=4))
+    # Low floor for the same reason as test_decimate_shrinks_the_payload.
+    full = _render(l2_scan, Config(geojson_min_dbz=5.0, geojson_decimate=1))
+    thinned = _render(l2_scan, Config(geojson_min_dbz=5.0, geojson_decimate=4))
     assert full.bbox is not None and thinned.bbox is not None
     assert thinned.bbox == full.bbox
 

@@ -90,34 +90,48 @@ class Level2Source:
         if not non_empty:
             return None
 
-        def stamp_of(item: tuple[int, list[tuple[str, dt.datetime]]]) -> str:
-            return item[1][-1][0].rsplit("/", 1)[-1][:_STAMP_LEN]
+        def stamp_of(entries: list[tuple[str, dt.datetime]]) -> str:
+            return entries[-1][0].rsplit("/", 1)[-1][:_STAMP_LEN]
 
-        def has_started_only(item: tuple[int, list[tuple[str, dt.datetime]]]) -> bool:
-            """True when a slot holds nothing but a volume-header chunk.
+        def has_started_only(entries: list[tuple[str, dt.datetime]]) -> bool:
+            """True when a chunk set holds nothing but a volume-header chunk.
 
             Serving an in-progress volume is deliberate -- the renderer works
             on whatever chunks are present, and a partial render expires with
             the cache. That reasoning assumes there is something to render.
-            A slot holding only the -S chunk has the volume header and the
-            first radials and nothing else, so it decodes to a fraction of a
-            sweep or fails outright -- and because it carries the newest
-            stamp, it would beat the complete volume next to it for the first
-            seconds of every 4-6 minute cycle, at every site.
+            A chunk set holding only the -S chunk has the volume header and
+            the first radials and nothing else, so it decodes to a fraction
+            of a sweep or fails outright -- and because it carries the
+            newest stamp, it would beat the complete volume next to it for
+            the first seconds of every 4-6 minute cycle, at every site.
             """
-            suffixes = [key.rsplit("/", 1)[-1][-2:] for key, _ in item[1]]
+            suffixes = [key.rsplit("/", 1)[-1][-2:] for key, _ in entries]
             return all(suffix == "-S" for suffix in suffixes)
 
-        usable = [item for item in non_empty if not has_started_only(item)]
+        # A slot mid-overwrite can hold two volumes' chunks at once. The
+        # winning-stamp filter MUST run per slot, before the -S-only test,
+        # not after picking a winner across slots: a slot holding a stale
+        # COMPLETE volume plus a fresh header-only -S chunk has a mixed
+        # suffix set (S, I, E, S) that reads as "not header-only" if tested
+        # unfiltered -- so it wins on its newest (header-only) stamp, and is
+        # filtered down to that lone -S chunk only afterwards. Filtering
+        # first, per slot, makes the -S-only test see only the chunks that
+        # would actually be served.
+        candidates: list[tuple[str, list[tuple[str, dt.datetime]]]] = []
+        for _slot, entries in non_empty:
+            stamp = stamp_of(entries)
+            winning = [
+                (key, uploaded)
+                for key, uploaded in entries
+                if key.rsplit("/", 1)[-1].startswith(stamp)
+            ]
+            candidates.append((stamp, winning))
+
+        usable = [c for c in candidates if not has_started_only(c[1])]
         # Fall back to the header-only volume only when it is all there is:
         # a 502 the caller can retry beats inventing a scan that is not there.
-        _slot, entries = max(usable or non_empty, key=stamp_of)
-        stamp = stamp_of((_slot, entries))
+        stamp, winning = max(usable or candidates, key=lambda c: c[0])
 
-        # A slot mid-overwrite can hold two volumes; keep only the winner's.
-        winning = [
-            (key, uploaded) for key, uploaded in entries if key.rsplit("/", 1)[-1].startswith(stamp)
-        ]
         complete = any(key.rsplit("/", 1)[-1].endswith("-E") for key, _ in winning)
 
         try:

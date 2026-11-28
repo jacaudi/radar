@@ -2,9 +2,12 @@
 
 The Go table stores "the ICAO identifier with the leading character dropped",
 which is lossy: 147 sites are K + code, but sixteen have two-character ICAO
-prefixes and cannot be derived. Those are enumerated below. Any site not
-covered by the K rule and not in the exception table is a hard failure --
-emitting a wrong ICAO would silently break Level II for that site.
+prefixes and cannot be derived. Those are enumerated in ICAO_EXCEPTIONS
+below. Any site NOT covered by an exception-table entry silently falls
+through to the "K" + code guess in icao_for() -- that fallback cannot tell
+a right guess from a wrong one, so a missing exception-table entry is a
+SILENT wrong ICAO, not a hard failure. See the comment on ICAO_EXCEPTIONS
+for the failure mode this caused in practice and how to verify a new site.
 
 Usage:
     uv run python scripts/build_sites.py <path-to-sites.go> <output-json>

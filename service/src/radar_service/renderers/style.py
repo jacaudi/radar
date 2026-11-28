@@ -14,40 +14,14 @@ requires.
 
 from __future__ import annotations
 
-import os
 from dataclasses import dataclass
-from typing import NoReturn
 
-
-def _blank(key: str) -> NoReturn:
-    raise ValueError(f"{key} is set but empty; unset it to use the default")
-
-
-def _bool_env(key: str, default: bool) -> bool:
-    raw = os.environ.get(key)
-    if raw is None:
-        return default
-    if not raw.strip():
-        _blank(key)
-    return raw.strip().lower() in {"1", "true", "yes", "on"}
-
-
-def _float_env(key: str, default: float) -> float:
-    raw = os.environ.get(key)
-    if raw is None:
-        return default
-    if not raw.strip():
-        _blank(key)
-    return float(raw)
-
-
-def _int_env(key: str, default: int) -> int:
-    raw = os.environ.get(key)
-    if raw is None:
-        return default
-    if not raw.strip():
-        _blank(key)
-    return int(raw)
+# Single-sourced from config.py, the first module that needed env-var
+# parsing: two copies of the same UNSET-falls-back / SET-BUT-BLANK-is-an-
+# error rule had already drifted apart once (bool_env silently mapped any
+# unrecognized spelling to False, and int/float lacked a minimum bound), so
+# this module keeps none of its own.
+from radar_service.config import bool_env, float_env, int_env
 
 
 @dataclass(frozen=True)
@@ -90,25 +64,32 @@ class RenderStyle:
     def from_env(cls) -> RenderStyle:
         d = cls()
         return cls(
-            dpi=_int_env("RENDER_DPI", d.dpi),
-            border_px=_int_env("RENDER_BORDER_PX", d.border_px),
-            vmin=_float_env("RENDER_VMIN", d.vmin),
-            vmax=_float_env("RENDER_VMAX", d.vmax),
-            clutter_filter=_bool_env("RENDER_CLUTTER_FILTER", d.clutter_filter),
-            clutter_min_dbz=_float_env("RENDER_CLUTTER_MIN_DBZ", d.clutter_min_dbz),
-            clutter_min_rhohv=_float_env("RENDER_CLUTTER_MIN_RHOHV", d.clutter_min_rhohv),
-            despeckle_size=_int_env("RENDER_DESPECKLE_SIZE", d.despeckle_size),
-            show_lakes=_bool_env("RENDER_SHOW_LAKES", d.show_lakes),
-            show_borders=_bool_env("RENDER_SHOW_BORDERS", d.show_borders),
-            show_cities=_bool_env("RENDER_SHOW_CITIES", d.show_cities),
-            cities_max_scalerank=_int_env("RENDER_CITIES_MAX_SCALERANK", d.cities_max_scalerank),
-            show_counties=_bool_env("RENDER_SHOW_COUNTIES", d.show_counties),
-            show_roads=_bool_env("RENDER_SHOW_ROADS", d.show_roads),
-            show_peaks=_bool_env("RENDER_SHOW_PEAKS", d.show_peaks),
-            show_colorbar=_bool_env("RENDER_SHOW_COLORBAR", d.show_colorbar),
-            show_scale_bar=_bool_env("RENDER_SHOW_SCALE_BAR", d.show_scale_bar),
-            show_north_arrow=_bool_env("RENDER_SHOW_NORTH_ARROW", d.show_north_arrow),
-            show_footer=_bool_env("RENDER_SHOW_FOOTER", d.show_footer),
-            show_radar_marker=_bool_env("RENDER_SHOW_RADAR_MARKER", d.show_radar_marker),
-            deconflict_labels=_bool_env("RENDER_DECONFLICT_LABELS", d.deconflict_labels),
+            # minimum=1: dpi feeds a division (png.py's figsize computation),
+            # so 0 is not just nonsensical, it is a ZeroDivisionError at
+            # render time rather than a startup failure.
+            dpi=int_env("RENDER_DPI", d.dpi, minimum=1),
+            # Pixel/gate/rank counts below: negative is not meaningful for
+            # any of them, so 0 is the natural floor.
+            border_px=int_env("RENDER_BORDER_PX", d.border_px, minimum=0),
+            vmin=float_env("RENDER_VMIN", d.vmin),
+            vmax=float_env("RENDER_VMAX", d.vmax),
+            clutter_filter=bool_env("RENDER_CLUTTER_FILTER", d.clutter_filter),
+            clutter_min_dbz=float_env("RENDER_CLUTTER_MIN_DBZ", d.clutter_min_dbz),
+            clutter_min_rhohv=float_env("RENDER_CLUTTER_MIN_RHOHV", d.clutter_min_rhohv),
+            despeckle_size=int_env("RENDER_DESPECKLE_SIZE", d.despeckle_size, minimum=0),
+            show_lakes=bool_env("RENDER_SHOW_LAKES", d.show_lakes),
+            show_borders=bool_env("RENDER_SHOW_BORDERS", d.show_borders),
+            show_cities=bool_env("RENDER_SHOW_CITIES", d.show_cities),
+            cities_max_scalerank=int_env(
+                "RENDER_CITIES_MAX_SCALERANK", d.cities_max_scalerank, minimum=0
+            ),
+            show_counties=bool_env("RENDER_SHOW_COUNTIES", d.show_counties),
+            show_roads=bool_env("RENDER_SHOW_ROADS", d.show_roads),
+            show_peaks=bool_env("RENDER_SHOW_PEAKS", d.show_peaks),
+            show_colorbar=bool_env("RENDER_SHOW_COLORBAR", d.show_colorbar),
+            show_scale_bar=bool_env("RENDER_SHOW_SCALE_BAR", d.show_scale_bar),
+            show_north_arrow=bool_env("RENDER_SHOW_NORTH_ARROW", d.show_north_arrow),
+            show_footer=bool_env("RENDER_SHOW_FOOTER", d.show_footer),
+            show_radar_marker=bool_env("RENDER_SHOW_RADAR_MARKER", d.show_radar_marker),
+            deconflict_labels=bool_env("RENDER_DECONFLICT_LABELS", d.deconflict_labels),
         )

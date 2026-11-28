@@ -9,7 +9,7 @@ from radar_service.config import Config
 from radar_service.errors import ServiceError
 from radar_service.model import DecodedScan, RenderOptions, ScanRef
 from radar_service.renderqueue import RenderQueue
-from radar_service.service import RadarService, ScanRequest
+from radar_service.service import RadarService, ScanRequest, build_service
 from radar_service.sites import resolve
 from radar_service.sources.level3 import Level3Source
 
@@ -35,6 +35,10 @@ class FakeSource:
         # touch these keeps its prior behavior.
         self.locator: tuple[str, ...] = ("k",)
         self.complete: bool = True
+        # None means "same as product" (the ordinary case). Set to simulate
+        # a fallback response -- e.g. Level III serving N0B in place of a
+        # requested N0Q -- where the bytes served differ from what was asked.
+        self.requested_product_override: str | None = None
 
     def latest(self, site, product):
         self.latest_calls += 1
@@ -42,11 +46,14 @@ class FakeSource:
             raise ServiceError("unsupported", "no")
         if not self.ref_or_none:
             return None
+        requested = (
+            product if self.requested_product_override is None else self.requested_product_override
+        )
         return ScanRef(
             source="l2",
             site=site,
             product=product,
-            requested_product=product,
+            requested_product=requested,
             identity=self.identity,
             scan_time=WHEN,
             uploaded_at=WHEN,
@@ -194,11 +201,18 @@ def test_render_options_are_part_of_the_cache_key(parts) -> None:
 
 
 def test_data_age_is_recomputed_on_a_cache_hit(parts) -> None:
+    """S4(b): >= is satisfied by a metadata object that is never recomputed
+    at all -- the cached value compared against itself. Advance the injected
+    clock between calls and require STRICTLY greater, which only holds if
+    _with_age actually recomputes."""
     svc, _source, _renderer, _cache = parts
+    ticks = [WHEN + timedelta(seconds=10)]
+    svc._clock = lambda: ticks[0]  # type: ignore[attr-defined]
     first = svc.serve(_req())
+    ticks[0] = ticks[0] + timedelta(seconds=5)
     second = svc.serve(_req())
     assert second.cache_hit is True
-    assert second.metadata.data_age_seconds >= first.metadata.data_age_seconds
+    assert second.metadata.data_age_seconds > first.metadata.data_age_seconds
 
 
 def test_data_age_is_clamped_at_zero(parts) -> None:
@@ -264,7 +278,7 @@ def test_format_is_part_of_the_cache_key(parts) -> None:
     """
     svc, _source, _renderer, _cache = parts
     png = svc.serve(_req(fmt="png"))
-    svc._renderer_factory = _geojson_factory  # type: ignore[attr-defined]
+    svc._renderers["geojson"] = _geojson_factory("geojson")  # type: ignore[attr-defined]
     geojson = svc.serve(_req(fmt="geojson"))
     assert png.media_type != geojson.media_type
     assert geojson.cache_hit is False
@@ -348,7 +362,7 @@ def test_discovery_cache_expires(parts) -> None:
 
 def test_png_only_options_are_rejected_for_geojson(parts) -> None:
     svc, _source, _renderer, _cache = parts
-    svc._renderer_factory = _geojson_factory  # type: ignore[attr-defined]
+    svc._renderers["geojson"] = _geojson_factory("geojson")  # type: ignore[attr-defined]
     with pytest.raises(ServiceError) as exc:
         svc.serve(_req(fmt="geojson", supplied_png_params=frozenset({"width"})))
     assert exc.value.code == "unsupported"
@@ -357,7 +371,7 @@ def test_png_only_options_are_rejected_for_geojson(parts) -> None:
 def test_geojson_with_no_supplied_png_options_is_fine(parts) -> None:
     """A default-valued option the caller never named must not be rejected."""
     svc, _source, _renderer, _cache = parts
-    svc._renderer_factory = _geojson_factory  # type: ignore[attr-defined]
+    svc._renderers["geojson"] = _geojson_factory("geojson")  # type: ignore[attr-defined]
     assert svc.serve(_req(fmt="geojson")).payload == b"{}"
 
 
@@ -419,3 +433,141 @@ def test_s3_client_error_detail_never_leaks_bucket_or_key(parts) -> None:
     assert exc.value.code == "internal"
     assert bucket not in exc.value.detail
     assert key not in exc.value.detail
+
+
+# --- B1: renderers are built once, at construction, not per request -------
+
+
+def test_build_service_validates_render_style_before_uvicorn_binds(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A misconfigured RENDER_* key must fail STARTUP, not the first PNG
+    request. build_service() constructs RadarService, which -- since B1 --
+    builds every renderer eagerly, so a bad RENDER_DPI surfaces here.
+
+    build_service() had no test at all before this fix.
+    """
+    monkeypatch.setenv("RENDER_DPI", "")
+    with pytest.raises(ValueError, match="RENDER_DPI"):
+        build_service(Config())
+
+
+def test_the_same_renderer_instance_serves_every_request() -> None:
+    """Proves renderers are not rebuilt per request: resolving the same
+    format twice, as `serve()` does on every call via `_resolve_renderer`,
+    must return the identical object both times -- built once at
+    construction (using the real default factory, not a test double), not
+    reconstructed per call.
+    """
+    config = Config(discovery_ttl_seconds=0)
+    source = FakeSource()
+    cache = PayloadCache(max_bytes=10_000, max_entries=10)
+    queue = RenderQueue(workers=2, depth=4, timeout=2.0)
+    svc = RadarService(config=config, sources={"l2": source}, cache=cache, queue=queue)
+    try:
+        first = svc._resolve_renderer("png")  # type: ignore[attr-defined]
+        second = svc._resolve_renderer("png")  # type: ignore[attr-defined]
+        assert first is second
+    finally:
+        queue.shutdown()
+
+
+# --- S4: mutants that survived the suite before this fix wave -------------
+
+
+def test_two_sites_with_the_same_identity_are_not_conflated(parts) -> None:
+    """S4(a). Level II identity is a second-resolution timestamp shared
+    across 160 sites -- two sites starting a volume in the same second
+    must not serve each other's render."""
+    svc, _source, renderer, _cache = parts
+    svc.serve(_req(site="ATX"))
+    svc.serve(_req(site="TLX"))
+    assert renderer.calls == 2
+
+
+def test_view_preset_resolves_to_concrete_center_and_range(parts) -> None:
+    """S4(c). ?view=metro had no behavioural test. For ATX, the preset is
+    center 47.61/-122.33, range_km 70 -- the renderer must actually see
+    those resolved values, not the raw (unresolved) request options."""
+    svc, _source, renderer, _cache = parts
+    seen: dict[str, object] = {}
+    original_render = renderer.render
+
+    def capturing_render(scan, opts, config):
+        seen["opts"] = opts
+        return original_render(scan, opts, config)
+
+    renderer.render = capturing_render  # type: ignore[method-assign]
+
+    svc.serve(_req(opts=RenderOptions(view="metro")))
+
+    opts = seen["opts"]
+    assert (opts.center_lat, opts.center_lon, opts.range_km) == (47.61, -122.33, 70.0)
+
+
+def test_requested_product_is_part_of_the_cache_key(parts) -> None:
+    """S4(d). A direct request and a fallback-served request (e.g. Level
+    III's N0B-served-as-N0Q) can produce identical bytes under the same
+    `product` but a different `requested_product` -- a shared cache entry
+    would report the wrong one to the second caller."""
+    svc, source, renderer, _cache = parts
+    svc.serve(_req())
+    source.requested_product_override = "other-requested-product"
+    second = svc.serve(_req())
+    assert renderer.calls == 2
+    assert second.cache_hit is False
+
+
+def test_source_valid_by_name_but_not_configured_is_unsupported_not_a_crash(parts) -> None:
+    """S4(f). "l3" is a globally valid source name (SOURCE_NAMES) but this
+    service was only wired with "l2" (see the `parts` fixture). Indexing
+    the sources dict instead of using .get() would raise a bare KeyError
+    here -- which the HTTP layer's `except Exception` turns into a generic
+    500, not the unsupported/400 this ought to be."""
+    svc, _source, _renderer, _cache = parts
+    with pytest.raises(ServiceError) as exc:
+        svc.serve(_req(source="l3"))
+    assert exc.value.code == "unsupported"
+
+
+def test_concurrent_discovery_misses_for_one_key_coalesce_to_a_single_latest_call(
+    parts,
+) -> None:
+    """S2. N concurrent TTL-misses for the same key must not each run a full
+    discovery fan-out -- the first caller's in-flight discovery result must
+    be shared with everyone waiting on the same key, not re-run per caller.
+
+    Synchronised with Events, not sleep: the first thread into latest()
+    blocks there until every thread has been started and joined against
+    that block; the assertion holds regardless of exact scheduling, because
+    with a positive TTL any caller who arrives after the first completes
+    finds the cache already populated and never calls latest() at all.
+    """
+    svc, source, _renderer, _cache = parts
+    svc._config = Config(discovery_ttl_seconds=30)  # type: ignore[attr-defined]
+
+    entered = threading.Event()
+    release = threading.Event()
+    count_lock = threading.Lock()
+    calls = {"n": 0}
+    real_latest = source.latest
+
+    def blocking_latest(site, product):
+        with count_lock:
+            calls["n"] += 1
+        entered.set()
+        assert release.wait(timeout=5), "test deadlocked waiting to be released"
+        return real_latest(site, product)
+
+    source.latest = blocking_latest  # type: ignore[method-assign]
+
+    threads = [threading.Thread(target=lambda: svc.serve(_req())) for _ in range(8)]
+    for t in threads:
+        t.start()
+    assert entered.wait(timeout=5), "no thread reached latest() within the timeout"
+    release.set()
+    for t in threads:
+        t.join(timeout=5)
+        assert not t.is_alive()
+
+    assert calls["n"] == 1, f"expected a single latest() call, got {calls['n']}"

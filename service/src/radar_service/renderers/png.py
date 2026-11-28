@@ -183,7 +183,9 @@ def _render_figure(
                 linewidth=0.5,
             )
 
-        gatefilter = _build_clutter_filter(radar, style) if style.clutter_filter else None
+        gatefilter = (
+            _build_clutter_filter(radar, style, scan.field_name) if style.clutter_filter else None
+        )
 
         display = pyart.graph.RadarMapDisplay(radar)
         # The scan carries exactly one sweep: the source selected it explicitly
@@ -191,7 +193,7 @@ def _render_figure(
         # Do NOT reintroduce the assumption that Py-ART orders sweeps by
         # elevation -- it returns VCP order.
         display.plot_ppi_map(
-            "reflectivity",
+            scan.field_name,
             sweep=0,
             ax=ax,
             gatefilter=gatefilter,
@@ -253,24 +255,28 @@ def _render_figure(
         raise
 
 
-def _build_clutter_filter(radar: Any, style: RenderStyle) -> Any:
+def _build_clutter_filter(radar: Any, style: RenderStyle, field_name: str) -> Any:
     """Construct a Py-ART GateFilter for non-meteorological echo removal.
 
     Stack:
       1. exclude_invalid: drops missing/masked gates outright.
-      2. exclude_below(reflectivity, ~5 dBZ): kills noise floor and most
+      2. exclude_below(field, ~5 dBZ): kills noise floor and most
          clutter, biology, and weak returns.
       3. exclude_below(cross_correlation_ratio, ~0.85): the dual-pol
          "is this meteorological?" test. Real precip >~0.95; non-met <~0.85.
       4. despeckle_field: drops isolated single-gate noise pixels left
          over after the threshold passes.
+
+    ``field_name`` -- not a hardcoded "reflectivity" -- because this is the
+    one place in this module that must honor the source-agnostic contract:
+    line 311 below and geojson.py already key off scan.field_name.
     """
     gf = pyart.filters.GateFilter(radar)
-    gf.exclude_invalid("reflectivity")
-    gf.exclude_below("reflectivity", style.clutter_min_dbz)
+    gf.exclude_invalid(field_name)
+    gf.exclude_below(field_name, style.clutter_min_dbz)
     if "cross_correlation_ratio" in radar.fields:
         gf.exclude_below("cross_correlation_ratio", style.clutter_min_rhohv)
-    pyart.correct.despeckle_field(radar, "reflectivity", gatefilter=gf, size=style.despeckle_size)
+    pyart.correct.despeckle_field(radar, field_name, gatefilter=gf, size=style.despeckle_size)
     return gf
 
 

@@ -119,6 +119,19 @@ def test_decimate_shrinks_the_payload(l2_scan: DecodedScan) -> None:
     assert len(thinned.payload) < len(full.payload)
 
 
+def test_bbox_is_the_same_regardless_of_decimation(l2_scan: DecodedScan) -> None:
+    """S3: bbox describes the DATA extent, and must mean the same thing
+    regardless of format or of GEOJSON_DECIMATE -- decimating before
+    computing it (as opposed to after, for contouring only) shrinks the box
+    unevenly and makes it disagree with the PNG renderer's bbox for the
+    identical scan.
+    """
+    full = _render(l2_scan, Config(geojson_decimate=1))
+    thinned = _render(l2_scan, Config(geojson_decimate=4))
+    assert full.bbox is not None and thinned.bbox is not None
+    assert thinned.bbox == full.bbox
+
+
 def test_empty_field_yields_an_empty_collection_not_an_error(
     l3_scan: DecodedScan,
 ) -> None:

@@ -109,6 +109,35 @@ def test_header_only_volume_does_not_beat_a_complete_one(s3_bucket) -> None:
     assert ref.identity == "20260918-140000"
 
 
+def test_header_only_chunk_in_a_reused_slot_does_not_beat_a_complete_volume_elsewhere(
+    s3_bucket,
+) -> None:
+    """S1: a slot mid-overwrite can hold a stale COMPLETE volume's chunks
+    plus the new volume's lone -S chunk. Unfiltered, that mixed suffix set
+    (S, I, E, S) reads as "not header-only" and the slot wins on its newest
+    (header-only) stamp -- exactly the case has_started_only exists to
+    catch, defeated by testing it before the winning-stamp filter runs.
+    """
+    _put_volume(
+        s3_bucket,
+        slot=1,
+        stamp="20260918-165500",
+        chunks=[("001-S", b"a"), ("002-I", b"b"), ("003-E", b"c")],
+    )
+    _put_volume(
+        s3_bucket,
+        slot=7,
+        stamp="20260918-160000",
+        chunks=[("001-S", b"x"), ("002-I", b"y"), ("003-E", b"z")],
+    )
+    _put_volume(s3_bucket, slot=7, stamp="20260918-170000", chunks=[("001-S", b"new")])
+
+    ref = _source(s3_bucket).latest(ATX, "base_reflectivity")
+    assert ref is not None
+    assert ref.identity == "20260918-165500"
+    assert ref.complete is True
+
+
 def test_header_only_volume_is_returned_when_it_is_the_only_candidate(s3_bucket) -> None:
     # The guard must not turn "a fresh scan just started arriving" into "no
     # scan at all" -- a 502 the caller can retry beats inventing an absence.
@@ -234,6 +263,45 @@ def test_vcp_raises_decode_failed_when_header_carries_no_vcp() -> None:
     with pytest.raises(ServiceError) as exc:
         _vcp(_StubRadar())
     assert exc.value.code == "decode_failed"
+
+
+def test_uploaded_at_is_the_newest_chunk_not_the_oldest() -> None:
+    """S4(e): a volume's uploaded_at must be the NEWEST chunk's
+    LastModified. Chunks land minutes apart across a 4-6 minute volume, so
+    reporting the oldest chunk's timestamp overstates data_age_seconds by
+    up to a volume duration -- wire-visible in the response metadata.
+
+    Distinct, deterministic LastModified values require a fake client
+    rather than moto (consecutive put_object calls can land in the same
+    second) or a real sleep (banned -- Events/fakes only).
+    """
+    from radar_service.sources.level2 import Level2Source
+
+    older = datetime(2026, 9, 18, 15, 0, 0, tzinfo=UTC)
+    newer = datetime(2026, 9, 18, 15, 4, 30, tzinfo=UTC)
+    prefix = "KATX/6/"
+
+    class _Paginator:
+        def paginate(self, Bucket, Prefix):
+            if Prefix != prefix:
+                return []
+            return [
+                {
+                    "Contents": [
+                        {"Key": f"{prefix}20260918-150000-001-S", "LastModified": older},
+                        {"Key": f"{prefix}20260918-150000-002-E", "LastModified": newer},
+                    ]
+                }
+            ]
+
+    class _Client:
+        def get_paginator(self, _name):
+            return _Paginator()
+
+    source = Level2Source(bucket=BUCKET, region="us-east-1", client=_Client())
+    ref = source.latest(ATX, "base_reflectivity")
+    assert ref is not None
+    assert ref.uploaded_at == newer
 
 
 def test_default_client_is_anonymous() -> None:

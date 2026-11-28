@@ -34,8 +34,15 @@ class GeoJsonRenderer:
     accepts_view_options = False
 
     def render(self, scan: DecodedScan, opts: RenderOptions, config: Config) -> RenderResult:
-        lon, lat, values = _finite_gates(scan, config.geojson_decimate)
-        if values.size == 0:
+        # bbox is computed from the UNDECIMATED gates, deliberately separate
+        # from the (possibly decimated) gates used for contouring below.
+        # extent_of was single-sourced across both renderers specifically so
+        # `bbox` could not mean two different things per format -- decimating
+        # before computing it would silently reopen that: GEOJSON_DECIMATE=4
+        # drops edge gates unevenly and shrinks the box versus the PNG
+        # renderer's (always-undecimated) bbox for the identical scan.
+        full_lon, full_lat, full_values = _finite_gates(scan, decimate=1)
+        if full_values.size == 0:
             # Clear air is a valid answer, not a failure: on a quiet day there
             # genuinely is no echo above the lowest band. Returning an empty
             # FeatureCollection is what stormglass does today, and reusing
@@ -43,7 +50,17 @@ class GeoJsonRenderer:
             # object found") after a successful discovery, download and decode.
             return RenderResult(payload=_empty_collection(scan), bbox=None)
 
-        bbox = extent_of(lon, lat)
+        bbox = extent_of(full_lon, full_lat)
+
+        if config.geojson_decimate > 1:
+            lon, lat, values = _finite_gates(scan, config.geojson_decimate)
+            if values.size == 0:
+                # Decimation, not clear air, emptied the contouring set --
+                # still not a failure, and bbox stays None to match the
+                # rest of the empty-collection contract.
+                return RenderResult(payload=_empty_collection(scan), bbox=None)
+        else:
+            lon, lat, values = full_lon, full_lat, full_values
 
         levels = config.dbz_level_values()
         fig, ax = plt.subplots()

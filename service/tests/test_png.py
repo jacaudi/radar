@@ -111,6 +111,33 @@ def test_peaks_are_keyed_on_the_icao_not_the_code(l2_scan: DecodedScan) -> None:
     assert "ATX" not in basemap._PEAKS_BY_STATION
 
 
+def test_render_honors_the_scans_field_name_not_a_hardcoded_reflectivity(
+    l2_scan: DecodedScan,
+) -> None:
+    """m3: the clutter filter and plot_ppi_map must key off scan.field_name.
+    Renaming the fixture's field and pointing field_name at the new name
+    would KeyError inside Py-ART if either call site still hardcoded
+    "reflectivity"."""
+    radar = l2_scan.radar
+    data = radar.fields.pop("reflectivity")
+    radar.fields["custom_field"] = data
+    scan = DecodedScan(
+        radar=radar,
+        site=l2_scan.site,
+        source=l2_scan.source,
+        product=l2_scan.product,
+        requested_product=l2_scan.requested_product,
+        scan_time=l2_scan.scan_time,
+        elevation_deg=l2_scan.elevation_deg,
+        vcp=l2_scan.vcp,
+        field_name="custom_field",
+        complete=l2_scan.complete,
+        uploaded_at=l2_scan.uploaded_at,
+    )
+    result = PngRenderer().render(scan, RenderOptions(), Config())
+    assert result.payload[:8] == PNG_MAGIC
+
+
 def test_no_reference_to_station_id_survives_the_port() -> None:
     """DecodedScan has `site`, not `station_id`; a stale reference raises only
     at render time, and only when show_footer is on."""

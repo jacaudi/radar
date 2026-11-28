@@ -79,11 +79,23 @@ class RadarService:
         self._sources = sources
         self._cache = cache
         self._queue = queue
-        self._renderer_factory = renderer_factory
+        # Built ONCE, here, rather than per request: PngRenderer.__init__
+        # calls RenderStyle.from_env(), which validates every RENDER_* key.
+        # Building eagerly at construction time -- reached from build_service()
+        # before uvicorn binds -- is what makes a bad RENDER_DPI a startup
+        # failure instead of a 500 on the first PNG request. Constructing a
+        # new renderer per request would also mean re-reading (and
+        # re-validating) the environment on every single call.
+        self._renderers: dict[str, Renderer] = {
+            name: renderer_factory(name) for name in RENDERER_NAMES
+        }
         self._clock = clock
         self._monotonic = monotonic
         self._discovery: dict[tuple[str, str, str], _Discovered] = {}
         self._discovery_lock = threading.Lock()
+        # Per-key locks for single-flight discovery, guarded by
+        # _discovery_lock for creation. See _discover().
+        self._discovery_key_locks: dict[tuple[str, str, str], threading.Lock] = {}
 
     def serve(self, request: ScanRequest) -> ScanResponse:
         site = self._resolve_site(request.site)
@@ -152,9 +164,10 @@ class RadarService:
         return source
 
     def _resolve_renderer(self, name: str) -> Renderer:
-        if name not in RENDERER_NAMES:
+        renderer = self._renderers.get(name)
+        if renderer is None:
             raise ServiceError("unsupported", f"format must be one of {list(RENDERER_NAMES)}")
-        return self._renderer_factory(name)
+        return renderer
 
     @staticmethod
     def _reject_unsupported_options(renderer: Renderer, supplied: frozenset[str]) -> None:
@@ -167,22 +180,37 @@ class RadarService:
         )
 
     def _discover(self, source: Source, site: Site, product: str) -> ScanRef | None:
+        """TTL-cached discovery, single-flight per key.
+
+        Without the per-key lock, N concurrent TTL-misses for the same key
+        each run a full discovery fan-out -- for Level II, a 1000-call
+        list_objects_v2 sweep, per miss. The lock does not bound how MANY
+        keys discover concurrently (that bound belongs to the render queue,
+        one layer down); it only coalesces duplicate work for one key.
+        """
         ttl = self._config.discovery_ttl_seconds
         key = (source.name, site.code, product)
-        now = self._monotonic()
 
-        if ttl > 0:
+        with self._discovery_lock:
+            hit = self._discovery.get(key)
+            if ttl > 0 and hit is not None and self._monotonic() - hit.at < ttl:
+                return hit.ref
+            key_lock = self._discovery_key_locks.setdefault(key, threading.Lock())
+
+        with key_lock:
+            # Re-check: a caller that waited on key_lock may find the
+            # winner already populated the entry.
             with self._discovery_lock:
                 hit = self._discovery.get(key)
-                if hit is not None and now - hit.at < ttl:
+                if ttl > 0 and hit is not None and self._monotonic() - hit.at < ttl:
                     return hit.ref
 
-        ref = source.latest(site, product)
+            ref = source.latest(site, product)
 
-        if ttl > 0:
-            with self._discovery_lock:
-                self._discovery[key] = _Discovered(ref=ref, at=now)
-        return ref
+            if ttl > 0:
+                with self._discovery_lock:
+                    self._discovery[key] = _Discovered(ref=ref, at=self._monotonic())
+            return ref
 
     def _data_age(self, ref: ScanRef) -> float:
         """Seconds since the scan was uploaded, clamped at zero.

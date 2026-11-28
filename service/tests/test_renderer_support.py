@@ -47,6 +47,26 @@ def test_style_set_but_blank_is_an_error(monkeypatch: pytest.MonkeyPatch) -> Non
         RenderStyle.from_env()
 
 
+def test_zero_dpi_is_rejected(monkeypatch: pytest.MonkeyPatch) -> None:
+    """m1: dpi=0 divides into png.py's figsize computation. Before this
+    fix, style.py's own _int_env had no minimum bound at all, so this
+    crashed at render time (ZeroDivisionError) instead of at startup."""
+    monkeypatch.setenv("RENDER_DPI", "0")
+    with pytest.raises(ValueError, match="RENDER_DPI"):
+        RenderStyle.from_env()
+
+
+def test_unrecognized_boolean_spelling_is_rejected_not_silently_false(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """m1: before this fix, style.py's own _bool_env mapped ANY string that
+    wasn't a recognized truthy spelling to False -- so a typo like "flase"
+    silently disabled roads instead of failing startup."""
+    monkeypatch.setenv("RENDER_SHOW_ROADS", "flase")
+    with pytest.raises(ValueError, match="RENDER_SHOW_ROADS"):
+        RenderStyle.from_env()
+
+
 def test_the_nwsref_colormap_name_is_the_unprefixed_one() -> None:
     """Py-ART 2.x dropped the pyart_ prefix; the prefixed name raises."""
     import pyart  # noqa: F401 - importing registers the colormaps

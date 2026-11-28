@@ -73,7 +73,11 @@ def _cpu_quota() -> int:
     return max(1, affinity)
 
 
-def _blank(key: str) -> NoReturn:
+# Public: renderers/style.py is a second module of env-configured settings
+# and reuses these rather than keeping its own copy. One rule for the empty
+# string, applied everywhere: UNSET falls back to the default, SET-BUT-BLANK
+# is an error -- see the module docstring.
+def blank(key: str) -> NoReturn:
     """Reject a variable that is set to a blank string.
 
     NoReturn, not None: every caller writes this as a bare statement with
@@ -83,21 +87,21 @@ def _blank(key: str) -> NoReturn:
     raise ValueError(f"{key} is set but empty; unset it to use the default")
 
 
-def _str_env(key: str, default: str) -> str:
+def str_env(key: str, default: str) -> str:
     raw = os.environ.get(key)
     if raw is None:
         return default
     if not raw.strip():
-        _blank(key)
+        blank(key)
     return raw
 
 
-def _int_env(key: str, default: int, *, minimum: int) -> int:
+def int_env(key: str, default: int, *, minimum: int) -> int:
     raw = os.environ.get(key)
     if raw is None:
         return default
     if not raw.strip():
-        _blank(key)
+        blank(key)
     try:
         value = int(raw)
     except ValueError as exc:
@@ -107,12 +111,12 @@ def _int_env(key: str, default: int, *, minimum: int) -> int:
     return value
 
 
-def _float_env(key: str, default: float, *, minimum: float) -> float:
+def float_env(key: str, default: float, *, minimum: float = -math.inf) -> float:
     raw = os.environ.get(key)
     if raw is None:
         return default
     if not raw.strip():
-        _blank(key)
+        blank(key)
     try:
         value = float(raw)
     except ValueError as exc:
@@ -126,12 +130,35 @@ def _float_env(key: str, default: float, *, minimum: float) -> float:
     return value
 
 
+_TRUTHY = frozenset({"1", "true", "yes", "on"})
+_FALSY = frozenset({"0", "false", "no", "off"})
+
+
+def bool_env(key: str, default: bool) -> bool:
+    raw = os.environ.get(key)
+    if raw is None:
+        return default
+    if not raw.strip():
+        blank(key)
+    normalized = raw.strip().lower()
+    if normalized in _TRUTHY:
+        return True
+    if normalized in _FALSY:
+        return False
+    # Reject rather than silently defaulting to False: RENDER_SHOW_ROADS=flase
+    # (typo for "false") must not be read as an unrecognized-therefore-off
+    # value -- that is the same silent-degraded-start failure mode Global
+    # Constraint 9 exists to prevent, just spelled with a boolean instead of
+    # a number.
+    raise ValueError(f"{key} must be one of {sorted(_TRUTHY | _FALSY)}, got {raw!r}")
+
+
 def _levels_env(key: str, default: tuple[int, int, int]) -> tuple[int, int, int]:
     raw = os.environ.get(key)
     if raw is None:
         return default
     if not raw.strip():
-        _blank(key)
+        blank(key)
     parts = raw.split(":")
     if len(parts) != 3:
         raise ValueError(f"{key} must be start:stop:step, got {raw!r}")
@@ -192,36 +219,36 @@ class Config:
 
     @classmethod
     def from_env(cls) -> Config:
-        port = _int_env("PORT", _DEFAULT_PORT, minimum=1)
+        port = int_env("PORT", _DEFAULT_PORT, minimum=1)
         if port > 65535:
             raise ValueError(f"PORT must be <= 65535, got {port}")
 
-        log_level = _str_env("LOG_LEVEL", _DEFAULT_LOG_LEVEL).upper()
+        log_level = str_env("LOG_LEVEL", _DEFAULT_LOG_LEVEL).upper()
         if log_level not in _VALID_LOG_LEVELS:
             raise ValueError(
                 f"LOG_LEVEL must be one of {sorted(_VALID_LOG_LEVELS)}, got {log_level!r}"
             )
 
-        workers = _int_env("RENDER_WORKERS", min(_MAX_RENDER_WORKERS, _cpu_quota()), minimum=1)
-        queue_depth = _int_env("RENDER_QUEUE_DEPTH", 2 * workers, minimum=1)
+        workers = int_env("RENDER_WORKERS", min(_MAX_RENDER_WORKERS, _cpu_quota()), minimum=1)
+        queue_depth = int_env("RENDER_QUEUE_DEPTH", 2 * workers, minimum=1)
 
         return cls(
             port=port,
             log_level=log_level,
-            s3_bucket_l2=_str_env("S3_BUCKET_L2", _DEFAULT_BUCKET_L2),
-            s3_bucket_l3=_str_env("S3_BUCKET_L3", _DEFAULT_BUCKET_L3),
-            aws_region=_str_env("AWS_REGION", _DEFAULT_AWS_REGION),
-            discovery_ttl_seconds=_int_env(
+            s3_bucket_l2=str_env("S3_BUCKET_L2", _DEFAULT_BUCKET_L2),
+            s3_bucket_l3=str_env("S3_BUCKET_L3", _DEFAULT_BUCKET_L3),
+            aws_region=str_env("AWS_REGION", _DEFAULT_AWS_REGION),
+            discovery_ttl_seconds=int_env(
                 "DISCOVERY_TTL_SECONDS", _DEFAULT_DISCOVERY_TTL_SECONDS, minimum=0
             ),
-            max_payload_bytes=_int_env("MAX_PAYLOAD_BYTES", _DEFAULT_MAX_PAYLOAD_BYTES, minimum=1),
-            cache_max_bytes=_int_env("CACHE_MAX_BYTES", _DEFAULT_CACHE_MAX_BYTES, minimum=1),
-            cache_max_entries=_int_env("CACHE_MAX_ENTRIES", _DEFAULT_CACHE_MAX_ENTRIES, minimum=1),
-            geojson_decimate=_int_env("GEOJSON_DECIMATE", _DEFAULT_GEOJSON_DECIMATE, minimum=1),
+            max_payload_bytes=int_env("MAX_PAYLOAD_BYTES", _DEFAULT_MAX_PAYLOAD_BYTES, minimum=1),
+            cache_max_bytes=int_env("CACHE_MAX_BYTES", _DEFAULT_CACHE_MAX_BYTES, minimum=1),
+            cache_max_entries=int_env("CACHE_MAX_ENTRIES", _DEFAULT_CACHE_MAX_ENTRIES, minimum=1),
+            geojson_decimate=int_env("GEOJSON_DECIMATE", _DEFAULT_GEOJSON_DECIMATE, minimum=1),
             geojson_dbz_levels=_levels_env("GEOJSON_DBZ_LEVELS", _DEFAULT_GEOJSON_DBZ_LEVELS),
             render_workers=workers,
             render_queue_depth=queue_depth,
-            render_queue_timeout=_float_env(
+            render_queue_timeout=float_env(
                 "RENDER_QUEUE_TIMEOUT", _DEFAULT_RENDER_QUEUE_TIMEOUT, minimum=0.1
             ),
         )

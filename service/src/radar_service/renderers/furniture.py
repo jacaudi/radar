@@ -36,6 +36,10 @@ _COLORBAR_TICK_STEP = 10
 # line of 12 pt text. 88 px at the default dpi, as when it was 8% of the default
 # map height, but no longer 16 px under a 200 px map.
 FOOTER_STRIP_IN = 0.88
+# With the footer off, its line moves to a strip above the map, just tall
+# enough for it. An axes title would sit in the map's border and lose its top
+# half to the image's edge.
+TITLE_STRIP_IN = 0.30
 
 
 def colorbar_ticks(vmin: float, vmax: float, bar_width_in: float) -> list[int]:
@@ -228,26 +232,23 @@ def add_north_arrow(ax: Any) -> None:
     )
 
 
-def add_footer(
-    footer_ax: Any,
-    scan: DecodedScan,
-    service_version: str,
-) -> None:
-    """Render the metadata strip below the radar plot.
+def add_scan_line(strip_ax: Any, scan: DecodedScan, service_version: str) -> None:
+    """Write the scan's one line of metadata into its strip.
 
-    Single line, center-aligned, 12 pt. The longest of ``footer_lines`` that
-    fits the strip's width, so a narrow image drops fields instead of cutting
-    both ends off. No age: the image is cached, so it would be frozen at render
-    time.
+    The strip is the footer under the colour bar, or the title strip above the
+    map when the footer is off. Single line, center-aligned, 12 pt: the longest
+    of ``scan_lines`` that fits the strip's width, so a narrow image drops
+    fields instead of cutting both ends off. No age: the image is cached, so
+    it would be frozen at render time.
     """
-    footer_ax.set_facecolor("white")
-    footer_ax.set_xticks([])
-    footer_ax.set_yticks([])
-    for spine in footer_ax.spines.values():
+    strip_ax.set_facecolor("white")
+    strip_ax.set_xticks([])
+    strip_ax.set_yticks([])
+    for spine in strip_ax.spines.values():
         spine.set_visible(False)
 
-    lines = footer_lines(scan, service_version)
-    text = footer_ax.text(
+    lines = scan_lines(scan, service_version)
+    text = strip_ax.text(
         0.5,
         0.5,
         lines[0],
@@ -255,24 +256,22 @@ def add_footer(
         va="center",
         fontsize=12,
         color="#333",
-        transform=footer_ax.transAxes,
+        transform=strip_ax.transAxes,
     )
-    renderer = footer_ax.figure.canvas.get_renderer()
-    room = (
-        footer_ax.get_window_extent(renderer).width - 2 * _FOOTER_MARGIN_IN * footer_ax.figure.dpi
-    )
+    renderer = strip_ax.figure.canvas.get_renderer()
+    room = strip_ax.get_window_extent(renderer).width - 2 * _LINE_MARGIN_IN * strip_ax.figure.dpi
     for line in lines:
         text.set_text(line)
         if text.get_window_extent(renderer).width <= room:
             break
 
 
-# Clear space kept at each end of the footer line.
-_FOOTER_MARGIN_IN = 0.10
+# Clear space kept at each end of the scan's line.
+_LINE_MARGIN_IN = 0.10
 
 
-def footer_lines(scan: DecodedScan, service_version: str) -> list[str]:
-    """The footer line, longest first, each form dropping one more field.
+def scan_lines(scan: DecodedScan, service_version: str) -> list[str]:
+    """The scan's line, longest first, each form dropping one more field.
 
     Every form keeps the site and the scan time; the last, for the narrowest
     images, keeps nothing else.

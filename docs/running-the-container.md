@@ -83,7 +83,9 @@ The requested `height` (default 1100) is the map's. Two strips are added under
 it: the dBZ colour bar, 50 px, spanning the map frame, and the footer line,
 88 px. Both are sized in inches for their text (0.50 in and 0.88 in), so they
 scale with `RENDER_DPI` and not with the map. `RENDER_SHOW_COLORBAR=false` and
-`RENDER_SHOW_FOOTER=false` each remove one.
+`RENDER_SHOW_FOOTER=false` each remove one. With the footer off, its line
+moves to a 30 px (0.30 in) strip above the map, so the default image becomes
+1000×1180.
 
 The footer is one 12 pt line, and on a narrow image it drops fields rather
 than run off the edges: first the service version, then the words "base

@@ -48,16 +48,18 @@ def render_base_reflectivity(scan: DecodedScan, opts: RenderOptions, style: Rend
         plt.close(fig)
 
 
-def _strip_heights(opts: RenderOptions, style: RenderStyle) -> tuple[int, int]:
-    """Pixel heights of the (colour bar, footer) strips under the map.
+def _strip_heights(opts: RenderOptions, style: RenderStyle) -> tuple[int, int, int]:
+    """Pixel heights of the (title, colour bar, footer) strips around the map.
 
-    The requested height is the map's. Each strip that is switched on adds
-    its own height beneath it, so the two are independent: either can be off.
-    Both are sized in inches, for their text, so neither depends on the map.
+    The requested height is the map's. Each strip that is switched on adds its
+    own height: the colour bar and the footer beneath the map, and, when the
+    footer is off, a title strip above it that carries the footer's line. All
+    are sized in inches, for their text, so none depends on the map.
     """
+    title_px = 0 if style.show_footer else round(furniture.TITLE_STRIP_IN * style.dpi)
     colorbar_px = round(furniture.COLORBAR_STRIP_IN * style.dpi) if style.show_colorbar else 0
     footer_px = round(furniture.FOOTER_STRIP_IN * style.dpi) if style.show_footer else 0
-    return colorbar_px, footer_px
+    return title_px, colorbar_px, footer_px
 
 
 def _render_figure(
@@ -83,35 +85,43 @@ def _render_figure(
         central_longitude=center_lon,
     )
 
-    colorbar_px, footer_px = _strip_heights(opts, style)
-    total_height_px = opts.height + colorbar_px + footer_px
+    title_px, colorbar_px, footer_px = _strip_heights(opts, style)
+    total_height_px = title_px + opts.height + colorbar_px + footer_px
 
     fig = plt.figure(
         figsize=(opts.width / style.dpi, total_height_px / style.dpi),
         dpi=style.dpi,
     )
     try:
-        # Carve the figure, top to bottom, into [radar plot, colour bar strip,
-        # footer strip]. Nothing is drawn over the map.
+        # Carve the figure, top to bottom, into [title strip, radar plot,
+        # colour bar strip, footer strip]. Nothing is drawn over the map.
         # ax is a Cartopy GeoAxes (since projection= is passed) — typed as Any
         # because mpl stubs return plain Axes from add_axes, which lacks the
         # GeoAxes-specific set_extent/add_feature methods we need below.
         # ``border_px`` insets the radar axes on all four sides so the basemap
         # is framed by white margin instead of bleeding to the figure edge.
-        radar_top_frac = opts.height / total_height_px
+        radar_frac = opts.height / total_height_px
+        radar_bottom_frac = (colorbar_px + footer_px) / total_height_px
+        title_frac = title_px / total_height_px
         footer_frac = footer_px / total_height_px
         inset_x = style.border_px / opts.width
         inset_y = style.border_px / total_height_px
         ax: Any = fig.add_axes(
             (
                 inset_x,
-                (1 - radar_top_frac) + inset_y,
+                radar_bottom_frac + inset_y,
                 1 - 2 * inset_x,
-                radar_top_frac - 2 * inset_y,
+                radar_frac - 2 * inset_y,
             ),
             projection=projection,
         )
-        footer_ax = fig.add_axes((0, 0, 1, footer_frac)) if style.show_footer else None
+        # The scan's line goes in the footer, or above the map when the
+        # footer is off: one strip or the other, never both.
+        line_ax = (
+            fig.add_axes((0, 0, 1, footer_frac))
+            if style.show_footer
+            else fig.add_axes((0, 1 - title_frac, 1, title_frac))
+        )
 
         # 1° lat ≈ 111 km everywhere; 1° lon ≈ 111 cos(lat) km. Without the
         # cos(lat) correction the east-west extent stretches by 33% at KATX
@@ -123,7 +133,7 @@ def _render_figure(
         # edge-of-coverage features (e.g. Mt Rainier south of KATX) don't
         # crowd against the bottom margin.
         ax_w_px = (1 - 2 * inset_x) * opts.width
-        ax_h_px = (radar_top_frac - 2 * inset_y) * total_height_px
+        ax_h_px = (radar_frac - 2 * inset_y) * total_height_px
         y_aspect = ax_h_px / ax_w_px
 
         delta_lon = opts.range_km / (111.0 * max(math.cos(math.radians(center_lat)), 1e-6))
@@ -216,15 +226,11 @@ def _render_figure(
             add_grid_lines=False,
         )
 
-        # Override Py-ART's default title: with the footer off, the scan time
-        # moves here. MUST come after plot_ppi_map, which sets its own title
-        # via title_flag=True.
-        if style.show_footer:
-            ax.set_title("")  # suppress Py-ART's auto title
-        else:
-            ax.set_title(
-                f"{scan.site.code} {scan.elevation_deg:.1f} Deg. {scan.scan_time.isoformat()}"
-            )
+        # Suppress Py-ART's auto title: drawn above the frame, it lands in the
+        # border and the image's top edge cuts it. The scan's line is in its
+        # own strip instead. MUST come after plot_ppi_map, which sets the
+        # title via title_flag=True.
+        ax.set_title("")
 
         if style.show_cities:
             basemap.add_cities(
@@ -255,8 +261,7 @@ def _render_figure(
         if style.show_north_arrow:
             furniture.add_north_arrow(ax)
 
-        if style.show_footer and footer_ax is not None:
-            furniture.add_footer(footer_ax, scan, service_version=VERSION)
+        furniture.add_scan_line(line_ax, scan, service_version=VERSION)
 
         return fig, ax
     except BaseException:

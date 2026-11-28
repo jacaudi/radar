@@ -109,27 +109,52 @@ def test_dimensions_match_the_requested_width(l2_scan: DecodedScan) -> None:
 @pytest.mark.parametrize(
     ("style", "want"),
     [
-        (RenderStyle(show_colorbar=True, show_footer=True), (50, 88)),
-        (RenderStyle(show_colorbar=False, show_footer=True), (0, 88)),
-        (RenderStyle(show_colorbar=True, show_footer=False), (50, 0)),
-        (RenderStyle(show_colorbar=False, show_footer=False), (0, 0)),
-        # Both strips are sized for their text, which is set in points: at
-        # twice the dpi the same text needs twice the pixels.
-        (RenderStyle(dpi=200), (100, 176)),
+        (RenderStyle(show_colorbar=True, show_footer=True), (0, 50, 88)),
+        (RenderStyle(show_colorbar=False, show_footer=True), (0, 0, 88)),
+        # With the footer off, its line moves to a title strip above the map.
+        (RenderStyle(show_colorbar=True, show_footer=False), (30, 50, 0)),
+        (RenderStyle(show_colorbar=False, show_footer=False), (30, 0, 0)),
+        # Every strip is sized for its text, which is set in points: at twice
+        # the dpi the same text needs twice the pixels.
+        (RenderStyle(dpi=200), (0, 100, 176)),
     ],
 )
-def test_each_strip_under_the_map_adds_its_own_height(
-    style: RenderStyle, want: tuple[int, int]
+def test_each_strip_around_the_map_adds_its_own_height(
+    style: RenderStyle, want: tuple[int, int, int]
 ) -> None:
-    """The requested height is the MAP's. The colour bar and the footer each
-    add a strip beneath it, and each can be switched off on its own."""
+    """The requested height is the MAP's. The (title, colour bar, footer)
+    strips each add their own height, and each depends only on its switch."""
     assert png._strip_heights(RenderOptions(width=1000, height=1100), style) == want
 
 
 def test_a_short_map_keeps_a_footer_strip_tall_enough_for_its_text() -> None:
     """The footer strip was 8% of the map: 16 px at height=200, under one line
     of 12 pt text."""
-    assert png._strip_heights(RenderOptions(width=200, height=200), RenderStyle()) == (50, 88)
+    assert png._strip_heights(RenderOptions(width=200, height=200), RenderStyle()) == (0, 50, 88)
+
+
+def test_with_the_footer_off_the_scan_time_is_whole_and_above_the_map(
+    l2_scan: DecodedScan,
+) -> None:
+    """With the footer off, the scan time was an axes title drawn into the
+    15 px border above the map, and the image's top edge cut it in half."""
+    when = l2_scan.scan_time.strftime("%H:%M")
+    fig, ax = _render_figure(l2_scan, RenderOptions(), RenderStyle(show_footer=False))
+    try:
+        fig.canvas.draw()
+        renderer = fig.canvas.get_renderer()
+        lines = [ax.title, *(text for axes in fig.axes for text in axes.texts)]
+        line = next(text for text in lines if when in text.get_text())
+        box = line.get_window_extent(renderer)
+        frame = ax.get_window_extent()
+        _width, height = fig.canvas.get_width_height()
+        assert box.y1 <= height, f"the line spans y {box.y0:.0f}..{box.y1:.0f} of {height}"
+        assert box.y0 >= frame.y1, f"the line starts at y {box.y0:.0f}, the map ends {frame.y1:.0f}"
+        for other in fig.axes:
+            if other is not ax:
+                assert not frame.overlaps(other.get_window_extent())
+    finally:
+        plt.close(fig)
 
 
 def _footer_text(fig: Figure) -> Any:
@@ -148,7 +173,7 @@ def test_the_footer_line_fits_every_allowed_width(l2_scan: DecodedScan) -> None:
     for width in range(200, 1001, 50):
         fig = plt.figure(figsize=(width / 100, furniture.FOOTER_STRIP_IN), dpi=100)
         try:
-            furniture.add_footer(fig.add_axes((0, 0, 1, 1)), l2_scan, service_version="0.1.0")
+            furniture.add_scan_line(fig.add_axes((0, 0, 1, 1)), l2_scan, service_version="0.1.0")
             fig.canvas.draw()
             line = _footer_text(fig)
             box = line.get_window_extent(fig.canvas.get_renderer())

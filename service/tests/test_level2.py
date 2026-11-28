@@ -94,6 +94,30 @@ def test_a_slot_mid_overwrite_keeps_only_the_winning_volume(s3_bucket) -> None:
     assert src.download(ref) == b"new"
 
 
+def test_header_only_volume_does_not_beat_a_complete_one(s3_bucket) -> None:
+    # A slot mid-fill -- only the volume-header chunk landed -- must not
+    # displace a complete volume elsewhere just because its stamp is newer.
+    _put_volume(
+        s3_bucket,
+        slot=1,
+        stamp="20260918-140000",
+        chunks=[("001-S", b"a"), ("002-I", b"b"), ("003-E", b"c")],
+    )
+    _put_volume(s3_bucket, slot=2, stamp="20260918-143000", chunks=[("001-S", b"z")])
+    ref = _source(s3_bucket).latest(ATX, "base_reflectivity")
+    assert ref is not None
+    assert ref.identity == "20260918-140000"
+
+
+def test_header_only_volume_is_returned_when_it_is_the_only_candidate(s3_bucket) -> None:
+    # The guard must not turn "a fresh scan just started arriving" into "no
+    # scan at all" -- a 502 the caller can retry beats inventing an absence.
+    _put_volume(s3_bucket, slot=9, stamp="20260918-150000", chunks=[("001-S", b"z")])
+    ref = _source(s3_bucket).latest(ATX, "base_reflectivity")
+    assert ref is not None
+    assert ref.identity == "20260918-150000"
+
+
 def test_unsupported_product_raises(s3_bucket) -> None:
     with pytest.raises(ServiceError) as exc:
         _source(s3_bucket).latest(ATX, "N0B")
@@ -197,6 +221,19 @@ def test_pyart_does_not_sort_sweeps_by_elevation() -> None:
     radar = pyart.io.read_nexrad_archive(io.BytesIO(raw))
     angles = [float(a) for a in np.asarray(radar.fixed_angle["data"])]
     assert angles != sorted(angles), "fixture must exercise the unsorted case"
+
+
+def test_vcp_raises_decode_failed_when_header_carries_no_vcp() -> None:
+    """0 is not a valid VCP, so a missing header must raise, not fabricate one."""
+    from radar_service.sources.level2 import _vcp
+
+    class _StubRadar:
+        def __init__(self) -> None:
+            self.metadata: dict[str, object] = {}
+
+    with pytest.raises(ServiceError) as exc:
+        _vcp(_StubRadar())
+    assert exc.value.code == "decode_failed"
 
 
 def test_default_client_is_anonymous() -> None:

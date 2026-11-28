@@ -47,6 +47,14 @@ dev = [
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 asyncio_mode = "auto"
+# Py-ART 2.2.5 emits a module-level deprecation notice steering callers to
+# xradar on every read_nexrad_archive call. It is a forward-looking notice,
+# not behavioural drift, and this suite's convention is pristine output --
+# four recurring lines would mask the next real warning. Scoped to that one
+# message so every other warning still surfaces.
+filterwarnings = [
+    "ignore:.*NEXRAD Level 2 module is deprecated.*:UserWarning",
+]
 
 [tool.ruff]
 line-length = 100

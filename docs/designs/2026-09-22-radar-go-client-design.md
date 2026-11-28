@@ -22,7 +22,7 @@ decision §4 cannot make for us:
 2. **`min_dbz` is tri-state and a Go struct field cannot express it.** On the
    wire, absence means "the caller did not ask" — the service supplies its own
    default so a cached payload is never keyed on a floor nobody requested
-   (`app.py:190-196`, `service.py:46-48`). A `float64` zero value cannot
+   (`app.py:195-200`, `service.py:44-47`). A `float64` zero value cannot
    distinguish that from `min_dbz=0`.
 3. **Whether `view` and `center_*` belong in the client at all** was never
    asked.
@@ -41,7 +41,7 @@ per-code retry table deliberately narrows DRAS's stock policy.
 | DRAS | `GET /render/{station}` — no query parameters at all (`dras/internal/renderer/client.go:72`) |
 | Stormglass | `GET /radar?site=&product=` — those two only (`stormglass/internal/radar/proxy.go:181`) |
 
-So every one of the eleven live query parameters in `app.py:178-196` is new
+So every one of the eleven live query parameters in `app.py:184-200` is new
 surface for both consumers. There is no present caller for `width`, `height`,
 `range_km`, `center_lat`, `center_lon`, `view`, or `min_dbz`. That fact is what
 makes the option *mechanism* the load-bearing decision and the option *list* a
@@ -203,11 +203,11 @@ set. A parameter appears in the query string only when its option was called.
 `min_dbz` needs no pointer, no `sql.Null`-style wrapper and no sentinel value:
 omitting `WithMinDBZ` omits `min_dbz`, the service supplies its own default, and
 the cache is never keyed on a floor nobody asked for — which is exactly the
-property `app.py:190-196` and `service.py:46-48` exist to preserve.
+property `app.py:195-200` and `service.py:44-47` exist to preserve.
 
 The same mechanism removes a bug the struct form would have shipped silently:
 `PNGOptions{Source: SourceL2}` sends `width=0`, which the service rejects with
-`400 unsupported` (`app.py:184`, `ge=200`). There is no way to express that
+`400 unsupported` (`app.py:189`, `ge=200`). There is no way to express that
 mistake here.
 
 Rejected alternatives: pointer fields (`MinDBZ *float64`) are honest about
@@ -227,15 +227,15 @@ merely discouraged.
 **`view` is excluded.** It is the one parameter whose documented behavior is to
 *silently ignore* what it does not recognize:
 
-- `views.py:39-49` — "Unknown station/view combos return None rather than
+- `views.py:40-48` — "Unknown station/view combos return None rather than
   raising — the request still succeeds with the radar-centered default."
-- `service.py:288-291` — an unknown combination resolves to the default, and the
+- `service.py:287-291` — an unknown combination resolves to the default, and the
   design notes this is deliberate, matching DRAS.
 
 A typo'd preset therefore returns `200` with a correct-looking render and no
 signal anywhere. No Go type can prevent that, because the set of valid values is
 a server-side registry — and that registry holds exactly one entry today,
-`("ATX", "metro")`. Shipping a client option whose only failure mode is silence,
+`("ATX", "metro")` (`views.py:29-37`). Shipping a client option whose only failure mode is silence,
 for one preset, is not worth it. This is the one place where the client is
 deliberately narrower than the wire; §5.2 records how a caller reaches it
 anyway.
@@ -261,7 +261,7 @@ contradicted the method would be a second, weaker way to say the same thing.
 
 The service returns `400 unsupported` for a PNG-only parameter on a GeoJSON
 request, and for `min_dbz` on a PNG request — both directions
-(`service.py:200-218`, `app.py:41`). §2.3.6 of the service design states the
+(`service.py:201-218`, `app.py:42`). §2.3.6 of the service design states the
 reason: "Silent ignoring hides caller bugs."
 
 Two distinct option interfaces make that class of bug a compile error:
@@ -375,9 +375,14 @@ service in two places. The replacement is a status→attempts table:
 | network error | — | 4 | Transient; stock policy |
 
 **The table is expressible on status alone**, which is why the transport needs
-no body parsing to decide a retry: the six codes in `errors.py` map onto six
-*distinct* statuses (400, 400, 404, 502, 503, 500), so the only collision is
-`unknown_site`/`unsupported`, which share both a status and an attempt count.
+no body parsing to decide a retry. Note the arithmetic, because it is easy to
+state wrongly: the six codes in `errors.py` map onto **five** distinct statuses,
+not six — `unknown_site` and `unsupported` both return 400. That single
+collision is harmless *for retry purposes only*, because both are deterministic
+and both get 1 attempt, so status is a sufficient key for the attempt count even
+though it is not sufficient to recover the code. The code itself is recovered
+from the response body's `error` field for `APIError.Code` and the sentinel
+(§5.1); the transport never needs it.
 
 Known imprecision, stated rather than hidden: a `503` from an ingress or proxy
 in front of the service is not `queue_full`, and gets 2 attempts rather than 4.
@@ -387,7 +392,7 @@ transport to the envelope for no gain.
 
 `Retry-After` is honored as **integer seconds only**, matching
 `httpretry/transport.go:247-260`, which does not parse the HTTP-date form. The
-service sends `Retry-After: 2` on `queue_full` (`app.py:47`), an integer.
+service sends `Retry-After: 2` on `queue_full` (`app.py:46`), an integer.
 
 ### 6.3 Transport stack
 
@@ -405,7 +410,7 @@ nothing but the dependency.
 `cfg.Timeout` is applied as `httpretry.Transport.PerAttemptTimeout`, and
 `http.Client.Timeout` is left at zero — a single deadline shared across retries
 lets one slow attempt starve the whole budget. This is DRAS's existing reasoning
-(`renderer/client.go:44-49`), carried forward.
+(`renderer/client.go:49-52`), carried forward.
 
 When `cfg.HTTPClient` is set, it is used verbatim and none of this wrapping is
 applied. That is the `httptest` seam §9 depends on, and it means a caller who
@@ -429,9 +434,9 @@ fields, no more:
 
 Decoded from the `X-Radar-Metadata` header on the raw path and from the
 `metadata` member on the base64 path. `iso_z()` guarantees the `Z` suffix and
-guarantees UTC (`model.py:96-112`), so `time.RFC3339` parses it and the result
+guarantees UTC (`model.py:90-112`), so `time.RFC3339` parses it and the result
 is already UTC. A parse failure is an error, not a fallback to `time.Now()` —
-DRAS tolerates one today (`client.go:118-122`) because its renderer's format was
+DRAS tolerates one today (`client.go:116-120`) because its renderer's format was
 not guaranteed; here it is.
 
 `bbox` describes the *data*, not the rendered view: `WithCenter` and

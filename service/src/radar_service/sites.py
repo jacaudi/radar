@@ -1,7 +1,7 @@
 """WSR-88D site table: the single source of truth for site identity.
 
 Level II is keyed on the 4-char ICAO ("KATX/..."), Level III on the 3-char
-code ("TLX_N0B_..."), and the 3-char form is lossy -- thirteen sites have
+code ("TLX_N0B_..."), and the 3-char form is lossy -- sixteen sites have
 two-character ICAO prefixes. sites.json carries both columns, and every
 lookup here accepts either form.
 """

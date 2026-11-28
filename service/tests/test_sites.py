@@ -53,6 +53,11 @@ def test_exactly_sixteen_sites_are_not_k_prefixed() -> None:
         ("PGUA", "GUA", "PGUA"),
         ("HWA", "HWA", "PHWA"),
         ("PHWA", "HWA", "PHWA"),
+        ("KJK", "KJK", "RKJK"),
+        ("RKJK", "KJK", "RKJK"),
+        ("rkjk", "KJK", "RKJK"),
+        ("ODN", "ODN", "RODN"),
+        ("RODN", "ODN", "RODN"),
     ],
 )
 def test_resolve_accepts_either_form_any_case(

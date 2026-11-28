@@ -1,7 +1,7 @@
 """Generate sites.json from stormglass's internal/radar/sites.go.
 
 The Go table stores "the ICAO identifier with the leading character dropped",
-which is lossy: 150 sites are K + code, but thirteen have two-character ICAO
+which is lossy: 147 sites are K + code, but sixteen have two-character ICAO
 prefixes and cannot be derived. Those are enumerated below. Any site not
 covered by the K rule and not in the exception table is a hard failure --
 emitting a wrong ICAO would silently break Level II for that site.
@@ -98,10 +98,17 @@ def main(argv: list[str]) -> int:
         icao = str(s["icao"])
         if len(icao) != 4:
             raise SystemExit(f"site {s['code']}: derived ICAO {icao!r} is not 4 characters")
+    icaos = [str(s["icao"]) for s in sites]
+    if len(set(icaos)) != len(icaos):
+        raise SystemExit("duplicate ICAOs in generated table -- two sites would collide")
+    unused = sorted(set(ICAO_EXCEPTIONS) - set(codes))
+    if unused:
+        raise SystemExit(f"ICAO_EXCEPTIONS entries not present in source: {unused}")
 
     sites.sort(key=lambda s: str(s["code"]))
     out_path.write_text(json.dumps(sites, indent=2) + "\n", encoding="utf-8")
-    print(f"wrote {out_path}: {len(sites)} sites, {len(ICAO_EXCEPTIONS)} non-K ICAOs")
+    non_k = sum(1 for s in sites if not str(s["icao"]).startswith("K"))
+    print(f"wrote {out_path}: {len(sites)} sites, {non_k} non-K ICAOs")
     return 0
 
 

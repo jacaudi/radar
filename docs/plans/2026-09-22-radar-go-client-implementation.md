@@ -78,16 +78,16 @@ Go test counts by task, cumulative, counted from the `func Test` declarations in
 | After task | Go tests added | Go total |
 |---|---|---|
 | 1 | 2 | 2 |
-| 2 | 4 | 6 |
-| 3 | 4 | 10 |
-| 4 | 5 | 15 |
-| 5 | 5 | 20 |
-| 6 | 13 | 33 |
-| 7 | 14 | 34 |
-| 8 | 1 | 35 |
-| 9 | 1 | 36 |
-| 10 | 1 (+1 Python) | 37 |
-| 11 | 0 (1 behind `//go:build integration`) | 37 |
+| 2 | 5 | 7 |
+| 3 | 4 | 11 |
+| 4 | 5 | 16 |
+| 5 | 5 | 21 |
+| 6 | 13 | 34 |
+| 7 | 14 | 48 |
+| 8 | 1 | 49 |
+| 9 | 1 | 50 |
+| 10 | 1 (+1 Python) | 51 |
+| 11 | 0 (1 behind `//go:build integration`) | 51 |
 
 A *lower* count than the table is a stop; a higher one should be explained in the report.
 
@@ -110,7 +110,7 @@ A *lower* count than the table is a stop; a higher one should be explained in th
 | `internal/httpretry/transport.go` | The ported transport with the per-status attempt table |
 | `taskfile.yml` | `:py` / `:go` leaves plus aggregates; `smoke:client` |
 | `service/tests/fixtures/metadata_envelope.json` | The committed contract fixture |
-| `service/tests/test_metadata_fixture.py` | The Python half of the contract test |
+| `service/tests/test_metadata_contract.py` | The Python half of the contract test |
 
 ---
 
@@ -289,7 +289,11 @@ func normalizeSite(value string) string {
 	return strings.ToUpper(strings.TrimSpace(value))
 }
 
-// haversineKM is sites.py:99-105, transcribed.
+// haversineKM mirrors sites.py:99-104. It is not bit-identical: CPython's
+// math.radians multiplies by a once-rounded pi/180, while this computes
+// (x * pi) / 180. Measured over a global grid against all 163 sites, the
+// worst absolute difference is 5.5e-12 km and no nearest-site result
+// differs.
 func haversineKM(lat1, lon1, lat2, lon2 float64) float64 {
 	phi1, phi2 := lat1*math.Pi/180, lat2*math.Pi/180
 	dPhi := (lat2 - lat1) * math.Pi / 180
@@ -317,7 +321,7 @@ Edit `taskfile.yml`. Add one variable to the existing `vars:` block, directly un
   GO_PKGS: ". ./client/... ./internal/..."
 ```
 
-Then replace the whole `test:`, `lint:`, `fmt:` and `sync:` task blocks (they currently run from `taskfile.yml:19` through `taskfile.yml:50`) with:
+Then replace the whole `test:`, `lint:`, `fmt:` and `sync:` task blocks (they currently occupy `taskfile.yml:18` through `taskfile.yml:49`; delete those blocks by name, not by line number, and leave the blank line before `build:`) with:
 
 ```yaml
   test:
@@ -452,7 +456,7 @@ git commit -m "feat(client): module skeleton, the embedded site table, and a two
 
 **Interfaces:**
 - Consumes: `loadSites() siteTable`, `normalizeSite(string) string`, `haversineKM(lat1, lon1, lat2, lon2 float64) float64` from Task 1.
-- Produces: `func NearestSite(lat, lon float64) (code string, distanceKM float64)` and `func IsValidSite(code string) bool` in `package radar`. Task 7 re-exports both from `radarclient` and calls `IsValidSite` as the pre-request guard.
+- Produces: `func NearestSite(lat, lon float64) (code string, distanceKM float64)`, the unexported `nearestIn(sites []site, lat, lon float64) (string, float64)` it delegates to, and `func IsValidSite(code string) bool` — all in `package radar`. Task 7 re-exports both from `radarclient` and calls `IsValidSite` as the pre-request guard.
 
 - [ ] **Step 1: Write the failing tests**
 
@@ -472,41 +476,39 @@ func TestNearestSite_KnownCoordinates(t *testing.T) {
 	}
 }
 
-func TestNearestSite_TieBreaksOnTableOrder(t *testing.T) {
-	// Construct an exact tie: the midpoint of two table entries on the same
-	// meridian is equidistant from both. sites.py:87-96 keeps the FIRST
-	// entry by using a strict <; so must this. Pick the pair by walking the
-	// table rather than hardcoding, so the test survives a table edit.
-	tbl := loadSites()
-	var a, b site
-	found := false
-	for i := range tbl.ordered {
-		for j := i + 1; j < len(tbl.ordered); j++ {
-			if tbl.ordered[i].Lon == tbl.ordered[j].Lon {
-				a, b, found = tbl.ordered[i], tbl.ordered[j], true
-				break
-			}
+func TestNearestIn_TieBreaksOnTableOrder(t *testing.T) {
+	// sites.json has 163 DISTINCT longitudes, so an exact distance tie
+	// cannot be constructed from the committed table. The rule still has to
+	// hold — sites.py:87-96 uses a strict <, and the two implementations
+	// must agree on a tie and not merely on the common case — so the sweep
+	// is tested against a synthetic table instead.
+	synthetic := []site{
+		{Code: "AAA", ICAO: "KAAA", Lat: 40, Lon: -100},
+		{Code: "BBB", ICAO: "KBBB", Lat: 40, Lon: -100}, // exactly equal
+		{Code: "CCC", ICAO: "KCCC", Lat: 0, Lon: 0},
+	}
+	code, distance := nearestIn(synthetic, 40, -100)
+	if code != "AAA" {
+		t.Errorf("code = %q, want AAA — a strict < keeps the EARLIER entry", code)
+	}
+	if distance != 0 {
+		t.Errorf("distance = %v, want 0", distance)
+	}
+	// A later entry that is strictly closer must still win.
+	if code, _ := nearestIn(synthetic, 0.001, 0.001); code != "CCC" {
+		t.Errorf("code = %q, want CCC", code)
+	}
+}
+
+func TestSitesJSON_HasNoDuplicateLongitudes(t *testing.T) {
+	// The premise of the test above. If a future table edit breaks this,
+	// the synthetic test stays correct but its first comment goes stale.
+	seen := map[float64]string{}
+	for _, s := range loadSites().ordered {
+		if prev, ok := seen[s.Lon]; ok {
+			t.Errorf("%s and %s share longitude %v", prev, s.Code, s.Lon)
 		}
-		if found {
-			break
-		}
-	}
-	if !found {
-		// No two sites share a meridian. Fall back to a synthetic check of
-		// the comparison itself: the first table entry must win against
-		// itself-as-a-later-duplicate, which the strict < guarantees.
-		t.Skip("no two sites share a longitude; tie behaviour covered by the strict < in NearestSite")
-	}
-	midLat := (a.Lat + b.Lat) / 2
-	code, _ := NearestSite(midLat, a.Lon)
-	if code != a.Code && code != b.Code {
-		t.Fatalf("code = %q, want one of %q/%q", code, a.Code, b.Code)
-	}
-	// The strict < means the earlier table entry wins any exact tie.
-	dA := haversineKM(midLat, a.Lon, a.Lat, a.Lon)
-	dB := haversineKM(midLat, a.Lon, b.Lat, b.Lon)
-	if dA == dB && code != a.Code {
-		t.Errorf("exact tie resolved to %q, want the earlier table entry %q", code, a.Code)
+		seen[s.Lon] = s.Code
 	}
 }
 
@@ -588,10 +590,16 @@ Append to `sites.go`:
 // sites.py:87-96 does, so the Go and Python implementations agree on a tie
 // and not merely on the common case.
 func NearestSite(lat, lon float64) (code string, distanceKM float64) {
-	tbl := loadSites()
-	best := tbl.ordered[0]
+	return nearestIn(loadSites().ordered, lat, lon)
+}
+
+// nearestIn is the sweep itself, split out from NearestSite so the tie rule
+// can be tested against a synthetic table: no two entries in sites.json share
+// a longitude, so an exact tie is unconstructable from the committed data.
+func nearestIn(sites []site, lat, lon float64) (code string, distanceKM float64) {
+	best := sites[0]
 	bestDistance := haversineKM(lat, lon, best.Lat, best.Lon)
-	for _, s := range tbl.ordered[1:] {
+	for _, s := range sites[1:] {
 		d := haversineKM(lat, lon, s.Lat, s.Lon)
 		if d < bestDistance {
 			best, bestDistance = s, d
@@ -605,7 +613,7 @@ func NearestSite(lat, lon float64) (code string, distanceKM float64) {
 // whitespace trimmed, empty and whitespace-only invalid.
 //
 // This is the allowlist guard. It must run before any value reaches a URL
-// path, mirroring the service's own ordering (service.py:117 resolves the
+// path, mirroring the service's own ordering (service.py:116 resolves the
 // site before any S3 call).
 func IsValidSite(code string) bool {
 	normalized := normalizeSite(code)
@@ -620,7 +628,7 @@ func IsValidSite(code string) bool {
 - [ ] **Step 4: Run the tests to verify they pass**
 
 Run: `go test -v .`
-Expected: PASS, 6 tests (`TestLoadSites_Has163Entries`, `TestLoadSites_IndexesBothIdentifierForms`, `TestNearestSite_KnownCoordinates`, `TestNearestSite_TieBreaksOnTableOrder`, `TestIsValidSite_BothFormsCasingAndWhitespace`, `TestIsValidSite_NonKICAOsRoundTrip`). The tie test may report SKIP; that is an acceptable pass.
+Expected: PASS, 7 tests: `TestLoadSites_Has163Entries`, `TestLoadSites_IndexesBothIdentifierForms`, `TestNearestSite_KnownCoordinates`, `TestNearestIn_TieBreaksOnTableOrder`, `TestSitesJSON_HasNoDuplicateLongitudes`, `TestIsValidSite_BothFormsCasingAndWhitespace`, `TestIsValidSite_NonKICAOsRoundTrip`. No skips.
 
 - [ ] **Step 5: Verify lint is now fully clean**
 
@@ -776,7 +784,7 @@ var sentinelForCode = map[string]error{
 //
 // Status is NOT redundant with Code. For every error the service layer
 // raises it is STATUS_FOR_CODE[Code], but the router is the exception:
-// app.py:88-105 passes the transport status through verbatim while labelling
+// app.py:86-103 passes the transport status through verbatim while labelling
 // the body "unsupported", so a POST to a valid path arrives as 405 with
 // error "unsupported", where STATUS_FOR_CODE["unsupported"] is 400.
 type APIError struct {
@@ -840,6 +848,7 @@ package radarclient
 
 import (
 	"errors"
+	"reflect"
 	"testing"
 	"time"
 )
@@ -894,9 +903,13 @@ func TestDecodeMetadata_EveryField(t *testing.T) {
 			t.Errorf("BBox[%d] = %v, want %v", i, md.BBox[i], want.BBox[i])
 		}
 	}
+	// Metadata carries a []float64, so the struct is NOT comparable with
+	// != — that is a property of the type, not of the runtime values, and
+	// nilling the slice does not change it. reflect.DeepEqual, with the two
+	// non-comparable fields already asserted above and zeroed here.
 	md.ScanTime, want.ScanTime = time.Time{}, time.Time{}
 	md.BBox, want.BBox = nil, nil
-	if md != want {
+	if !reflect.DeepEqual(md, want) {
 		t.Errorf("Metadata = %+v, want %+v", md, want)
 	}
 }
@@ -994,8 +1007,11 @@ import (
 // RequestedProduct echoes what was asked; Product is what was served.
 //
 // BBox describes the DATA, not the rendered view: WithCenter and WithRangeKM
-// change a PNG's framing and do not change BBox. It is null on both formats
-// when no gate is finite and above the floor, so nil is a normal value.
+// change a PNG's framing and do not change BBox. It is null on a PNG when no
+// gate is finite (png.py:300-302 applies no dBZ floor), and null on GeoJSON
+// when the floor-masked set is empty (geojson.py:59-65) or decimation empties
+// it (geojson.py:71-75). Either way nil is a normal value, not a decode
+// failure.
 type Metadata struct {
 	Site             string
 	ICAO             string
@@ -2001,7 +2017,7 @@ Run: `task lint:go`
 Expected: exit 0, no findings.
 
 Run: `task test:go`
-Expected: `ok` for all three packages, 33 Go tests total.
+Expected: `ok` for all three packages, 34 Go tests total.
 
 - [ ] **Step 8: Commit**
 
@@ -2043,12 +2059,13 @@ Create `client/client_test.go`:
 package radarclient
 
 import (
-	"context"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -2198,7 +2215,9 @@ func TestBothEncodings_YieldByteIdenticalData(t *testing.T) {
 	if string(raw.Data) != string(b64.Data) {
 		t.Errorf("raw Data %q != base64 Data %q", raw.Data, b64.Data)
 	}
-	if raw.Metadata != b64.Metadata {
+	// reflect.DeepEqual, not !=: Metadata carries a []float64 and is
+	// therefore not a comparable type.
+	if !reflect.DeepEqual(raw.Metadata, b64.Metadata) {
 		t.Errorf("raw Metadata %+v != base64 Metadata %+v", raw.Metadata, b64.Metadata)
 	}
 }
@@ -2211,7 +2230,7 @@ func TestErrors_EveryShapeOnANon2xx(t *testing.T) {
 		wantCode     string
 		wantSentinel error
 	}{
-		{"unknown_site", 400, `{"error":"unknown_site","detail":"unknown site: ZZZ"}`, "unknown_site", ErrUnknownSite},
+		{"unknown_site", 400, `{"error":"unknown_site","detail":"unknown radar site"}`, "unknown_site", ErrUnknownSite},
 		{"unsupported", 400, `{"error":"unsupported","detail":"invalid width"}`, "unsupported", ErrUnsupported},
 		{"no_recent_scan", 404, `{"error":"no_recent_scan","detail":"no scan in 30m"}`, "no_recent_scan", ErrNoRecentScan},
 		{"decode_failed", 502, `{"error":"decode_failed","detail":"bad volume"}`, "decode_failed", ErrDecodeFailed},
@@ -2665,7 +2684,7 @@ func (c *Client) GeoJSON(ctx context.Context, site string, opts ...GeoJSONOption
 func (c *Client) do(ctx context.Context, site string, q url.Values) (*Scan, error) {
 	// The allowlist guard runs BEFORE any request is built: an unknown site
 	// costs zero round trips, mirroring the service's own ordering
-	// (service.py:117 resolves the site before any S3 call).
+	// (service.py:116 resolves the site before any S3 call).
 	normalized := strings.ToUpper(strings.TrimSpace(site))
 	if !IsValidSite(normalized) {
 		return nil, &APIError{
@@ -3202,6 +3221,7 @@ package radarclient
 
 import (
 	"os"
+	"reflect"
 	"testing"
 	"time"
 )
@@ -3244,9 +3264,10 @@ func TestMetadataDecoder_MatchesTheCommittedFixture(t *testing.T) {
 	if !md.ScanTime.Equal(want.ScanTime) {
 		t.Errorf("ScanTime = %v, want %v", md.ScanTime, want.ScanTime)
 	}
+	// reflect.DeepEqual, not !=: Metadata carries a []float64.
 	md.BBox, md.ScanTime = nil, time.Time{}
 	want.ScanTime = time.Time{}
-	if md != want {
+	if !reflect.DeepEqual(md, want) {
 		t.Errorf("Metadata = %+v, want %+v", md, want)
 	}
 }
@@ -3323,14 +3344,28 @@ func baseURL(t *testing.T) string {
 	return url
 }
 
-// site is the one task smoke already warms, so this leg hits a cache hit
-// rather than paying for a second render.
-const site = "KSGF"
+// siteFor reads the site from the environment rather than hardcoding it:
+// taskfile.yml's SITE var owns that value, and a const here would silently
+// diverge from it — rendering a different, unwarmed site while smoke:wire
+// still passed.
+func siteFor(t *testing.T) string {
+	t.Helper()
+	if s := os.Getenv("RADAR_SITE"); s != "" {
+		return s
+	}
+	t.Skip("RADAR_SITE is unset; run via `task smoke:client`")
+	return ""
+}
 
 func newClient(t *testing.T) *radarclient.Client {
 	t.Helper()
-	// 180s: a cold PNG render is 10-16s native and ~40s under Rosetta, and
-	// the container in `task smoke` runs linux/amd64.
+	// 180s per attempt: a cold PNG render is 10-16s native and ~40s under
+	// Rosetta, and the container in `task smoke` runs linux/amd64. Only the
+	// PNG subtest is likely to be a cache hit — smoke:wire warms
+	// ?source=l2&format=png (taskfile.yml) and nothing else — so the
+	// GeoJSON subtest pays for a cold render, and even the PNG misses if a
+	// new Level II chunk lands first (service.py folds the chunk count into
+	// the cache key, and discovery TTL is 30s).
 	c, err := radarclient.New(radarclient.Config{
 		BaseURL:   baseURL(t),
 		Timeout:   180 * time.Second,
@@ -3345,6 +3380,7 @@ func newClient(t *testing.T) *radarclient.Client {
 func TestIntegration_PNGGeoJSONEncodingsAndAnErrorPath(t *testing.T) {
 	c := newClient(t)
 	ctx := t.Context()
+	site := siteFor(t)
 
 	t.Run("png returns bytes and a decodable envelope", func(t *testing.T) {
 		scan, err := c.PNG(ctx, site, radarclient.WithSource(radarclient.SourceL2))
@@ -3402,21 +3438,34 @@ func TestIntegration_PNGGeoJSONEncodingsAndAnErrorPath(t *testing.T) {
 		}
 	})
 
-	t.Run("an error path returns a code from the closed set", func(t *testing.T) {
-		// min_dbz on a PNG request is rejected with 400 unsupported
-		// (service.py:200-218) — the same check `task smoke` asserts at the
-		// wire level, here through the typed surface.
-		_, err := c.PNG(ctx, site)
-		if err != nil {
-			t.Fatalf("PNG: %v", err)
+	t.Run("a real server-side error returns a code from the closed set", func(t *testing.T) {
+		// This must make a ROUND TRIP. GeoJSON(ctx, "ZZZ") would not: the
+		// local allowlist guard short-circuits it with zero requests, and
+		// Task 7 already covers that path against httptest. What is
+		// untested without a container is decodeAPIError against a REAL
+		// envelope, at real header casing, through a real ASGI stack.
+		//
+		// width=10 violates app.py:189's ge=200, so FastAPI's
+		// RequestValidationError reaches _validation_handler (app.py:72-84)
+		// and comes back as 400 {"error":"unsupported","detail":"invalid
+		// width: ..."} — for zero render cost, and one attempt under the
+		// retry table's 400 row.
+		_, err := c.PNG(ctx, site, radarclient.WithWidth(10))
+		if err == nil {
+			t.Fatal("PNG with width=10 succeeded; the service did not reject it")
 		}
-		_, err = c.GeoJSON(ctx, "ZZZ")
-		if !errors.Is(err, radarclient.ErrUnknownSite) {
-			t.Fatalf("GeoJSON(ZZZ) err = %v, want ErrUnknownSite", err)
+		if !errors.Is(err, radarclient.ErrUnsupported) {
+			t.Fatalf("err = %v, want ErrUnsupported", err)
 		}
 		var apiErr *radarclient.APIError
 		if !errors.As(err, &apiErr) {
 			t.Fatalf("errors.As did not yield *APIError; err = %v", err)
+		}
+		if apiErr.Status != 400 {
+			t.Errorf("Status = %d, want 400", apiErr.Status)
+		}
+		if apiErr.Detail == "" {
+			t.Error("Detail is empty; the envelope's detail did not survive decoding")
 		}
 		closed := map[string]bool{
 			"unknown_site": true, "unsupported": true, "no_recent_scan": true,
@@ -3424,6 +3473,13 @@ func TestIntegration_PNGGeoJSONEncodingsAndAnErrorPath(t *testing.T) {
 		}
 		if !closed[apiErr.Code] {
 			t.Errorf("Code = %q, which is outside the closed set", apiErr.Code)
+		}
+	})
+
+	t.Run("the local allowlist guard still fires", func(t *testing.T) {
+		_, err := c.GeoJSON(ctx, "ZZZ")
+		if !errors.Is(err, radarclient.ErrUnknownSite) {
+			t.Fatalf("GeoJSON(ZZZ) err = %v, want ErrUnknownSite", err)
 		}
 	})
 }
@@ -3449,11 +3505,16 @@ Edit `taskfile.yml`. Add this task after `smoke:wire`:
     desc: Drive the Go client against the running container
     env:
       RADAR_BASE_URL: http://localhost:{{.PORT}}
+      # SITE is owned by the vars block; never hardcode it in the Go test.
+      RADAR_SITE: "{{.SITE}}"
     cmds:
       - |
         set -e
         echo "== client =="
-        go test -tags integration -count=1 -v -run TestIntegration ./client/...
+        # -timeout bounds the whole leg: a 500 row is 4 attempts at the
+        # 180s per-attempt deadline, so an unbounded run could hang for
+        # ~12 minutes inside task smoke.
+        go test -tags integration -count=1 -v -timeout 15m -run TestIntegration ./client/...
 ```
 
 Then add the leg to the `smoke` task's command list, between `smoke:wire` and `smoke:viewer`:

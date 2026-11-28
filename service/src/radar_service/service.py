@@ -14,7 +14,7 @@ from __future__ import annotations
 import threading
 import time
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 
 from radar_service.cache import PayloadCache
@@ -41,6 +41,10 @@ class ScanRequest:
     # defaults, so opts == RenderOptions() is true for both "omitted" and
     # "explicitly set to the default".
     supplied_png_params: frozenset[str] = frozenset()
+    # None means "caller did not ask", NOT the configured default: baking the
+    # current config in here would key a cached payload on a floor nobody
+    # requested, and change that key every time an operator edits the env.
+    min_dbz: float | None = None
 
 
 @dataclass(frozen=True)
@@ -104,13 +108,23 @@ class RadarService:
         renderer = self._resolve_renderer(request.fmt)
         product = request.product or source.default_product
         self._reject_unsupported_options(renderer, request.supplied_png_params)
+        self._reject_unsupported_min_dbz(renderer, request.min_dbz)
         opts = _apply_view(site, request.opts)
 
         ref = self._discover(source, site, product)
         if ref is None:
             raise ServiceError("no_recent_scan", f"no recent {source.name} scan for {site.code}")
 
-        key = _cache_key(ref, request.fmt, opts)
+        # dataclasses.replace, not a renderer signature change: the floor is
+        # configuration that happens to be overridable per request, and
+        # Config is already what a renderer reads it from.
+        cfg = (
+            self._config
+            if request.min_dbz is None
+            else replace(self._config, geojson_min_dbz=request.min_dbz)
+        )
+
+        key = _cache_key(ref, request.fmt, opts, cfg.geojson_min_dbz)
         cached = self._cache.get(key)
         if cached is not None:
             payload, metadata = cached
@@ -128,8 +142,8 @@ class RadarService:
             scan = source.decode(raw, ref)
             # Between decode and render, so every format sees the same gates
             # and `bbox` keeps describing one data extent per scan.
-            clip_to_range(scan, self._config.range_limit_km)
-            result = renderer.render(scan, opts, self._config)
+            clip_to_range(scan, cfg.range_limit_km)
+            result = renderer.render(scan, opts, cfg)
             return result.payload, result.bbox, scan
 
         payload, bbox, scan = self._queue.submit(work)
@@ -172,6 +186,16 @@ class RadarService:
         if renderer is None:
             raise ServiceError("unsupported", f"format must be one of {list(RENDERER_NAMES)}")
         return renderer
+
+    @staticmethod
+    def _reject_unsupported_min_dbz(renderer: Renderer, min_dbz: float | None) -> None:
+        """The mirror of _reject_unsupported_options, for the other direction."""
+        if min_dbz is None or renderer.accepts_min_dbz:
+            return
+        raise ServiceError(
+            "unsupported",
+            f"['min_dbz'] is not supported for format {renderer.name!r}",
+        )
 
     @staticmethod
     def _reject_unsupported_options(renderer: Renderer, supplied: frozenset[str]) -> None:
@@ -264,11 +288,16 @@ def _apply_view(site: Site, opts: RenderOptions) -> RenderOptions:
     )
 
 
-def _cache_key(ref: ScanRef, fmt: str, opts: RenderOptions) -> str:
+def _cache_key(ref: ScanRef, fmt: str, opts: RenderOptions, min_dbz: float) -> str:
     """Identity of one rendered payload.
 
     `encoding` is deliberately absent: it is a transport concern applied on
     the way out, so raw and base64 requests share one cached payload.
+
+    `min_dbz` IS present: it changes which gates are contoured, so two floors
+    are two different payloads. Leaving it out would serve the first caller's
+    bytes to the second under their own floor -- silently, since the cache
+    has no TTL.
     """
     center = (
         "-" if opts.center_lat is None else f"{opts.center_lat:.3f}",
@@ -301,13 +330,12 @@ def _cache_key(ref: ScanRef, fmt: str, opts: RenderOptions) -> str:
             f"{opts.width}x{opts.height}",
             f"r{opts.range_km:.1f}",
             f"c{center[0]},{center[1]}",
+            f"m{min_dbz:.1f}",
         ]
     )
 
 
 def _with_age(metadata: Metadata, age: float) -> Metadata:
-    from dataclasses import replace
-
     return replace(metadata, data_age_seconds=age)
 
 

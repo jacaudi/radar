@@ -19,7 +19,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, Response
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
-from radar_service.config import Config
+from radar_service.config import MAX_ENCODABLE_DBZ, MIN_ENCODABLE_DBZ, Config
 from radar_service.errors import STATUS_FOR_CODE, ServiceError
 from radar_service.model import (
     DEFAULT_HEIGHT,
@@ -142,6 +142,12 @@ def build_app(config: Config | None = None, service: _Servable | None = None) ->
         center_lat: float | None = Query(None, ge=-90.0, le=90.0),
         center_lon: float | None = Query(None, ge=-180.0, le=180.0),
         view: str | None = Query(None, max_length=32),
+        # Bounds come from config.py, where GEOJSON_MIN_DBZ is validated
+        # against the same numbers -- the env knob and the query parameter
+        # must not disagree about what a radar can encode. Default None
+        # means "not supplied"; the service supplies its own default, so a
+        # cached payload is never keyed on a floor nobody asked for.
+        min_dbz: float | None = Query(None, ge=MIN_ENCODABLE_DBZ, le=MAX_ENCODABLE_DBZ),
     ) -> Response:
         if encoding not in ("raw", "base64"):
             return _error(ServiceError("unsupported", "encoding must be raw or base64"))
@@ -175,6 +181,7 @@ def build_app(config: Config | None = None, service: _Servable | None = None) ->
                 view=view,
             ),
             supplied_png_params=frozenset(supplied),
+            min_dbz=min_dbz,
         )
 
         try:

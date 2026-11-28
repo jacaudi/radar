@@ -60,9 +60,11 @@ _DEFAULT_RANGE_LIMIT_KM = 230.0
 # client pays to transfer, parse and draw.
 _DEFAULT_GEOJSON_MIN_DBZ = 20.0
 # NEXRAD encodes reflectivity over roughly -32..+95 dBZ. A floor outside that
-# is either a no-op or silently empties every response.
-_MIN_ENCODABLE_DBZ = -32.0
-_MAX_ENCODABLE_DBZ = 95.0
+# is either a no-op or silently empties every response. Public because the
+# route validates ?min_dbz= against the same bounds: two copies would let the
+# env knob and the query parameter disagree about the same radar.
+MIN_ENCODABLE_DBZ = -32.0
+MAX_ENCODABLE_DBZ = 95.0
 _MAX_RENDER_WORKERS = 4
 
 
@@ -272,11 +274,11 @@ class Config:
             )
 
         geojson_min_dbz = float_env(
-            "GEOJSON_MIN_DBZ", _DEFAULT_GEOJSON_MIN_DBZ, minimum=_MIN_ENCODABLE_DBZ
+            "GEOJSON_MIN_DBZ", _DEFAULT_GEOJSON_MIN_DBZ, minimum=MIN_ENCODABLE_DBZ
         )
-        if geojson_min_dbz > _MAX_ENCODABLE_DBZ:
+        if geojson_min_dbz > MAX_ENCODABLE_DBZ:
             raise ValueError(
-                f"GEOJSON_MIN_DBZ must be <= {_MAX_ENCODABLE_DBZ:.0f}, got {geojson_min_dbz}"
+                f"GEOJSON_MIN_DBZ must be <= {MAX_ENCODABLE_DBZ:.0f}, got {geojson_min_dbz}"
             )
 
         return cls(

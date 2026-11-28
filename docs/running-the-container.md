@@ -91,6 +91,23 @@ jq '.type, (.features | length), .features[0].properties' katx.geojson
 Expect a ~3 MB `application/geo+json` FeatureCollection, 7 isoband features,
 each carrying `dbz_min` / `dbz_max` and simplestyle fill colors.
 
+**Raising the floor per request.** `GEOJSON_MIN_DBZ` (default 20) sets the
+deployment's capture floor; `?min_dbz=` overrides it for one request. It is
+GeoJSON-only — the PNG's floor is a display cut, not a payload trade — and a
+higher floor is the cheapest way to shrink a response:
+
+```bash
+curl -s "http://localhost:8080/v1/scan/KSGF?source=l3&format=geojson&min_dbz=35"
+#  20 -> 6.1 MB      35 -> 0.2 MB      50 -> 0.04 MB
+
+curl -s "http://localhost:8080/v1/scan/KSGF?format=png&min_dbz=20"
+# {"error":"unsupported","detail":"['min_dbz'] is not supported for format 'png'"}
+```
+
+Accepted range is -32..95 dBZ, the same bounds `GEOJSON_MIN_DBZ` validates
+against. Each floor is cached separately, so switching floors never serves
+another caller's payload.
+
 **Site identifiers** are interchangeable and case-insensitive — `ATX`, `KATX`
 and `katx` all resolve to the same site.
 

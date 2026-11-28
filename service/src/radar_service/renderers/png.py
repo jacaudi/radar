@@ -262,6 +262,10 @@ class PngRenderer:
     name = "png"
     media_type = "image/png"
     accepts_view_options = True
+    # The PNG's floor is clutter_min_dbz, a deployment-wide display cut, not
+    # a per-request choice: a raster pixel of weak echo costs the caller
+    # nothing, so there is no payload to trade away.
+    accepts_min_dbz = False
 
     def __init__(self, style: RenderStyle | None = None) -> None:
         self._style = style if style is not None else RenderStyle.from_env()

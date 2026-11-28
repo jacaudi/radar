@@ -68,7 +68,12 @@ def test_dependency_gauges_export_every_check() -> None:
     assert "radar_dependency_check_duration_seconds" in body
     # Retained: s3_l2 is FAILING and its last success must still be exported,
     # because "how long has it been down?" is the question this answers.
-    assert "radar_dependency_last_success_timestamp_seconds" in body, body[:3000]
+    assert 'radar_dependency_last_success_timestamp_seconds{name="s3_l2"' in body, body[:3000]
+    # The RETAINED value, not checked_at: the stub's check is failing and its
+    # checked_at is datetime.now(), so asserting the fixed last_pass() epoch is
+    # what separates the correct implementation from the one that reads the
+    # current result and loses the series exactly when it matters.
+    assert "1.789992e+09" in body, body[:3000]
 
 
 def test_queue_gauges_export() -> None:

@@ -3112,6 +3112,8 @@ def test_empty_collection_carries_the_full_metadata(l3_scan: DecodedScan) -> Non
     """The echo-free payload must not be a thinner document than the normal one."""
     import numpy as np
 
+    from radar_service.renderers.geojson import GeoJsonRenderer
+
     scan = l3_scan
     field = scan.radar.fields[scan.field_name]["data"]
     scan.radar.fields[scan.field_name]["data"] = np.ma.masked_all_like(field)

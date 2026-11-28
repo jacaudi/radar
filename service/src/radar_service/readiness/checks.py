@@ -172,7 +172,7 @@ def check_cartopy_cache() -> CheckResult:
 
         for category, name, resolution in layers:
             path = _cached_shapefile(category, name, resolution)
-            if not list(shp.Reader(path).records()):
+            if len(shp.Reader(path)) == 0:
                 raise RuntimeError(f"{name} {resolution} resolved to zero records")
         return f"{len(layers)} Natural Earth layers readable"
 

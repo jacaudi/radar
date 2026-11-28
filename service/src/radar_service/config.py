@@ -16,7 +16,7 @@ from __future__ import annotations
 import math
 import os
 from dataclasses import dataclass
-from typing import ClassVar
+from typing import ClassVar, NoReturn
 
 _VALID_LOG_LEVELS = frozenset({"DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"})
 
@@ -73,8 +73,13 @@ def _cpu_quota() -> int:
     return max(1, affinity)
 
 
-def _blank(key: str) -> None:
-    """Reject a variable that is set to a blank string."""
+def _blank(key: str) -> NoReturn:
+    """Reject a variable that is set to a blank string.
+
+    NoReturn, not None: every caller writes this as a bare statement with
+    fall-through code after it, and NoReturn is what makes mypy agree the
+    fall-through is unreachable rather than a path that returns a blank.
+    """
     raise ValueError(f"{key} is set but empty; unset it to use the default")
 
 

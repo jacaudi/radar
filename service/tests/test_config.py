@@ -110,42 +110,47 @@ def test_render_workers_is_capped_by_cpu_quota(monkeypatch: pytest.MonkeyPatch) 
     assert Config.from_env().render_workers == 2
 
 
+# _cpu_quota returns min(affinity, quota), so a case that asserts an exact
+# value has to pick a quota no larger than the smallest plausible affinity.
+# A quota of 1 ("100000 100000") is exact on every host; the 2-core case can
+# only assert the upper bound, because a single-CPU runner legitimately
+# returns 1.
 @pytest.mark.parametrize(
-    ("cpu_max", "expected"),
+    ("cpu_max", "exact", "at_most"),
     [
-        ("200000 100000", 2),  # a 2-core quota clamps below affinity
-        ("max 100000", None),  # unlimited: fall through to affinity
+        ("100000 100000", 1, None),  # 1-core quota: exact on any host
+        ("200000 100000", None, 2),  # 2-core quota: clamps at or below 2
+        ("max 100000", None, None),  # unlimited: falls through to affinity
     ],
 )
 def test_cpu_quota_reads_cgroup_v2(
     monkeypatch: pytest.MonkeyPatch,
     cpu_max: str,
-    expected: int | None,
+    exact: int | None,
+    at_most: int | None,
 ) -> None:
-    import builtins
     import io
 
-    real_open = builtins.open
-
     def fake_open(path, *args, **kwargs):  # type: ignore[no-untyped-def]
-        if str(path) == "/sys/fs/cgroup/cpu.max":
-            return io.StringIO(cpu_max)
-        return real_open(path, *args, **kwargs)
+        return io.StringIO(cpu_max)
 
-    monkeypatch.setattr(builtins, "open", fake_open)
+    # Scoped to the module under test, not builtins: config.py's own open()
+    # resolves through module globals first, so this never touches any other
+    # file the test session happens to read.
+    monkeypatch.setattr("radar_service.config.open", fake_open, raising=False)
     result = _cpu_quota()
     assert result >= 1
-    if expected is not None:
-        assert result == expected
+    if exact is not None:
+        assert result == exact
+    if at_most is not None:
+        assert result <= at_most
 
 
 def test_cpu_quota_falls_back_when_cgroup_is_absent(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    import builtins
-
     def fake_open(path, *args, **kwargs):  # type: ignore[no-untyped-def]
         raise OSError("no cgroup here")
 
-    monkeypatch.setattr(builtins, "open", fake_open)
+    monkeypatch.setattr("radar_service.config.open", fake_open, raising=False)
     assert _cpu_quota() >= 1

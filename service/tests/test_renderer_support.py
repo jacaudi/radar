@@ -6,9 +6,15 @@ from radar_service.renderers.style import RenderStyle
 
 
 def test_style_defaults_match_dras() -> None:
-    """Every default is DRAS's, so ported PNG output is unchanged."""
+    """Every default is DRAS's, so ported PNG output is unchanged.
+
+    ONE DELIBERATE DIVERGENCE: vmin is 5.0, not DRAS's -20.0. DRAS's value
+    stretched NWSRef so its green band fell at 0-15 dBZ, below the 15 dBZ
+    clutter floor -- light rain rendered yellow and green never appeared.
+    The colour meanings are pinned in tests/test_colorscale.py.
+    """
     s = RenderStyle()
-    assert (s.dpi, s.border_px, s.vmin, s.vmax) == (100, 15, -20.0, 75.0)
+    assert (s.dpi, s.border_px, s.vmin, s.vmax) == (100, 15, 5.0, 75.0)
     assert (s.clutter_filter, s.clutter_min_dbz, s.clutter_min_rhohv) == (True, 15.0, 0.85)
     assert (s.despeckle_size, s.cities_max_scalerank) == (10, 8)
     for flag in (

@@ -30,7 +30,14 @@ class RenderStyle:
 
     dpi: int = 100
     border_px: int = 15
-    vmin: float = -20.0
+    # The dBZ span the colormap is stretched across, and it is NOT a cosmetic
+    # choice: NWSRef allocates its green band to the bottom third, so a vmin of
+    # -20 lands green at 0-15 dBZ -- underneath clutter_min_dbz (15.0), which
+    # means light rain renders YELLOW and green never appears on any product.
+    # vmin=5 puts 20-30 dBZ in green, 35-45 in yellow and 50+ in red, matching
+    # the NWS reflectivity scale every forecaster reads. Pinned by
+    # tests/test_colorscale.py; do not "restore" -20 without reading it.
+    vmin: float = 5.0
     vmax: float = 75.0
     # The reflectivity colour scale, shared by EVERY renderer. Py-ART
     # registers "NWSRef" on import. This lives here rather than in png.py

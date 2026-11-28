@@ -4000,7 +4000,60 @@ before any submodule, so it has already run by the time this module loads. This
 line has tried to reappear in five separate modules across this plan; every copy
 is a contract duplicated across siblings.
 
-**(f) No change is needed for RhoHV.** DRAS already guards it correctly at `render.py:366` (`if "cross_correlation_ratio" in radar.fields:`) and there is exactly one read. Verify with `grep -n 'cross_correlation_ratio' service/src/radar_service/renderers/png.py` — expect one guarded occurrence. Level III scans carry reflectivity only, and the guard is what lets them render; leave it alone.
+**(f) Close the figure if `_render_figure` raises.** DRAS creates the figure
+inside `_render_figure` (`fig = plt.figure(...)`, around line 84) and closes it
+only in `render_base_reflectivity`'s `finally` — which is entered *after*
+`_render_figure` has already returned. Everything between the `plt.figure(...)`
+call and `return fig, ax` can raise: `plot_ppi_map`, `add_counties`, `add_roads`,
+`add_cities`, `add_footer`, the cartopy feature adds. Each such failure strands a
+figure in pyplot's global manager for the life of the process, and
+`PngRenderer.render` turns the exception into a clean `internal` 500, so the leak
+is completely silent. A site whose peak table, shapefile or scan data reliably
+trips one of those paths degrades the service over hours.
+
+Wrap the body from the `fig = plt.figure(...)` assignment through `return fig, ax`:
+
+```python
+    fig = plt.figure(
+        figsize=(opts.width / style.dpi, opts.height / style.dpi),
+        dpi=style.dpi,
+    )
+    try:
+        ...  # everything through the existing `return fig, ax`
+    except BaseException:
+        # The caller closes the figure it RECEIVES; a figure that never gets
+        # returned has no owner, and pyplot's global manager keeps it alive.
+        plt.close(fig)
+        raise
+```
+
+Leave `render_base_reflectivity` untouched — it already closes correctly in its
+own `finally`. This matches what the GeoJSON renderer does for its figure, which
+is the only other place in the service that creates one.
+
+**(g) Call `_data_bbox` inside the guarded region.** In `PngRenderer.render`,
+`RenderResult(payload=png, bbox=_data_bbox(scan))` sits after the `except`
+block, so an exception from `_data_bbox` escapes uncoded rather than as
+`internal`. Move the call above the `try`'s closing, or compute it inside:
+
+```python
+        try:
+            png = render_base_reflectivity(scan, opts, self._style, data_age_seconds=age)
+            bbox = _data_bbox(scan)
+        except ServiceError:
+            raise
+        except Exception as exc:
+            raise ServiceError("internal", "render failed") from exc
+        return RenderResult(payload=png, bbox=bbox)
+```
+
+**(h) Fix the module docstring.** Line 1 still reads "Render a decoded Level II
+volume to a PPI PNG." This module now serves both sources — it is the file whose
+whole point is the 2x2 matrix. Change "Level II volume" to "scan". This is
+outside the port's fidelity window and is listed here so it is a mandated edit
+rather than drift someone notices later.
+
+**(i) No change is needed for RhoHV.** DRAS already guards it correctly at `render.py:366` (`if "cross_correlation_ratio" in radar.fields:`) and there is exactly one read. Verify with `grep -n 'cross_correlation_ratio' service/src/radar_service/renderers/png.py` — expect one guarded occurrence. Level III scans carry reflectivity only, and the guard is what lets them render; leave it alone.
 
 - [ ] **Step 3: Append the `Renderer` wrapper to `png.py`**
 
@@ -4152,10 +4205,32 @@ def test_clutter_filter_changes_the_output(l2_scan: DecodedScan) -> None:
     assert on != off
 
 
+def test_peaks_are_keyed_on_the_icao_not_the_code(l2_scan: DecodedScan) -> None:
+    """The one wrong-picture vector with no alarm attached to it.
+
+    add_peaks looks up a 4-char-ICAO-keyed table. Passing scan.site.code
+    instead makes every lookup miss, peaks silently vanish from the image, and
+    every other assertion in this file still passes -- magic bytes, byte size,
+    width, and on-vs-off all survive it. Pin that the two identifiers really
+    are different for this fixture, so the call site's choice is visible.
+    """
+    from radar_service.renderers import basemap
+
+    assert l2_scan.site.code == "ATX"
+    assert l2_scan.site.icao == "KATX"
+    assert "KATX" in basemap._PEAKS_BY_STATION
+    assert "ATX" not in basemap._PEAKS_BY_STATION
+
+
 def test_bbox_describes_the_data_not_the_view(l2_scan: DecodedScan) -> None:
     wide = PngRenderer().render(l2_scan, RenderOptions(range_km=400.0), Config())
     narrow = PngRenderer().render(l2_scan, RenderOptions(range_km=50.0), Config())
-    assert wide.bbox == narrow.bbox
+    # Also vary the CENTER, not just the range: a _data_bbox that leaked
+    # opts.center_lat/center_lon would pass a range-only test.
+    moved = PngRenderer().render(
+        l2_scan, RenderOptions(center_lat=45.0, center_lon=-120.0), Config()
+    )
+    assert wide.bbox == narrow.bbox == moved.bbox
     assert wide.bbox is not None and len(wide.bbox) == 4
 
 

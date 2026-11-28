@@ -1,4 +1,4 @@
-"""Render a decoded Level II volume to a PPI PNG."""
+"""Render a decoded scan to a PPI PNG."""
 
 from __future__ import annotations
 
@@ -85,167 +85,172 @@ def _render_figure(
         figsize=(opts.width / style.dpi, total_height_px / style.dpi),
         dpi=style.dpi,
     )
-
-    # Carve the figure into [radar plot on top, footer strip below].
-    # ax is a Cartopy GeoAxes (since projection= is passed) — typed as Any
-    # because mpl stubs return plain Axes from add_axes, which lacks the
-    # GeoAxes-specific set_extent/add_feature methods we need below.
-    # ``border_px`` insets the radar axes on all four sides so the basemap
-    # is framed by white margin instead of bleeding to the figure edge.
-    radar_top_frac = opts.height / total_height_px
-    inset_x = style.border_px / opts.width
-    inset_y = style.border_px / total_height_px
-    ax: Any = fig.add_axes(
-        (
-            inset_x,
-            (1 - radar_top_frac) + inset_y,
-            1 - 2 * inset_x,
-            radar_top_frac - 2 * inset_y,
-        ),
-        projection=projection,
-    )
-    footer_ax = fig.add_axes((0, 0, 1, 1 - radar_top_frac)) if style.show_footer else None
-
-    # 1° lat ≈ 111 km everywhere; 1° lon ≈ 111 cos(lat) km. Without the
-    # cos(lat) correction the east-west extent stretches by 33% at KATX
-    # (lat ~48°) and ~50% at high-latitude AK stations.
-    #
-    # ``range_km`` defines the E-W half-extent. The N-S half-extent
-    # scales with the radar axes' pixel aspect — when the figure is
-    # taller than wide, the visible view extends further north/south so
-    # edge-of-coverage features (e.g. Mt Rainier south of KATX) don't
-    # crowd against the bottom margin.
-    ax_w_px = (1 - 2 * inset_x) * opts.width
-    ax_h_px = (radar_top_frac - 2 * inset_y) * total_height_px
-    y_aspect = ax_h_px / ax_w_px
-
-    delta_lon = opts.range_km / (111.0 * max(math.cos(math.radians(center_lat)), 1e-6))
-    delta_lat = (opts.range_km / 111.0) * y_aspect
-    extent = (
-        center_lon - delta_lon,
-        center_lon + delta_lon,
-        center_lat - delta_lat,
-        center_lat + delta_lat,
-    )
-    ax.set_extent(extent, crs=ccrs.PlateCarree())
-    # Lock the visible projected box to a rectangle sized to the axes
-    # aspect ratio, in meters. The projection is centered on
-    # (center_lat, center_lon), so (0, 0) in projected coords is the
-    # view center; a symmetric ±range_m_x by ±range_m_y box fills the
-    # axes box exactly.
-    #
-    # Without this, Cartopy's set_extent projects the lat/lon corners
-    # into a slightly-curved quadrilateral whose bounding rectangle has
-    # a ~2.5% non-unit aspect at ~48° lat — and Cartopy's default
-    # ``adjustable="box"`` then shrinks the axes box to match, leaving
-    # uneven white margins inside the figure. Locking the projected
-    # limits sidesteps the auto-aspect entirely so all four margins
-    # equal the figure-level border_px inset.
-    range_m_x = opts.range_km * 1000.0
-    range_m_y = range_m_x * y_aspect
-    ax.set_xlim(-range_m_x, range_m_x)
-    ax.set_ylim(-range_m_y, range_m_y)
-
-    basemap.add_land_water_fill(ax, extent)
-
-    if style.show_counties:
-        basemap.add_counties(ax)
-
-    # Remaining basemap layers, in the design z-order:
-    # states → roads → coastline → lakes (outlined) → borders.
-    # Lakes come after coastline so their outline isn't cut by the
-    # coastline stroke where they touch the shore.
-    ax.add_feature(cfeature.STATES.with_scale("50m"), edgecolor="gray", linewidth=0.5)
-    if style.show_roads:
-        basemap.add_roads(ax, extent)
-    ax.add_feature(cfeature.COASTLINE.with_scale("50m"), edgecolor="black", linewidth=0.5)
-    if style.show_lakes:
-        # Two layers — the global ``lakes`` shapefile carries the Great
-        # Lakes / large international lakes, and the NA-specific
-        # ``lakes_north_america`` carries metro-scale lakes (Lake
-        # Washington, Lake Tahoe, Lake Pontchartrain) that the global
-        # layer drops at every resolution. Both fill with WATER_COLOR
-        # since the 10m LAND polygon covers the bottom water rectangle
-        # wherever it touches a lake bed — a hollow outline alone leaves
-        # cream-on-cream and the lake disappears.
-        ax.add_feature(
-            cfeature.LAKES.with_scale("10m"),
-            facecolor=basemap.WATER_COLOR,
-            edgecolor=basemap.LAKE_OUTLINE,
-            linewidth=0.4,
-            zorder=3,
+    try:
+        # Carve the figure into [radar plot on top, footer strip below].
+        # ax is a Cartopy GeoAxes (since projection= is passed) — typed as Any
+        # because mpl stubs return plain Axes from add_axes, which lacks the
+        # GeoAxes-specific set_extent/add_feature methods we need below.
+        # ``border_px`` insets the radar axes on all four sides so the basemap
+        # is framed by white margin instead of bleeding to the figure edge.
+        radar_top_frac = opts.height / total_height_px
+        inset_x = style.border_px / opts.width
+        inset_y = style.border_px / total_height_px
+        ax: Any = fig.add_axes(
+            (
+                inset_x,
+                (1 - radar_top_frac) + inset_y,
+                1 - 2 * inset_x,
+                radar_top_frac - 2 * inset_y,
+            ),
+            projection=projection,
         )
-        basemap.add_inland_lakes(ax)
-    if style.show_borders:
-        ax.add_feature(
-            cfeature.BORDERS.with_scale("50m"),
-            edgecolor="gray",
-            linewidth=0.5,
+        footer_ax = fig.add_axes((0, 0, 1, 1 - radar_top_frac)) if style.show_footer else None
+
+        # 1° lat ≈ 111 km everywhere; 1° lon ≈ 111 cos(lat) km. Without the
+        # cos(lat) correction the east-west extent stretches by 33% at KATX
+        # (lat ~48°) and ~50% at high-latitude AK stations.
+        #
+        # ``range_km`` defines the E-W half-extent. The N-S half-extent
+        # scales with the radar axes' pixel aspect — when the figure is
+        # taller than wide, the visible view extends further north/south so
+        # edge-of-coverage features (e.g. Mt Rainier south of KATX) don't
+        # crowd against the bottom margin.
+        ax_w_px = (1 - 2 * inset_x) * opts.width
+        ax_h_px = (radar_top_frac - 2 * inset_y) * total_height_px
+        y_aspect = ax_h_px / ax_w_px
+
+        delta_lon = opts.range_km / (111.0 * max(math.cos(math.radians(center_lat)), 1e-6))
+        delta_lat = (opts.range_km / 111.0) * y_aspect
+        extent = (
+            center_lon - delta_lon,
+            center_lon + delta_lon,
+            center_lat - delta_lat,
+            center_lat + delta_lat,
         )
+        ax.set_extent(extent, crs=ccrs.PlateCarree())
+        # Lock the visible projected box to a rectangle sized to the axes
+        # aspect ratio, in meters. The projection is centered on
+        # (center_lat, center_lon), so (0, 0) in projected coords is the
+        # view center; a symmetric ±range_m_x by ±range_m_y box fills the
+        # axes box exactly.
+        #
+        # Without this, Cartopy's set_extent projects the lat/lon corners
+        # into a slightly-curved quadrilateral whose bounding rectangle has
+        # a ~2.5% non-unit aspect at ~48° lat — and Cartopy's default
+        # ``adjustable="box"`` then shrinks the axes box to match, leaving
+        # uneven white margins inside the figure. Locking the projected
+        # limits sidesteps the auto-aspect entirely so all four margins
+        # equal the figure-level border_px inset.
+        range_m_x = opts.range_km * 1000.0
+        range_m_y = range_m_x * y_aspect
+        ax.set_xlim(-range_m_x, range_m_x)
+        ax.set_ylim(-range_m_y, range_m_y)
 
-    gatefilter = _build_clutter_filter(radar, style) if style.clutter_filter else None
+        basemap.add_land_water_fill(ax, extent)
 
-    display = pyart.graph.RadarMapDisplay(radar)
-    # The scan carries exactly one sweep: the source selected it explicitly
-    # (sources/level2.py::select_sweep). Index 0 is correct BY CONSTRUCTION.
-    # Do NOT reintroduce the assumption that Py-ART orders sweeps by
-    # elevation -- it returns VCP order.
-    display.plot_ppi_map(
-        "reflectivity",
-        sweep=0,
-        ax=ax,
-        gatefilter=gatefilter,
-        colorbar_flag=False,
-        title_flag=True,
-        vmin=style.vmin,
-        vmax=style.vmax,
-        cmap="NWSRef",
-        embellish=False,  # We add our own basemap features above.
-    )
+        if style.show_counties:
+            basemap.add_counties(ax)
 
-    # Override Py-ART's default title to surface both the volume start time
-    # and the freshest-chunk age — answers "is this image stale?" at a glance.
-    # MUST come after plot_ppi_map, which sets its own title via title_flag=True.
-    if data_age_seconds is not None and not style.show_footer:
-        ax.set_title(
-            f"{scan.site.code} {scan.elevation_deg:.1f} Deg. "
-            f"{scan.scan_time.isoformat()}  +Δ {data_age_seconds:.0f}s"
-        )
-    elif style.show_footer:
-        ax.set_title("")  # suppress Py-ART's auto title
+        # Remaining basemap layers, in the design z-order:
+        # states → roads → coastline → lakes (outlined) → borders.
+        # Lakes come after coastline so their outline isn't cut by the
+        # coastline stroke where they touch the shore.
+        ax.add_feature(cfeature.STATES.with_scale("50m"), edgecolor="gray", linewidth=0.5)
+        if style.show_roads:
+            basemap.add_roads(ax, extent)
+        ax.add_feature(cfeature.COASTLINE.with_scale("50m"), edgecolor="black", linewidth=0.5)
+        if style.show_lakes:
+            # Two layers — the global ``lakes`` shapefile carries the Great
+            # Lakes / large international lakes, and the NA-specific
+            # ``lakes_north_america`` carries metro-scale lakes (Lake
+            # Washington, Lake Tahoe, Lake Pontchartrain) that the global
+            # layer drops at every resolution. Both fill with WATER_COLOR
+            # since the 10m LAND polygon covers the bottom water rectangle
+            # wherever it touches a lake bed — a hollow outline alone leaves
+            # cream-on-cream and the lake disappears.
+            ax.add_feature(
+                cfeature.LAKES.with_scale("10m"),
+                facecolor=basemap.WATER_COLOR,
+                edgecolor=basemap.LAKE_OUTLINE,
+                linewidth=0.4,
+                zorder=3,
+            )
+            basemap.add_inland_lakes(ax)
+        if style.show_borders:
+            ax.add_feature(
+                cfeature.BORDERS.with_scale("50m"),
+                edgecolor="gray",
+                linewidth=0.5,
+            )
 
-    if style.show_cities:
-        basemap.add_cities(
-            ax,
-            extent,
-            style.cities_max_scalerank,
-            deconflict=style.deconflict_labels,
+        gatefilter = _build_clutter_filter(radar, style) if style.clutter_filter else None
+
+        display = pyart.graph.RadarMapDisplay(radar)
+        # The scan carries exactly one sweep: the source selected it explicitly
+        # (sources/level2.py::select_sweep). Index 0 is correct BY CONSTRUCTION.
+        # Do NOT reintroduce the assumption that Py-ART orders sweeps by
+        # elevation -- it returns VCP order.
+        display.plot_ppi_map(
+            "reflectivity",
+            sweep=0,
+            ax=ax,
+            gatefilter=gatefilter,
+            colorbar_flag=False,
+            title_flag=True,
+            vmin=style.vmin,
+            vmax=style.vmax,
+            cmap="NWSRef",
+            embellish=False,  # We add our own basemap features above.
         )
 
-    if style.show_peaks:
-        basemap.add_peaks(ax, extent, scan.site.icao)
+        # Override Py-ART's default title to surface both the volume start time
+        # and the freshest-chunk age — answers "is this image stale?" at a glance.
+        # MUST come after plot_ppi_map, which sets its own title via title_flag=True.
+        if data_age_seconds is not None and not style.show_footer:
+            ax.set_title(
+                f"{scan.site.code} {scan.elevation_deg:.1f} Deg. "
+                f"{scan.scan_time.isoformat()}  +Δ {data_age_seconds:.0f}s"
+            )
+        elif style.show_footer:
+            ax.set_title("")  # suppress Py-ART's auto title
 
-    if style.show_radar_marker:
-        furniture.add_radar_marker(ax, radar_lat, radar_lon, scan.site.code)
+        if style.show_cities:
+            basemap.add_cities(
+                ax,
+                extent,
+                style.cities_max_scalerank,
+                deconflict=style.deconflict_labels,
+            )
 
-    if style.show_colorbar:
-        furniture.add_colorbar(ax, style)
+        if style.show_peaks:
+            basemap.add_peaks(ax, extent, scan.site.icao)
 
-    if style.show_scale_bar:
-        furniture.add_scale_bar(ax)
+        if style.show_radar_marker:
+            furniture.add_radar_marker(ax, radar_lat, radar_lon, scan.site.code)
 
-    if style.show_north_arrow:
-        furniture.add_north_arrow(ax)
+        if style.show_colorbar:
+            furniture.add_colorbar(ax, style)
 
-    if style.show_footer and footer_ax is not None:
-        furniture.add_footer(
-            footer_ax,
-            scan,
-            data_age_seconds,
-            service_version=VERSION,
-        )
+        if style.show_scale_bar:
+            furniture.add_scale_bar(ax)
 
-    return fig, ax
+        if style.show_north_arrow:
+            furniture.add_north_arrow(ax)
+
+        if style.show_footer and footer_ax is not None:
+            furniture.add_footer(
+                footer_ax,
+                scan,
+                data_age_seconds,
+                service_version=VERSION,
+            )
+
+        return fig, ax
+    except BaseException:
+        # The caller closes the figure it RECEIVES; a figure that never gets
+        # returned has no owner, and pyplot's global manager keeps it alive.
+        plt.close(fig)
+        raise
 
 
 def _build_clutter_filter(radar: Any, style: RenderStyle) -> Any:
@@ -283,11 +288,12 @@ class PngRenderer:
         age = max(0.0, (datetime.now(UTC) - scan.uploaded_at).total_seconds())
         try:
             png = render_base_reflectivity(scan, opts, self._style, data_age_seconds=age)
+            bbox = _data_bbox(scan)
         except ServiceError:
             raise
         except Exception as exc:
             raise ServiceError("internal", "render failed") from exc
-        return RenderResult(payload=png, bbox=_data_bbox(scan))
+        return RenderResult(payload=png, bbox=bbox)
 
 
 def _data_bbox(scan: DecodedScan) -> list[float] | None:

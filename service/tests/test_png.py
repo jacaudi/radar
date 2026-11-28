@@ -95,8 +95,20 @@ def test_clutter_filter_changes_the_output(l2_scan: DecodedScan) -> None:
 def test_bbox_describes_the_data_not_the_view(l2_scan: DecodedScan) -> None:
     wide = PngRenderer().render(l2_scan, RenderOptions(range_km=400.0), Config())
     narrow = PngRenderer().render(l2_scan, RenderOptions(range_km=50.0), Config())
-    assert wide.bbox == narrow.bbox
+    recentered = PngRenderer().render(
+        l2_scan, RenderOptions(center_lat=45.0, center_lon=-120.0), Config()
+    )
+    assert wide.bbox == narrow.bbox == recentered.bbox
     assert wide.bbox is not None and len(wide.bbox) == 4
+
+
+def test_peaks_are_keyed_on_the_icao_not_the_code(l2_scan: DecodedScan) -> None:
+    from radar_service.renderers import basemap
+
+    assert l2_scan.site.code == "ATX"
+    assert l2_scan.site.icao == "KATX"
+    assert "KATX" in basemap._PEAKS_BY_STATION
+    assert "ATX" not in basemap._PEAKS_BY_STATION
 
 
 def test_no_reference_to_station_id_survives_the_port() -> None:

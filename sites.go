@@ -12,9 +12,9 @@ import (
 //go:embed sites.json
 var sitesJSON []byte
 
-// site is one WSR-88D radar under both of its identifiers. The JSON tags
+// Site is one WSR-88D radar under both of its identifiers. The JSON tags
 // mirror sites.json's columns.
-type site struct {
+type Site struct {
 	Code string  `json:"code"` // 3-char, e.g. "TLX"
 	ICAO string  `json:"icao"` // 4-char, e.g. "KTLX"
 	Lat  float64 `json:"lat"`
@@ -25,8 +25,8 @@ type site struct {
 // order is what breaks a distance tie, exactly as sites.py:87-96 does), and
 // indexed under both identifier forms for validation.
 type siteTable struct {
-	ordered []site
-	index   map[string]site
+	ordered []Site
+	index   map[string]Site
 }
 
 // loadSites parses the embedded table once, on first use. sync.OnceValue
@@ -47,14 +47,14 @@ var loadSites = sync.OnceValue(func() siteTable { return mustParseSites(sitesJSO
 // Must functions for; the panic is unreachable for any consumer of a build
 // whose tests ran.
 func mustParseSites(raw []byte) siteTable {
-	var rows []site
+	var rows []Site
 	if err := json.Unmarshal(raw, &rows); err != nil {
 		panic(fmt.Sprintf("radar: parse embedded sites.json: %v", err))
 	}
 	if len(rows) == 0 {
 		panic("radar: embedded sites.json is empty")
 	}
-	index := make(map[string]site, 2*len(rows))
+	index := make(map[string]Site, 2*len(rows))
 	for _, r := range rows {
 		index[r.Code] = r
 		index[r.ICAO] = r
@@ -117,7 +117,7 @@ func NearestSite(lat, lon float64) (code string, distanceKM float64) {
 // nearestIn is the sweep itself, split out from NearestSite so the tie rule
 // can be tested against a synthetic table: no two entries in sites.json share
 // a longitude, so an exact tie is unconstructable from the committed data.
-func nearestIn(sites []site, lat, lon float64) (code string, distanceKM float64) {
+func nearestIn(sites []Site, lat, lon float64) (code string, distanceKM float64) {
 	best := sites[0]
 	bestDistance := haversineKM(lat, lon, best.Lat, best.Lon)
 	for _, s := range sites[1:] {
@@ -143,4 +143,15 @@ func IsValidSite(code string) bool {
 	}
 	_, ok := loadSites().index[normalized]
 	return ok
+}
+
+// Lookup resolves a site identifier, in either form and any case with
+// surrounding whitespace trimmed, to its table row.
+func Lookup(code string) (Site, bool) {
+	normalized := NormalizeSite(code)
+	if normalized == "" {
+		return Site{}, false
+	}
+	s, ok := loadSites().index[normalized]
+	return s, ok
 }

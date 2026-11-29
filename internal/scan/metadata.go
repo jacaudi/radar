@@ -1,0 +1,62 @@
+package scan
+
+import (
+	"encoding/json"
+	"slices"
+	"time"
+)
+
+// timestampLayout is RFC 3339 in UTC with a Z suffix and no fractional
+// seconds.
+const timestampLayout = "2006-01-02T15:04:05Z"
+
+// Timestamp is a time that marshals as 2006-01-02T15:04:05Z. The value is
+// converted to UTC first, never relabelled.
+type Timestamp time.Time
+
+// MarshalJSON implements json.Marshaler.
+func (t Timestamp) MarshalJSON() ([]byte, error) {
+	return json.Marshal(time.Time(t).UTC().Format(timestampLayout))
+}
+
+// Metadata is the X-Radar-Metadata envelope shared by both formats. Field and
+// tag order is the order of model.py Metadata.to_dict.
+type Metadata struct {
+	Site             string    `json:"site"`
+	ICAO             string    `json:"icao"`
+	Source           string    `json:"source"`
+	Product          string    `json:"product"`
+	RequestedProduct string    `json:"requested_product"`
+	Format           string    `json:"format"`
+	ScanTime         Timestamp `json:"scan_time"`
+	ElevationDeg     float64   `json:"elevation_deg"`
+	VCP              int       `json:"vcp"`
+	BBox             []float64 `json:"bbox"`
+	DataAgeSeconds   float64   `json:"data_age_seconds"`
+	Complete         bool      `json:"complete"`
+	ServiceVersion   string    `json:"service_version"`
+}
+
+// NewMetadata builds the envelope for a decoded scan. bbox is copied; nil
+// stays nil and serializes as null.
+func NewMetadata(d *DecodedScan, format string, bbox []float64, dataAgeSeconds float64, serviceVersion string) Metadata {
+	b := slices.Clone(bbox)
+	return Metadata{
+		Site: d.Site.Code, ICAO: d.Site.ICAO, Source: d.Source,
+		Product: d.Product, RequestedProduct: d.RequestedProduct, Format: format,
+		ScanTime: Timestamp(d.ScanTime), ElevationDeg: d.ElevationDeg, VCP: d.VCP,
+		BBox: b, DataAgeSeconds: dataAgeSeconds, Complete: d.Complete,
+		ServiceVersion: serviceVersion,
+	}
+}
+
+// Header is the compact single-line JSON for the X-Radar-Metadata header.
+func (m Metadata) Header() string {
+	b, err := json.Marshal(m)
+	if err != nil {
+		// Unreachable: every field is a string, number, bool or []float64.
+		// NaN or Inf in a float would land here, so fail visibly, not blank.
+		return "{}"
+	}
+	return string(b)
+}

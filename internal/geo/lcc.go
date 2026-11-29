@@ -10,8 +10,10 @@ const (
 	lccInvTol    = 1e-13
 )
 
-// wgsE is the first eccentricity of WGS84.
-var wgsE = math.Sqrt(wgsE2) //nolint:gochecknoglobals // immutable constant expression; a pure var expression (go-standards §5.4)
+// wgsE is the first eccentricity of WGS84, sqrt(f(2-f)) with f = 1/298.257223563
+// (a constant because math.Sqrt is not constant; TestWGSEccentricityConstant
+// pins it to math.Sqrt(wgsE2)).
+const wgsE = 0.0818191908426215
 
 // LCC is the ellipsoidal two-standard-parallel Lambert Conformal Conic on
 // WGS84 (Snyder, USGS PP 1395, eqs. 14-15, 15-1, 15-2, 15-7 to 15-11, 7-9),

@@ -151,3 +151,10 @@ func TestSlantRangeInvertsBeam(t *testing.T) {
 		}
 	}
 }
+
+func TestWGSEccentricityConstant(t *testing.T) {
+	const e = wgsE // must be a constant, not a package variable
+	if d := math.Abs(e - math.Sqrt(wgsE2)); d > 1e-16 {
+		t.Errorf("wgsE = %.17g, sqrt(wgsE2) = %.17g, differ by %g", e, math.Sqrt(wgsE2), d)
+	}
+}

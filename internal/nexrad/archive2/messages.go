@@ -48,7 +48,7 @@ type vcp struct {
 }
 
 // parseMessages walks the messages of one decompressed LDM record.
-func parseMessages(buf []byte) (records, error) {
+func parseMessages(buf []byte, b *budget) (records, error) {
 	var out records
 	for off := 0; off+ctmLen+msgHeaderLen <= len(buf); {
 		hdr := buf[off+ctmLen:]
@@ -68,7 +68,7 @@ func parseMessages(buf []byte) (records, error) {
 		if size*2 < msgHeaderLen+msg31FixedLen || end > len(buf) {
 			return out, fmt.Errorf("message 31 of %d halfwords at offset %d: %w", size, off, errTruncated)
 		}
-		r, err := parseMessage31(buf[off+ctmLen+msgHeaderLen : end])
+		r, err := parseMessage31(buf[off+ctmLen+msgHeaderLen:end], b)
 		if err != nil {
 			return out, fmt.Errorf("message 31 at offset %d: %w", off, err)
 		}
@@ -98,7 +98,7 @@ func parseMessage5(body []byte) (vcp, error) {
 
 // parseMessage31 decodes one radial from the message body (after the 16-byte
 // message header). Block pointers are offsets into body.
-func parseMessage31(body []byte) (radial, error) {
+func parseMessage31(body []byte, b *budget) (radial, error) {
 	var r radial
 	ms := binary.BigEndian.Uint32(body[4:8])
 	days := binary.BigEndian.Uint16(body[8:10])
@@ -120,7 +120,7 @@ func parseMessage31(body []byte) (radial, error) {
 		if ptr+4 > len(body) {
 			return r, fmt.Errorf("block pointer %d: %w", ptr, errTruncated)
 		}
-		if err := r.addBlock(body[ptr:]); err != nil {
+		if err := r.addBlock(body[ptr:], b); err != nil {
 			return r, err
 		}
 	}
@@ -137,7 +137,7 @@ func collectTime(days uint16, ms uint32) time.Time {
 
 // addBlock decodes the block at the start of b into r; blocks it does not use
 // are ignored.
-func (r *radial) addBlock(b []byte) error {
+func (r *radial) addBlock(b []byte, bud *budget) error {
 	name := string(b[1:4])
 	switch name {
 	case "VOL":
@@ -148,7 +148,7 @@ func (r *radial) addBlock(b []byte) error {
 		r.lon = float64(math.Float32frombits(binary.BigEndian.Uint32(b[12:16])))
 		r.hasLocation = true
 	case "REF", "VEL", "RHO":
-		m, err := parseMoment(b)
+		m, err := parseMoment(b, bud)
 		if err != nil {
 			return fmt.Errorf("%s block: %w", name, err)
 		}
@@ -175,7 +175,7 @@ func signed16(u uint16) float64 {
 // parseMoment decodes a generic moment block: header, then ngates 8- or
 // 16-bit codes. Codes 0 and 1 are NaN; the rest are (code-offset)/scale in
 // float32, the arithmetic Py-ART performs.
-func parseMoment(b []byte) (*Moment, error) {
+func parseMoment(b []byte, bud *budget) (*Moment, error) {
 	if len(b) < genericHdrLen {
 		return nil, errTruncated
 	}
@@ -190,6 +190,9 @@ func parseMoment(b []byte) (*Moment, error) {
 	}
 	scale := math.Float32frombits(binary.BigEndian.Uint32(b[20:24]))
 	offset := math.Float32frombits(binary.BigEndian.Uint32(b[24:28]))
+	if err := bud.chargeGates(gates); err != nil {
+		return nil, err
+	}
 	m := &Moment{
 		Gates:        gates,
 		FirstGateM:   signed16(binary.BigEndian.Uint16(b[10:12])),

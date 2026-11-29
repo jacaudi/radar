@@ -1,0 +1,58 @@
+package archive2
+
+import (
+	"errors"
+	"sync/atomic"
+)
+
+// Per-decode memory budgets. A real volume inflates to tens of MB and decodes
+// to under 15 M gates; the caps leave an order of magnitude of headroom while
+// keeping a hostile input (a few KB of bzip2 expands ~6000x, and one message
+// may point several moments at the same gate bytes) well under the 16 GiB
+// container: 256 MiB of inflated bytes, plus 128 Mi gates (512 MiB of
+// float32).
+const (
+	maxInflatedBytes = 256 << 20
+	maxGates         = 512 << 20 / 4
+)
+
+var errBudget = errors.New("decode budget exceeded")
+
+// limits are the caps a decode is held to.
+type limits struct {
+	inflated int64 // bytes: gunzip output plus every inflated LDM record
+	gates    int64 // decoded moment gates kept across all radials
+}
+
+func defaultLimits() limits {
+	return limits{inflated: maxInflatedBytes, gates: maxGates}
+}
+
+// budget is one decode's running totals. The counters are atomic so that
+// records unpacked in parallel can share it.
+type budget struct {
+	limits
+
+	inflated, gates atomic.Int64
+}
+
+func newBudget(l limits) *budget { return &budget{limits: l} }
+
+// inflatedLeft is how many more bytes may be inflated.
+func (b *budget) inflatedLeft() int64 { return max(b.limits.inflated-b.inflated.Load(), 0) }
+
+// chargeInflated records n inflated bytes.
+func (b *budget) chargeInflated(n int) error {
+	if b.inflated.Add(int64(n)) > b.limits.inflated {
+		return errBudget
+	}
+	return nil
+}
+
+// chargeGates records n decoded gates, before they are allocated.
+func (b *budget) chargeGates(n int) error {
+	if b.gates.Add(int64(n)) > b.limits.gates {
+		return errBudget
+	}
+	return nil
+}

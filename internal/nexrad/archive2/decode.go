@@ -19,11 +19,8 @@ import (
 const (
 	volumeHeaderLen = 24
 	ldmHeaderLen    = 4 // big-endian int32 length before each bzip2 stream
-	// A real LDM record inflates to a few MB; the caps bound a hostile one.
-	maxRecordBytes = 64 << 20
-	maxGzipBytes   = 1 << 30
-	gzipMagic      = "\x1f\x8b"
-	volumeMagic    = "AR2V"
+	gzipMagic       = "\x1f\x8b"
+	volumeMagic     = "AR2V"
 )
 
 var (
@@ -35,7 +32,12 @@ var (
 // raw. A structural failure is a *scan.Error with code decode_failed; a
 // cancelled ctx returns ctx.Err().
 func Decode(ctx context.Context, raw []byte) (*Volume, error) {
-	v, err := decode(ctx, raw)
+	return decodeWith(ctx, raw, defaultLimits())
+}
+
+// decodeWith is Decode under the given budgets.
+func decodeWith(ctx context.Context, raw []byte, l limits) (*Volume, error) {
+	v, err := decodeBudget(ctx, raw, newBudget(l))
 	if err != nil {
 		if ctxErr := ctx.Err(); ctxErr != nil {
 			return nil, ctxErr
@@ -45,8 +47,9 @@ func Decode(ctx context.Context, raw []byte) (*Volume, error) {
 	return v, nil
 }
 
-func decode(ctx context.Context, raw []byte) (*Volume, error) {
-	data, err := inflate(raw)
+// decodeBudget decodes raw, charging every inflated byte and decoded gate to b.
+func decodeBudget(ctx context.Context, raw []byte, b *budget) (*Volume, error) {
+	data, err := inflate(raw, b)
 	if err != nil {
 		return nil, err
 	}
@@ -62,11 +65,11 @@ func decode(ctx context.Context, raw []byte) (*Volume, error) {
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		buf, err := decompressRecord(rec)
+		buf, err := decompressRecord(rec, b)
 		if err != nil {
 			return nil, err
 		}
-		parsed, err := parseMessages(buf)
+		parsed, err := parseMessages(buf, b)
 		if err != nil {
 			return nil, err
 		}
@@ -76,8 +79,9 @@ func decode(ctx context.Context, raw []byte) (*Volume, error) {
 	return assemble(radials, pattern)
 }
 
-// inflate gunzips raw when it is gzip, else returns it unchanged.
-func inflate(raw []byte) ([]byte, error) {
+// inflate gunzips raw when it is gzip, else returns it unchanged. The output
+// is charged to b.
+func inflate(raw []byte, b *budget) ([]byte, error) {
 	if !bytes.HasPrefix(raw, []byte(gzipMagic)) {
 		return raw, nil
 	}
@@ -85,12 +89,18 @@ func inflate(raw []byte) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	out, err := io.ReadAll(io.LimitReader(zr, maxGzipBytes+1))
+	return readCharged(zr, b)
+}
+
+// readCharged reads r to its end, never holding more than the budget has
+// left, and charges what it read.
+func readCharged(r io.Reader, b *budget) ([]byte, error) {
+	out, err := io.ReadAll(io.LimitReader(r, b.inflatedLeft()+1))
 	if err != nil {
 		return nil, err
 	}
-	if len(out) > maxGzipBytes {
-		return nil, errors.New("gzip payload too large")
+	if err := b.chargeInflated(len(out)); err != nil {
+		return nil, err
 	}
 	return out, nil
 }
@@ -122,14 +132,11 @@ func splitRecords(data []byte) ([][]byte, error) {
 	return recs, nil
 }
 
-// decompressRecord inflates one LDM record's bzip2 stream.
-func decompressRecord(rec []byte) ([]byte, error) {
-	out, err := io.ReadAll(io.LimitReader(bzip2.NewReader(bytes.NewReader(rec)), maxRecordBytes+1))
+// decompressRecord inflates one LDM record's bzip2 stream, charging b.
+func decompressRecord(rec []byte, b *budget) ([]byte, error) {
+	out, err := readCharged(bzip2.NewReader(bytes.NewReader(rec)), b)
 	if err != nil {
 		return nil, fmt.Errorf("bunzip record: %w", err)
-	}
-	if len(out) > maxRecordBytes {
-		return nil, errors.New("record too large")
 	}
 	return out, nil
 }

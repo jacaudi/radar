@@ -11,6 +11,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"testing"
 	"time"
@@ -291,10 +292,11 @@ func TestDecodeHonoursCancelledContext(t *testing.T) {
 	}
 }
 
-// head returns the volume header and the first n LDM records of raw.
+// head returns the volume header and the first n LDM records of raw, the last
+// with a negated length as a volume's final record has.
 func head(tb testing.TB, raw []byte, n int) []byte {
 	tb.Helper()
-	data, err := inflate(raw)
+	data, err := inflate(raw, newBudget(defaultLimits()))
 	if err != nil {
 		tb.Fatal(err)
 	}
@@ -303,8 +305,12 @@ func head(tb testing.TB, raw []byte, n int) []byte {
 		tb.Fatal(err)
 	}
 	out := slices.Clone(data[:volumeHeaderLen])
-	for _, rec := range recs[:n] {
-		out = binary.BigEndian.AppendUint32(out, uint32(len(rec)))
+	for i, rec := range recs[:n] {
+		size := uint32(len(rec))
+		if i == n-1 {
+			size = -size
+		}
+		out = binary.BigEndian.AppendUint32(out, size)
 		out = append(out, rec...)
 	}
 	return out
@@ -313,7 +319,8 @@ func head(tb testing.TB, raw []byte, n int) []byte {
 func FuzzDecode(f *testing.F) {
 	// The head (volume header, metadata record and first radial record) of
 	// each fixture: whole fixtures cost seconds per exec under coverage
-	// instrumentation, so a 30 s run would mutate almost nothing.
+	// instrumentation, so a 30 s run would mutate almost nothing. head
+	// negates the last length, so the seeds reach the final-record framing.
 	for _, name := range []string{"smoke_l2.bin", "l2_progress.bin", "l2_storm.bin", "KATX_test.ar2v.gz"} {
 		f.Add(head(f, readFixture(f, name), 2))
 	}
@@ -324,10 +331,11 @@ func FuzzDecode(f *testing.F) {
 
 // FuzzParseMessages mutates decompressed message streams directly: bzip2's
 // checksums make mutated compressed records fail before any message parsing,
-// so FuzzDecode alone barely reaches it.
+// so FuzzDecode alone barely reaches it. Seeds are the start of each of the
+// first two records, and the first Message 5 of the metadata record.
 func FuzzParseMessages(f *testing.F) {
 	for _, name := range []string{"smoke_l2.bin", "l2_progress.bin", "KATX_test.ar2v.gz"} {
-		data, err := inflate(readFixture(f, name))
+		data, err := inflate(readFixture(f, name), newBudget(defaultLimits()))
 		if err != nil {
 			f.Fatal(err)
 		}
@@ -335,15 +343,111 @@ func FuzzParseMessages(f *testing.F) {
 		if err != nil {
 			f.Fatal(err)
 		}
-		for _, rec := range recs[:2] {
-			buf, err := decompressRecord(rec)
+		for i, rec := range recs[:2] {
+			buf, err := decompressRecord(rec, newBudget(defaultLimits()))
 			if err != nil {
 				f.Fatal(err)
 			}
 			f.Add(buf[:min(len(buf), 16<<10)])
+			if i == 0 {
+				tail := buf[firstMessage5(f, buf):]
+				f.Add(tail[:min(len(tail), 3*legacyMsgLen)])
+			}
 		}
 	}
 	f.Fuzz(func(t *testing.T, buf []byte) {
-		_, _ = parseMessages(buf)
+		_, _ = parseMessages(buf, newBudget(limits{inflated: 1 << 20, gates: 1 << 22}))
 	})
+}
+
+// firstMessage5 returns the offset of the first Message 5 in the metadata record.
+func firstMessage5(tb testing.TB, buf []byte) int {
+	tb.Helper()
+	for off := 0; off+ctmLen+msgHeaderLen <= len(buf); off += legacyMsgLen {
+		if buf[off+ctmLen+3] == typeMessage5 {
+			return off
+		}
+	}
+	tb.Fatal("no Message 5 in the metadata record")
+	return 0
+}
+
+// hostileArchive is a valid volume header followed by n copies of the
+// testdata record: 1000 Message 31s of 60 000 bytes whose REF, VEL and RHO
+// blocks overlap one gate run, so ~39 KB of input inflates to ~60 MB of
+// bytes and 180 M decoded gates. testdata/gen_hostile.py writes it.
+func hostileArchive(tb testing.TB, n int) []byte {
+	tb.Helper()
+	rec, err := os.ReadFile(filepath.Join("testdata", "hostile_record.bz2"))
+	if err != nil {
+		tb.Fatal(err)
+	}
+	out := slices.Clone(readFixture(tb, "smoke_l2.bin")[:volumeHeaderLen])
+	for range n {
+		out = binary.BigEndian.AppendUint32(out, uint32(len(rec)))
+		out = append(out, rec...)
+	}
+	return out
+}
+
+func TestHostileRecordsHitTheBudget(t *testing.T) {
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
+	_, err := Decode(t.Context(), hostileArchive(t, 20))
+	runtime.ReadMemStats(&after)
+	var se *scan.Error
+	if !errors.As(err, &se) || se.Code != scan.DecodeFailed || se.Detail != "could not read Level II volume" {
+		t.Fatalf("error = %v, want decode_failed", err)
+	}
+	// Without a budget this input decodes ~15 GB; the cap is 512 MiB of
+	// gates plus one record and read buffers.
+	if got := after.TotalAlloc - before.TotalAlloc; got > 1<<30 {
+		t.Errorf("hostile decode allocated %d MiB, want under 1024", got>>20)
+	}
+}
+
+func TestBudgetsAreEnforced(t *testing.T) {
+	for name, tc := range map[string]struct {
+		raw []byte
+		lim limits
+	}{
+		"inflated_records": {hostileArchive(t, 3), limits{inflated: 100 << 20, gates: math.MaxInt64}},
+		"gates":            {hostileArchive(t, 1), limits{inflated: math.MaxInt64, gates: 1 << 20}},
+		"gunzip":           {gzipOf(t, make([]byte, 2<<20)), limits{inflated: 1 << 20, gates: math.MaxInt64}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var se *scan.Error
+			if _, err := decodeWith(t.Context(), tc.raw, tc.lim); !errors.As(err, &se) || se.Code != scan.DecodeFailed {
+				t.Fatalf("error = %v, want decode_failed", err)
+			}
+		})
+	}
+}
+
+func TestRealFixturesFitTheBudgets(t *testing.T) {
+	for _, name := range []string{"KATX_test.ar2v.gz", "l2_storm.bin", "l2_progress.bin", "smoke_l2.bin"} {
+		dl := defaultLimits()
+		b := newBudget(dl)
+		if _, err := decodeBudget(t.Context(), readFixture(t, name), b); err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		t.Logf("%s: inflated %d MiB of %d, gates %d M of %d", name,
+			b.inflated.Load()>>20, dl.inflated>>20, b.gates.Load()>>20, dl.gates>>20)
+		if b.inflated.Load()*2 > dl.inflated || b.gates.Load()*2 > dl.gates {
+			t.Errorf("%s uses over half a budget", name)
+		}
+	}
+}
+
+func gzipOf(tb testing.TB, b []byte) []byte {
+	tb.Helper()
+	var buf bytes.Buffer
+	zw := gzip.NewWriter(&buf)
+	if _, err := zw.Write(b); err != nil {
+		tb.Fatal(err)
+	}
+	if err := zw.Close(); err != nil {
+		tb.Fatal(err)
+	}
+	return buf.Bytes()
 }

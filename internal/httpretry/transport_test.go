@@ -534,3 +534,45 @@ func TestRoundTrip_NoBodyIsNotBuffered(t *testing.T) {
 		t.Errorf("base transport saw body %T, want http.NoBody untouched", seen)
 	}
 }
+
+// closedErrBody is an empty body whose Read fails once it has been closed.
+type closedErrBody struct{ closed bool }
+
+func (b *closedErrBody) Read([]byte) (int, error) {
+	if b.closed {
+		return 0, errors.New("read after close")
+	}
+	return 0, io.EOF
+}
+
+func (b *closedErrBody) Close() error { b.closed = true; return nil }
+
+// bodyReadingTransport reads the request body, as a real base transport does.
+type bodyReadingTransport struct{}
+
+func (bodyReadingTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	if req.Body != nil {
+		if _, err := io.ReadAll(req.Body); err != nil {
+			return nil, err
+		}
+	}
+	return &http.Response{
+		StatusCode: http.StatusOK,
+		Body:       http.NoBody,
+		Header:     make(http.Header),
+		Request:    req,
+	}, nil
+}
+
+func TestEmptyNonNoBodyIsReplayed(t *testing.T) {
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, "http://example.test/x", http.NoBody)
+	if err != nil {
+		t.Fatalf("NewRequest: %v", err)
+	}
+	req.Body = &closedErrBody{}
+	resp, err := fast(bodyReadingTransport{}).RoundTrip(req)
+	if err != nil {
+		t.Fatalf("RoundTrip with an empty, present body: %v", err)
+	}
+	_ = resp.Body.Close()
+}

@@ -140,7 +140,7 @@ func (t *Transport) attempt(base http.RoundTripper, req *http.Request, bodyBytes
 		attemptCtx, cancel = context.WithTimeout(req.Context(), t.PerAttemptTimeout)
 		attemptReq = req.WithContext(attemptCtx)
 	}
-	if len(bodyBytes) != 0 {
+	if bodyBytes != nil { //nolint:tricorder // emptyslice: nil means "no body" (bufferBody contract); an empty buffered body must still be replayed
 		attemptReq.Body = io.NopCloser(bytes.NewReader(bodyBytes))
 	}
 	resp, err := base.RoundTrip(attemptReq)
@@ -277,7 +277,9 @@ func backoffFor(attempt int, initial, maxBackoff time.Duration, resp *http.Respo
 // bufferBody reads and closes the request body so it can be replayed on each
 // attempt. A request with no body — nil or http.NoBody — yields nil and is
 // left untouched: replacing http.NoBody with a reader would hide from
-// net/http that the request is replayable.
+// net/http that the request is replayable. A present but empty body yields a
+// non-nil empty slice, so callers must test the result against nil, not
+// len: the original body is already closed and must be replaced on replay.
 func bufferBody(req *http.Request) ([]byte, error) {
 	if req.Body == nil || req.Body == http.NoBody {
 		return nil, nil

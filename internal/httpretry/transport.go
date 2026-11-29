@@ -15,7 +15,8 @@ import (
 
 // Transport wraps a base http.RoundTripper with bounded retry-with-backoff
 // for transient failures. Retries are GET-safe. How many attempts a response
-// gets comes from attemptsFor, keyed on status alone: a network error, 500,
+// gets comes from attemptsFor unless Attempts is set, in which case Attempts
+// decides. attemptsFor is keyed on status alone: a network error, 500,
 // 408 and 429 get four attempts, 503 gets two, and everything else (every
 // success, 502, 504, 501, 505 and the rest) gets one and is returned
 // immediately. The one network error that is not retried is a server

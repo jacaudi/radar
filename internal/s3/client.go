@@ -49,6 +49,32 @@ func (e *ResponseError) Error() string {
 	return fmt.Sprintf("s3 responded %d %s", e.Status, e.Code)
 }
 
+// TransportError is a request that failed before S3 answered. The underlying
+// error is dropped on purpose: net/http and the resolver embed the bucket host
+// and the key in their text, and this error is logged by cmd/radar.
+type TransportError struct {
+	Timeout bool
+}
+
+// Error describes the failure without naming where it happened.
+func (e *TransportError) Error() string {
+	if e.Timeout {
+		return "s3 transport timeout"
+	}
+	return "s3 transport error"
+}
+
+// sanitize turns a transport error into one that carries no location. A
+// cancelled or expired ctx is returned as ctx.Err() so errors.Is still finds
+// context.Canceled and context.DeadlineExceeded.
+func sanitize(ctx context.Context, err error) error {
+	if cerr := ctx.Err(); cerr != nil {
+		return cerr
+	}
+	var ne net.Error
+	return &TransportError{Timeout: errors.As(err, &ne) && ne.Timeout()}
+}
+
 // New returns a client for bucket in region at
 // https://{bucket}.s3.{region}.amazonaws.com.
 func New(bucket, region string, opts ...Option) *Client {
@@ -126,17 +152,17 @@ func (c *Client) Get(ctx context.Context, key string) ([]byte, error) {
 func (c *Client) fetch(ctx context.Context, path string, query url.Values, limit int64) ([]byte, error) {
 	u, err := url.Parse(c.base)
 	if err != nil {
-		return nil, err
+		return nil, &TransportError{}
 	}
 	u.Path = path
 	u.RawQuery = query.Encode()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), http.NoBody)
 	if err != nil {
-		return nil, err
+		return nil, &TransportError{}
 	}
 	resp, err := c.http.Do(req)
 	if err != nil {
-		return nil, err
+		return nil, sanitize(ctx, err)
 	}
 	defer resp.Body.Close() //nolint:errcheck // read-only body
 	if resp.StatusCode != http.StatusOK {
@@ -149,7 +175,7 @@ func (c *Client) fetch(ctx context.Context, path string, query url.Values, limit
 	}
 	b, err := io.ReadAll(io.LimitReader(resp.Body, limit+1))
 	if err != nil {
-		return nil, err
+		return nil, sanitize(ctx, err)
 	}
 	if int64(len(b)) > limit {
 		return nil, errors.New("s3 response exceeds the size limit")

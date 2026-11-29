@@ -1,8 +1,10 @@
 package s3
 
 import (
+	"context"
 	"errors"
 	"fmt"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -116,5 +118,39 @@ func TestGetReturnsBody(t *testing.T) {
 	b, err := c.Get(t.Context(), testKey)
 	if err != nil || string(b) != "payload" {
 		t.Fatalf("Get = %q, %v", b, err)
+	}
+}
+
+func TestNetworkFailureCauseHasNoLocation(t *testing.T) {
+	ln, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	host := ln.Addr().String()
+	_ = ln.Close()
+	c := New(testBucket, "us-east-1", WithBaseURL("http://"+host))
+	_, err = c.Get(t.Context(), testKey)
+	if err == nil {
+		t.Fatal("Get: want error")
+	}
+	for e := err; e != nil; e = errors.Unwrap(e) {
+		msg := e.Error() //nolint:tricorder // errstrcmp: the message text is the contract under test (no location in the cause chain)
+		for _, secret := range []string{host, testBucket, "us-east-1", testKey, "KTLX"} {
+			if strings.Contains(msg, secret) {
+				t.Errorf("%T leaks %q: %q", e, secret, msg)
+			}
+		}
+	}
+	if _, ok := errors.AsType[*TransportError](err); !ok {
+		t.Errorf("err = %v, want a *TransportError cause", err)
+	}
+}
+
+func TestContextCancellationStaysDetectable(t *testing.T) {
+	c := newTestClient(t, http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if _, err := c.Get(ctx, testKey); !errors.Is(err, context.Canceled) {
+		t.Errorf("err = %v, want context.Canceled in the chain", err)
 	}
 }

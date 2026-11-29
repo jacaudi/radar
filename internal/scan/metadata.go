@@ -2,6 +2,7 @@ package scan
 
 import (
 	"encoding/json"
+	"fmt"
 	"slices"
 	"time"
 )
@@ -50,13 +51,14 @@ func NewMetadata(d *DecodedScan, format string, bbox []float64, dataAgeSeconds f
 	}
 }
 
-// Header is the compact single-line JSON for the X-Radar-Metadata header.
-func (m Metadata) Header() string {
+// Header is the compact single-line JSON for the X-Radar-Metadata header. It
+// returns an error when a field cannot be encoded, which for this struct means
+// a NaN or infinite float; there is no fallback value, because a blank or
+// partial header would be served as if it were the scan's metadata.
+func (m Metadata) Header() (string, error) {
 	b, err := json.Marshal(m)
 	if err != nil {
-		// Unreachable: every field is a string, number, bool or []float64.
-		// NaN or Inf in a float would land here, so fail visibly, not blank.
-		return "{}"
+		return "", fmt.Errorf("scan: encode metadata header: %w", err)
 	}
-	return string(b)
+	return string(b), nil
 }

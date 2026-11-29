@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"math"
 	"os"
 	"reflect"
 	"strings"
@@ -66,7 +67,10 @@ func TestMetadataHeaderJSONEqualsContract(t *testing.T) {
 		ElevationDeg: 0.5, VCP: 212, BBox: []float64{-99.1, 34.0, -95.4, 36.6},
 		DataAgeSeconds: 143.25, Complete: true, ServiceVersion: "1.4.0",
 	}
-	header := m.Header()
+	header, err := m.Header()
+	if err != nil {
+		t.Fatal(err)
+	}
 	if strings.ContainsAny(header, "\n ") {
 		t.Errorf("header is not compact: %q", header)
 	}
@@ -88,7 +92,11 @@ func TestMetadataHeaderJSONEqualsContract(t *testing.T) {
 func TestMetadataBBoxNullWhenAbsent(t *testing.T) {
 	m := Metadata{ScanTime: Timestamp(when)}
 	var got map[string]any
-	if err := json.Unmarshal([]byte(m.Header()), &got); err != nil {
+	header, err := m.Header()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal([]byte(header), &got); err != nil {
 		t.Fatal(err)
 	}
 	if v, ok := got["bbox"]; !ok || v != nil {
@@ -106,7 +114,11 @@ func TestMetadataFromScanCarriesBothSiteForms(t *testing.T) {
 		t.Errorf("unexpected metadata %+v", m)
 	}
 	var got map[string]any
-	if err := json.Unmarshal([]byte(m.Header()), &got); err != nil {
+	header, err := m.Header()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal([]byte(header), &got); err != nil {
 		t.Fatal(err)
 	}
 	if got["scan_time"] != "2026-09-18T14:32:07Z" || got["data_age_seconds"] != 74.25 || got["vcp"] != float64(35) {
@@ -230,5 +242,23 @@ func TestScanRefFields(t *testing.T) {
 	ref := Ref{Source: "l3", Site: tlx(t), Locator: []string{"k"}, Fallback: "rotation"}
 	if ref.Site.ICAO != "KTLX" || ref.Fallback != "rotation" {
 		t.Errorf("%+v", ref)
+	}
+}
+
+func TestHeaderReportsNonFiniteFloat(t *testing.T) {
+	for name, m := range map[string]Metadata{
+		"nan_elevation": {ElevationDeg: math.NaN()},
+		"inf_data_age":  {DataAgeSeconds: math.Inf(1)},
+		"nan_in_bbox":   {BBox: []float64{math.NaN(), 0, 1, 1}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			header, err := m.Header()
+			if err == nil {
+				t.Fatalf("Header() = %q, nil; want an error", header)
+			}
+			if header != "" {
+				t.Errorf("header = %q alongside an error, want empty", header)
+			}
+		})
 	}
 }

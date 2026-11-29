@@ -11,7 +11,7 @@ import (
 // (service/tests/test_metadata_contract.py asserts to_dict() still produces
 // it); this asserts the Go decoder still reads every field Go knows.
 func TestMetadataDecoder_MatchesTheCommittedFixture(t *testing.T) {
-	raw, err := os.ReadFile("../service/tests/fixtures/metadata_envelope.json")
+	raw, err := os.ReadFile("../testdata/fixtures/metadata_envelope.json")
 	if err != nil {
 		t.Fatalf("read fixture: %v", err)
 	}

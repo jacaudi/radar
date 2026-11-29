@@ -1,6 +1,9 @@
 package geo
 
-import "testing"
+import (
+	"math"
+	"testing"
+)
 
 func steps(n int, start, step float64) []float64 {
 	az := make([]float64, n)
@@ -32,5 +35,44 @@ func TestSpans360(t *testing.T) {
 				t.Errorf("Spans360 = %v, want %v", got, tc.want)
 			}
 		})
+	}
+}
+
+func TestAzimuthEdgesWrap(t *testing.T) {
+	got := AzimuthEdges([]float64{359.5, 0.5})
+	want := []float64{359, 0, 1}
+	if len(got) != len(want) {
+		t.Fatalf("len = %d, want %d", len(got), len(want))
+	}
+	for i := range want {
+		d := math.Mod(math.Abs(got[i]-want[i]), 360)
+		if d > 180 {
+			d = 360 - d
+		}
+		if d > 1e-9 {
+			t.Errorf("edge %d = %v, want %v (mod 360)", i, got[i], want[i])
+		}
+	}
+}
+
+func TestRangeEdgesClampsAtZero(t *testing.T) {
+	got := RangeEdges([]float64{1, 3, 5})
+	want := []float64{0, 2, 4, 6}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Errorf("edge %d = %v, want %v", i, got[i], want[i])
+		}
+	}
+}
+
+func TestElevationEdgesClamp(t *testing.T) {
+	got := ElevationEdges([]float64{0.1, 0.5, 179.9, 180})
+	for i, e := range got {
+		if e < 0 || e > 180 {
+			t.Errorf("edge %d = %v outside [0, 180]", i, e)
+		}
+	}
+	if got[0] != 0 {
+		t.Errorf("edge 0 = %v, want 0 (0.1 - 0.2 clamps)", got[0])
 	}
 }

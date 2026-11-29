@@ -1,6 +1,10 @@
 package geo
 
-import "math"
+import (
+	"math"
+	"math/cmplx"
+	"slices"
+)
 
 // spans360Delta is the gap, in degrees, tolerated at a sweep's edges before it
 // stops counting as a full circle (Py-ART's DELTA).
@@ -39,3 +43,81 @@ func Spans360(az []float64) bool {
 }
 
 func deg2rad(d float64) float64 { return d * math.Pi / 180 }
+
+func rad2deg(r float64) float64 { return r * 180 / math.Pi }
+
+// extrapolatedEdges returns Py-ART's n+1 edges from n centres: midpoints
+// inside, and the first and last extrapolated half a step outward. A single
+// centre is returned as is, as Py-ART skips interpolating then.
+func extrapolatedEdges(v []float64) []float64 {
+	n := len(v)
+	if n < 2 {
+		return slices.Clone(v)
+	}
+	e := make([]float64, n+1)
+	for i := 1; i < n; i++ {
+		e[i] = (v[i-1] + v[i]) / 2
+	}
+	e[0] = v[0] - (v[1]-v[0])/2
+	e[n] = v[n-1] - (v[n-2]-v[n-1])/2
+	return e
+}
+
+// RangeEdges ports Py-ART _interpolate_range_edges: gate-edge ranges from
+// centres, never negative.
+func RangeEdges(v []float64) []float64 {
+	e := extrapolatedEdges(v)
+	for i := range e {
+		e[i] = max(e[i], 0)
+	}
+	return e
+}
+
+// ElevationEdges ports Py-ART _interpolate_elevation_edges: edge elevations
+// clamped to [0, 180].
+func ElevationEdges(v []float64) []float64 {
+	e := extrapolatedEdges(v)
+	for i := range e {
+		e[i] = min(max(e[i], 0), 180)
+	}
+	return e
+}
+
+// AzimuthEdges ports Py-ART _interpolate_azimuth_edges: edge azimuths in
+// [0, 360), interpolated on the unit circle so the 360/0 wrap is exact.
+func AzimuthEdges(v []float64) []float64 {
+	n := len(v)
+	if n < 2 {
+		return slices.Clone(v)
+	}
+	unit := func(a float64) complex128 {
+		s, c := math.Sincos(deg2rad(a))
+		return complex(c, s)
+	}
+	angle := func(z complex128) float64 { return rad2deg(math.Atan2(imag(z), real(z))) }
+	// half is half the angle between two unit vectors, in degrees.
+	half := func(a, b complex128) float64 {
+		return rad2deg(math.Acos(min(real(a*cmplx.Conj(b)), 1)) / 2)
+	}
+	e := make([]float64, n+1)
+	for i := 1; i < n; i++ {
+		e[i] = angle(unit(v[i]) + unit(v[i-1]))
+	}
+	e[0] = pyMod(angle(unit(v[0]))-half(unit(v[0]), unit(v[1])), 360)
+	e[n] = pyMod(angle(unit(v[n-1]))+half(unit(v[n-1]), unit(v[n-2])), 360)
+	for i := range e {
+		if e[i] < 0 {
+			e[i] += 360
+		}
+	}
+	return e
+}
+
+// pyMod is Python's %: the result takes the divisor's sign.
+func pyMod(a, b float64) float64 {
+	m := math.Mod(a, b)
+	if m < 0 {
+		m += b
+	}
+	return m
+}

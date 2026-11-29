@@ -16,7 +16,11 @@ const (
 	maxGates         = 512 << 20 / 4
 )
 
-var errBudget = errors.New("decode budget exceeded")
+// One sentinel per budget, so a failure names the cap it hit.
+var (
+	errInflatedBudget = errors.New("inflated-bytes budget exceeded")
+	errGateBudget     = errors.New("gate budget exceeded")
+)
 
 // limits are the caps a decode is held to.
 type limits struct {
@@ -44,7 +48,7 @@ func (b *budget) inflatedLeft() int64 { return max(b.limits.inflated-b.inflated.
 // chargeInflated records n inflated bytes.
 func (b *budget) chargeInflated(n int) error {
 	if b.inflated.Add(int64(n)) > b.limits.inflated {
-		return errBudget
+		return errInflatedBudget
 	}
 	return nil
 }
@@ -52,7 +56,7 @@ func (b *budget) chargeInflated(n int) error {
 // chargeGates records n decoded gates, before they are allocated.
 func (b *budget) chargeGates(n int) error {
 	if b.gates.Add(int64(n)) > b.limits.gates {
-		return errBudget
+		return errGateBudget
 	}
 	return nil
 }

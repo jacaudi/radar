@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"math"
 	"slices"
 
 	"github.com/jacaudi/radar/internal/scan"
@@ -93,9 +94,15 @@ func inflate(raw []byte, b *budget) ([]byte, error) {
 }
 
 // readCharged reads r to its end, never holding more than the budget has
-// left, and charges what it read.
+// left, and charges what it read. It reads one byte past what is left so
+// that exceeding the budget is seen; the limit saturates rather than
+// overflowing when nothing is capped.
 func readCharged(r io.Reader, b *budget) ([]byte, error) {
-	out, err := io.ReadAll(io.LimitReader(r, b.inflatedLeft()+1))
+	limit := b.inflatedLeft()
+	if limit < math.MaxInt64 {
+		limit++
+	}
+	out, err := io.ReadAll(io.LimitReader(r, limit))
 	if err != nil {
 		return nil, err
 	}

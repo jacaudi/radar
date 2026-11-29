@@ -408,17 +408,25 @@ func TestHostileRecordsHitTheBudget(t *testing.T) {
 
 func TestBudgetsAreEnforced(t *testing.T) {
 	for name, tc := range map[string]struct {
-		raw []byte
-		lim limits
+		raw  []byte
+		lim  limits
+		want error
 	}{
-		"inflated_records": {hostileArchive(t, 3), limits{inflated: 100 << 20, gates: math.MaxInt64}},
-		"gates":            {hostileArchive(t, 1), limits{inflated: math.MaxInt64, gates: 1 << 20}},
-		"gunzip":           {gzipOf(t, make([]byte, 2<<20)), limits{inflated: 1 << 20, gates: math.MaxInt64}},
+		// Each record inflates to ~60 MB, so the first one trips 50 MiB
+		// before any gates are decoded.
+		"inflated_records": {hostileArchive(t, 3), limits{inflated: 50 << 20, gates: 1 << 30}, errInflatedBudget},
+		// An unlimited inflated budget must still let the record through.
+		"gates":  {hostileArchive(t, 1), limits{inflated: math.MaxInt64, gates: 1 << 20}, errGateBudget},
+		"gunzip": {gzipOf(t, make([]byte, 2<<20)), limits{inflated: 1 << 20, gates: math.MaxInt64}, errInflatedBudget},
 	} {
 		t.Run(name, func(t *testing.T) {
+			_, err := decodeWith(t.Context(), tc.raw, tc.lim)
 			var se *scan.Error
-			if _, err := decodeWith(t.Context(), tc.raw, tc.lim); !errors.As(err, &se) || se.Code != scan.DecodeFailed {
+			if !errors.As(err, &se) || se.Code != scan.DecodeFailed {
 				t.Fatalf("error = %v, want decode_failed", err)
+			}
+			if !errors.Is(err, tc.want) {
+				t.Fatalf("cause = %v, want %v", se.Err, tc.want)
 			}
 		})
 	}

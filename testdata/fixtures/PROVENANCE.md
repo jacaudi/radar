@@ -67,3 +67,131 @@ production, confirming the note in `renderers/geojson.py`.
 |------------------------------|--------------:|---------:|
 | L2 KATX (base_reflectivity) |  3,881,151 B  |       13 |
 | L3 TLX N0B                  | 11,918,580 B  |        7 |
+
+## l2_storm.bin
+
+NEXRAD Level II, site KIND, volume 20261129-210704, complete
+(73 chunks, 11238949 bytes), concatenated in chunk order as
+`Level2Source.download` does. Chosen by `tools/reference/capture_fixtures.py storm`:
+the site with the most unmasked gates >= 30 dBZ (125834) in its newest complete
+volume, after the 230 km clip and the default clutter filter, out of
+157 sites with a complete volume.
+
+    fetched: 2026-11-29T21:31:59Z
+    source keys:
+            s3://unidata-nexrad-level2-chunks/KIND/372/20261129-210704-001-S
+            s3://unidata-nexrad-level2-chunks/KIND/372/20261129-210704-002-I
+            s3://unidata-nexrad-level2-chunks/KIND/372/20261129-210704-003-I
+            s3://unidata-nexrad-level2-chunks/KIND/372/20261129-210704-004-I
+            s3://unidata-nexrad-level2-chunks/KIND/372/20261129-210704-005-I
+            s3://unidata-nexrad-level2-chunks/KIND/372/20261129-210704-006-I
+            s3://unidata-nexrad-level2-chunks/KIND/372/20261129-210704-007-I
+            s3://unidata-nexrad-level2-chunks/KIND/372/20261129-210704-008-I
+            s3://unidata-nexrad-level2-chunks/KIND/372/20261129-210704-009-I
+            s3://unidata-nexrad-level2-chunks/KIND/372/20261129-210704-010-I
+            s3://unidata-nexrad-level2-chunks/KIND/372/20261129-210704-011-I
+            s3://unidata-nexrad-level2-chunks/KIND/372/20261129-210704-012-I
+            s3://unidata-nexrad-level2-chunks/KIND/372/20261129-210704-013-I
+            s3://unidata-nexrad-level2-chunks/KIND/372/20261129-210704-014-I
+            s3://unidata-nexrad-level2-chunks/KIND/372/20261129-210704-015-I
+            s3://unidata-nexrad-level2-chunks/KIND/372/20261129-210704-016-I
+            s3://unidata-nexrad-level2-chunks/KIND/372/20261129-210704-017-I
+            s3://unidata-nexrad-level2-chunks/KIND/372/20261129-210704-018-I
+            s3://unidata-nexrad-level2-chunks/KIND/372/20261129-210704-019-I
+            s3://unidata-nexrad-level2-chunks/KIND/372/20261129-210704-020-I
+            s3://unidata-nexrad-level2-chunks/KIND/372/20261129-210704-021-I
+            s3://unidata-nexrad-level2-chunks/KIND/372/20261129-210704-022-I
+            s3://unidata-nexrad-level2-chunks/KIND/372/20261129-210704-023-I
+            s3://unidata-nexrad-level2-chunks/KIND/372/20261129-210704-024-I
+            s3://unidata-nexrad-level2-chunks/KIND/372/20261129-210704-025-I
+            s3://unidata-nexrad-level2-chunks/KIND/372/20261129-210704-026-I
+            s3://unidata-nexrad-level2-chunks/KIND/372/20261129-210704-027-I
+            s3://unidata-nexrad-level2-chunks/KIND/372/20261129-210704-028-I
+            s3://unidata-nexrad-level2-chunks/KIND/372/20261129-210704-029-I
+            s3://unidata-nexrad-level2-chunks/KIND/372/20261129-210704-030-I
+            s3://unidata-nexrad-level2-chunks/KIND/372/20261129-210704-031-I
+            s3://unidata-nexrad-level2-chunks/KIND/372/20261129-210704-032-I
+            s3://unidata-nexrad-level2-chunks/KIND/372/20261129-210704-033-I
+            s3://unidata-nexrad-level2-chunks/KIND/372/20261129-210704-034-I
+            s3://unidata-nexrad-level2-chunks/KIND/372/20261129-210704-035-I
+            s3://unidata-nexrad-level2-chunks/KIND/372/20261129-210704-036-I
+            s3://unidata-nexrad-level2-chunks/KIND/372/20261129-210704-037-I
+            s3://unidata-nexrad-level2-chunks/KIND/372/20261129-210704-038-I
+            s3://unidata-nexrad-level2-chunks/KIND/372/20261129-210704-039-I
+            s3://unidata-nexrad-level2-chunks/KIND/372/20261129-210704-040-I
+            s3://unidata-nexrad-level2-chunks/KIND/372/20261129-210704-041-I
+            s3://unidata-nexrad-level2-chunks/KIND/372/20261129-210704-042-I
+            s3://unidata-nexrad-level2-chunks/KIND/372/20261129-210704-043-I
+            s3://unidata-nexrad-level2-chunks/KIND/372/20261129-210704-044-I
+            s3://unidata-nexrad-level2-chunks/KIND/372/20261129-210704-045-I
+            s3://unidata-nexrad-level2-chunks/KIND/372/20261129-210704-046-I
+            s3://unidata-nexrad-level2-chunks/KIND/372/20261129-210704-047-I
+            s3://unidata-nexrad-level2-chunks/KIND/372/20261129-210704-048-I
+            s3://unidata-nexrad-level2-chunks/KIND/372/20261129-210704-049-I
+            s3://unidata-nexrad-level2-chunks/KIND/372/20261129-210704-050-I
+            s3://unidata-nexrad-level2-chunks/KIND/372/20261129-210704-051-I
+            s3://unidata-nexrad-level2-chunks/KIND/372/20261129-210704-052-I
+            s3://unidata-nexrad-level2-chunks/KIND/372/20261129-210704-053-I
+            s3://unidata-nexrad-level2-chunks/KIND/372/20261129-210704-054-I
+            s3://unidata-nexrad-level2-chunks/KIND/372/20261129-210704-055-I
+            s3://unidata-nexrad-level2-chunks/KIND/372/20261129-210704-056-I
+            s3://unidata-nexrad-level2-chunks/KIND/372/20261129-210704-057-I
+            s3://unidata-nexrad-level2-chunks/KIND/372/20261129-210704-058-I
+            s3://unidata-nexrad-level2-chunks/KIND/372/20261129-210704-059-I
+            s3://unidata-nexrad-level2-chunks/KIND/372/20261129-210704-060-I
+            s3://unidata-nexrad-level2-chunks/KIND/372/20261129-210704-061-I
+            s3://unidata-nexrad-level2-chunks/KIND/372/20261129-210704-062-I
+            s3://unidata-nexrad-level2-chunks/KIND/372/20261129-210704-063-I
+            s3://unidata-nexrad-level2-chunks/KIND/372/20261129-210704-064-I
+            s3://unidata-nexrad-level2-chunks/KIND/372/20261129-210704-065-I
+            s3://unidata-nexrad-level2-chunks/KIND/372/20261129-210704-066-I
+            s3://unidata-nexrad-level2-chunks/KIND/372/20261129-210704-067-I
+            s3://unidata-nexrad-level2-chunks/KIND/372/20261129-210704-068-I
+            s3://unidata-nexrad-level2-chunks/KIND/372/20261129-210704-069-I
+            s3://unidata-nexrad-level2-chunks/KIND/372/20261129-210704-070-I
+            s3://unidata-nexrad-level2-chunks/KIND/372/20261129-210704-071-I
+            s3://unidata-nexrad-level2-chunks/KIND/372/20261129-210704-072-I
+            s3://unidata-nexrad-level2-chunks/KIND/372/20261129-210704-073-E
+
+The source keys are dead within hours (ring buffer); verify by sha256:
+
+    sha256: e8d99fedc7c821421d0ca727659e31ed2bb87fc22c21f0c73214748ec660c67c
+
+NOAA public-domain data.
+
+## l2_progress.bin
+
+NEXRAD Level II, site KIND, volume 20261129-213144: only the first
+5 chunks (the `-S` chunk plus four `-I`), the shape an in-progress
+volume has 20-25 s after it starts (the volume had 39 chunks in all).
+Produced by `tools/reference/capture_fixtures.py progress --site KIND`.
+
+    fetched: 2026-11-29T21:34:44Z
+    source keys:
+            s3://unidata-nexrad-level2-chunks/KIND/376/20261129-213144-001-S
+            s3://unidata-nexrad-level2-chunks/KIND/376/20261129-213144-002-I
+            s3://unidata-nexrad-level2-chunks/KIND/376/20261129-213144-003-I
+            s3://unidata-nexrad-level2-chunks/KIND/376/20261129-213144-004-I
+            s3://unidata-nexrad-level2-chunks/KIND/376/20261129-213144-005-I
+
+    sha256: a33e4b485b165ebff505c68bd77bc2abfeb0a4961bf659da22ff9192557e4e05
+
+NOAA public-domain data.
+
+## n0q_2022.nids
+
+NEXRAD Level III N0Q (1 km reflectivity, product code 94), site TLX, the
+2022 object kept in the bucket:
+
+    source: s3://unidata-nexrad-level3/TLX_N0Q_2022_09_08_13_26_57
+    fetched: 2026-11-29T21:34:49Z
+    sha256: 87141d6fa97a93710214fec7e97e9d7710b10c357c87fc0dcf2a8d926aba8b93
+
+NOAA public-domain data.
+
+## ../discovery/listing-20261129.json.gz
+
+The chunks bucket's full listing (every site's delimiter LIST plus a LIST of every
+populated slot), captured 2026-11-29 by `tools/reference/capture_listing.py` in
+about 18 minutes: 163 sites, 64,888 populated slots, 985,320 bytes (not trimmed).
+Format: see the script's docstring.

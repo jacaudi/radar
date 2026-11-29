@@ -1,0 +1,15 @@
+{
+  "source": "l3",
+  "product": "N0B",
+  "product_code": 153,
+  "fixed_angle": 0.5,
+  "nrays": 720,
+  "ngates": 1840,
+  "first_gate_m": 0.0,
+  "gate_spacing_m": 249.75,
+  "scan_time": "2026-07-20T16:30:55Z",
+  "vcp": 35,
+  "lat": 35.333,
+  "lon": -97.278,
+  "complete": true
+}

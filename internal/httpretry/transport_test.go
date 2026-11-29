@@ -576,3 +576,76 @@ func TestEmptyNonNoBodyIsReplayed(t *testing.T) {
 	}
 	_ = resp.Body.Close()
 }
+
+// With Attempts nil the transport keeps the design's §6.2 table: 500 gets 4
+// attempts and 503 gets 2, exactly as before the hook existed.
+func TestAttemptsNilKeepsDefaultTable(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		status int
+		want   int32
+	}{
+		{"500_gets_four", 500, 4},
+		{"503_gets_two", 503, 2},
+		{"404_gets_one", 404, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			stub := &fakeTransport{}
+			for range 4 {
+				stub.scripted = append(stub.scripted, roundTripResult{statusCode: tc.status})
+			}
+			tr := fast(stub)
+			if tr.Attempts != nil {
+				t.Fatal("fast() must leave Attempts nil")
+			}
+			resp, err := tr.RoundTrip(newRequest(t.Context(), t))
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			_ = resp.Body.Close()
+			if got := stub.calls.Load(); got != tc.want {
+				t.Errorf("calls = %d, want %d", got, tc.want)
+			}
+		})
+	}
+}
+
+// A non-nil Attempts replaces the table.
+func TestAttemptsOverridesTable(t *testing.T) {
+	stub := &fakeTransport{scripted: []roundTripResult{{statusCode: 404}, {statusCode: 404}, {statusCode: 200}}}
+	tr := fast(stub)
+	tr.Attempts = func(resp *http.Response, _ error) int {
+		if resp != nil && resp.StatusCode == 404 {
+			return 3
+		}
+		return 1
+	}
+	resp, err := tr.RoundTrip(newRequest(t.Context(), t))
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode != 200 || stub.calls.Load() != 3 {
+		t.Errorf("status %d after %d calls, want 200 after 3", resp.StatusCode, stub.calls.Load())
+	}
+}
+
+func TestIsSchemeMismatch(t *testing.T) {
+	plain := tls.RecordHeaderError{RecordHeader: [5]byte{'H', 'T', 'T', 'P', '/'}}
+	for _, tc := range []struct {
+		name string
+		err  error
+		want bool
+	}{
+		{"nil", nil, false},
+		{"network_error", errors.New("connection refused"), false},
+		{"http_answer_to_https", plain, true},
+		{"errschememismatch", http.ErrSchemeMismatch, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := IsSchemeMismatch(tc.err); got != tc.want {
+				t.Errorf("IsSchemeMismatch(%v) = %v, want %v", tc.err, got, tc.want)
+			}
+		})
+	}
+}

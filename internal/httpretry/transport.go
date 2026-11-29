@@ -51,6 +51,21 @@ type Transport struct {
 	// deadline to the entire round-trip including all retries, which
 	// defeats the retry loop when an individual attempt is slow.
 	PerAttemptTimeout time.Duration
+
+	// Attempts, if non-nil, replaces the status table: it returns the TOTAL
+	// attempts permitted for the (resp, err) just received, including the
+	// attempt that produced it (1 means do not retry). Nil keeps the table
+	// above unchanged.
+	Attempts func(*http.Response, error) int
+}
+
+// attemptsFor returns the attempt budget for (resp, err): the Attempts hook
+// when set, otherwise the package table.
+func (t *Transport) attemptsFor(resp *http.Response, err error) int {
+	if t.Attempts != nil {
+		return t.Attempts(resp, err)
+	}
+	return attemptsFor(resp, err)
 }
 
 // RoundTrip executes req with retry-on-transient-failure. The request body
@@ -100,7 +115,7 @@ func (t *Transport) RoundTrip(req *http.Request) (*http.Response, error) {
 		// The budget is read from the response that JUST arrived: after
 		// attempt n with response r, retry iff n < attemptsFor(r). A 503 at
 		// attempt >= 2 therefore always terminates.
-		isLast := attempt >= attemptsFor(resp, lastErr)
+		isLast := attempt >= t.attemptsFor(resp, lastErr)
 		if isLast {
 			// Terminal: success, non-transient error, or out of attempts.
 			// Wrap the body so closing it releases the per-attempt
@@ -198,7 +213,7 @@ func attemptsFor(resp *http.Response, err error) int {
 		// deterministic: ErrSchemeMismatch is what net/http reports after
 		// RoundTrip returns, and isHTTPToHTTPS recognises the form a
 		// RoundTripper actually sees.
-		if errors.Is(err, http.ErrSchemeMismatch) || isHTTPToHTTPS(err) {
+		if IsSchemeMismatch(err) {
 			return 1
 		}
 		return 4
@@ -233,6 +248,12 @@ func attemptsFor(resp *http.Response, err error) int {
 	// very likely still rendering), every 3xx, 401, 403, 501, 505, and
 	// every 2xx.
 	return 1
+}
+
+// IsSchemeMismatch reports whether err is a server answering an HTTPS request
+// in plain HTTP, a deterministic failure no transport should retry.
+func IsSchemeMismatch(err error) bool {
+	return errors.Is(err, http.ErrSchemeMismatch) || isHTTPToHTTPS(err)
 }
 
 // isHTTPToHTTPS reports whether err is the TLS layer's view of a server that

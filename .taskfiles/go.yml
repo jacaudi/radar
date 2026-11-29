@@ -29,6 +29,7 @@ tasks:
     desc: Build bin/custom-gcl (golangci-lint + tricorder) when .custom-gcl.yml changes
     sources:
       - .custom-gcl.yml
+      - .custom-gcl.local.yml
     generates:
       - bin/custom-gcl
     cmds:
@@ -38,7 +39,17 @@ tasks:
         set -eu
         command -v golangci-lint >/dev/null \
           || { echo "golangci-lint not installed: it builds bin/custom-gcl. See https://golangci-lint.run/docs/welcome/install/" >&2; exit 1; }
-        golangci-lint custom
+        if [ -f .custom-gcl.local.yml ]; then
+          # An untracked local override swaps the plugin source (e.g. a go-tricorder checkout
+          # at another path); build from a temp dir so the tracked .custom-gcl.yml stays.
+          tmp=$(mktemp -d)
+          trap 'rm -rf "$tmp"' EXIT
+          cp .custom-gcl.local.yml "$tmp/.custom-gcl.yml"
+          sed -i "s|^destination:.*|destination: $PWD/bin|" "$tmp/.custom-gcl.yml"
+          (cd "$tmp" && golangci-lint custom)
+        else
+          golangci-lint custom
+        fi
 
   lint:
     desc: golangci-lint with the tricorder plugin
@@ -66,11 +77,7 @@ tasks:
   vuln:
     desc: Scan dependencies for known vulnerabilities
     cmds:
-      - |
-        set -eu
-        command -v govulncheck >/dev/null \
-          || { echo "govulncheck not installed: go install golang.org/x/vuln/cmd/govulncheck@latest" >&2; exit 1; }
-        govulncheck {{.GO_PKGS}}
+      - go tool govulncheck {{.GO_PKGS}}
 
   test:
     desc: Run tests with the race detector

@@ -41,8 +41,8 @@ func TestMustParseSites_PanicsOnATableItCannotUse(t *testing.T) {
 		raw  string
 		want string
 	}{
-		{"malformed JSON", `[{"code":"TLX"`, "parse embedded sites.json"},
-		{"an empty array", `[]`, "sites.json is empty"},
+		{"malformed_JSON", `[{"code":"TLX"`, "parse embedded sites.json"},
+		{"an_empty_array", `[]`, "sites.json is empty"},
 		{"null", `null`, "sites.json is empty"},
 	}
 	for _, tc := range cases {
@@ -150,7 +150,8 @@ func TestIsValidSite_NonKICAOsRoundTrip(t *testing.T) {
 		}
 		s, ok := tbl.index[icao]
 		if !ok {
-			t.Fatalf("index is missing %q", icao)
+			t.Errorf("index is missing %q", icao)
+			continue
 		}
 		if !IsValidSite(s.Code) {
 			t.Errorf("IsValidSite(%q) = false for the 3-char form of %q", s.Code, icao)

@@ -87,7 +87,7 @@ func TestNew_RejectsAnEmptyBaseURL(t *testing.T) {
 	if err == nil {
 		t.Fatal("New accepted an empty BaseURL")
 	}
-	if !strings.Contains(err.Error(), "BaseURL is required") {
+	if !strings.Contains(err.Error(), "BaseURL is required") { //nolint:tricorder // errstrcmp: the BaseURL validation message is the contract; New returns no sentinel
 		t.Errorf("err = %v, want it to say BaseURL is required", err)
 	}
 }
@@ -97,7 +97,7 @@ func TestNew_RejectsAnUnparseableBaseURL(t *testing.T) {
 	if err == nil {
 		t.Fatal("New accepted an unparseable BaseURL")
 	}
-	if !strings.Contains(err.Error(), "parse BaseURL") {
+	if !strings.Contains(err.Error(), "parse BaseURL") { //nolint:tricorder // errstrcmp: the BaseURL validation message is the contract; New returns no sentinel
 		t.Errorf("err = %v, want it to mention parsing BaseURL", err)
 	}
 }
@@ -107,14 +107,14 @@ func TestNew_RejectsANonHTTPScheme(t *testing.T) {
 	if err == nil {
 		t.Fatal("New accepted a non-http scheme")
 	}
-	if !strings.Contains(err.Error(), "scheme must be http or https") {
+	if !strings.Contains(err.Error(), "scheme must be http or https") { //nolint:tricorder // errstrcmp: the BaseURL validation message is the contract; New returns no sentinel
 		t.Errorf("err = %v, want it to name the scheme requirement", err)
 	}
 	// A scheme with no host parses cleanly and would otherwise build
 	// requests to nowhere.
 	if _, err := New(Config{BaseURL: "http:///"}); err == nil {
 		t.Error("New accepted a BaseURL with no host")
-	} else if !strings.Contains(err.Error(), "no host") {
+	} else if !strings.Contains(err.Error(), "no host") { //nolint:tricorder // errstrcmp: the BaseURL validation message is the contract; New returns no sentinel
 		t.Errorf("err = %v, want it to say the BaseURL has no host", err)
 	}
 }
@@ -139,7 +139,7 @@ func TestNew_RejectsAQueryOrFragmentEvenAnEmptyOne(t *testing.T) {
 			if err == nil {
 				t.Fatalf("New accepted %q", raw)
 			}
-			if !strings.Contains(err.Error(), "must not carry a query or fragment") {
+			if !strings.Contains(err.Error(), "must not carry a query or fragment") { //nolint:tricorder // errstrcmp: the BaseURL validation message is the contract; New returns no sentinel
 				t.Errorf("err = %v, want it to say the BaseURL must not carry a query or fragment", err)
 			}
 		})
@@ -211,7 +211,7 @@ func TestTimeout_BoundsEachAttemptRatherThanTheCall(t *testing.T) {
 
 	start := time.Now()
 	if _, err := c.PNG(ctx, "TLX"); err == nil {
-		t.Fatal("expected an error once every attempt timed out")
+		t.Fatal("got no error, want one once every attempt timed out")
 	}
 	// 4 attempts at 40ms, plus backoff. Far under DefaultTimeout, and far
 	// over a single 40ms attempt — which is what proves it is PER-attempt.
@@ -291,13 +291,13 @@ func TestErrors_EveryShapeOnANon2xx(t *testing.T) {
 		{"queue_full", 503, `{"error":"queue_full","detail":"render queue is full"}`, "queue_full", ErrQueueFull},
 		{"internal", 500, `{"error":"internal","detail":"internal error"}`, "internal", ErrInternal},
 		// An unrecognized code keeps its Code and unwraps to ErrInternal.
-		{"seventh code", 400, `{"error":"teapot","detail":"nope"}`, "teapot", ErrInternal},
+		{"seventh_code", 400, `{"error":"teapot","detail":"nope"}`, "teapot", ErrInternal},
 		// A router 405: the envelope says unsupported at a status that is
 		// NOT STATUS_FOR_CODE["unsupported"]. This is what Status is for.
-		{"router 405", 405, `{"error":"unsupported","detail":"Method Not Allowed"}`, "unsupported", ErrUnsupported},
+		{"router_405", 405, `{"error":"unsupported","detail":"Method Not Allowed"}`, "unsupported", ErrUnsupported},
 		// Not the envelope at all: an ingress's HTML, and an empty body.
-		{"ingress html", 502, `<html><body>502 Bad Gateway</body></html>`, "internal", ErrInternal},
-		{"empty body", 503, ``, "internal", ErrInternal},
+		{"ingress_html", 502, `<html><body>502 Bad Gateway</body></html>`, "internal", ErrInternal},
+		{"empty_body", 503, ``, "internal", ErrInternal},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -311,7 +311,7 @@ func TestErrors_EveryShapeOnANon2xx(t *testing.T) {
 
 			_, err := newTestClient(t, srv.URL).PNG(t.Context(), "TLX")
 			if err == nil {
-				t.Fatal("expected an error")
+				t.Fatal("got no error, want one")
 			}
 			if !errors.Is(err, tc.wantSentinel) {
 				t.Errorf("errors.Is(err, %v) = false; err = %v", tc.wantSentinel, err)
@@ -348,21 +348,21 @@ func TestErrors_AnUnusableDetailDoesNotCostTheCode(t *testing.T) {
 		wantDetail   string
 		wantSentinel error
 	}{
-		{"a string detail is kept as sent", 400, `{"error":"unsupported","detail":"invalid width"}`,
+		{"a_string_detail_is_kept_as_sent", 400, `{"error":"unsupported","detail":"invalid width"}`,
 			"unsupported", "invalid width", ErrUnsupported},
-		{"a number detail", 404, `{"error":"no_recent_scan","detail":123}`,
+		{"a_number_detail", 404, `{"error":"no_recent_scan","detail":123}`,
 			"no_recent_scan", "Not Found", ErrNoRecentScan},
-		{"an object detail", 503, `{"error":"queue_full","detail":{"a":1}}`,
+		{"an_object_detail", 503, `{"error":"queue_full","detail":{"a":1}}`,
 			"queue_full", "Service Unavailable", ErrQueueFull},
-		{"a mistyped detail ahead of the code", 400, `{"detail":[1],"error":"unsupported"}`,
+		{"a_mistyped_detail_ahead_of_the_code", 400, `{"detail":[1],"error":"unsupported"}`,
 			"unsupported", "Bad Request", ErrUnsupported},
-		{"an empty detail", 404, `{"error":"no_recent_scan","detail":""}`,
+		{"an_empty_detail", 404, `{"error":"no_recent_scan","detail":""}`,
 			"no_recent_scan", "Not Found", ErrNoRecentScan},
-		{"no detail member", 502, `{"error":"decode_failed"}`,
+		{"no_detail_member", 502, `{"error":"decode_failed"}`,
 			"decode_failed", "Bad Gateway", ErrDecodeFailed},
-		{"a mistyped code is not a code", 404, `{"error":7,"detail":"x"}`,
+		{"a_mistyped_code_is_not_a_code", 404, `{"error":7,"detail":"x"}`,
 			"internal", "Not Found", ErrInternal},
-		{"a syntax error after a valid code", 404, `{"error":"no_recent_scan","detail":}`,
+		{"a_syntax_error_after_a_valid_code", 404, `{"error":"no_recent_scan","detail":}`,
 			"internal", "Not Found", ErrInternal},
 	}
 	for _, tc := range cases {
@@ -399,23 +399,23 @@ func TestTransportFaults_AreNotMappedOntoTheSixCodes(t *testing.T) {
 		handler http.HandlerFunc
 		opts    []PNGOption
 	}{
-		{"absent metadata header", func(w http.ResponseWriter, _ *http.Request) {
+		{"absent_metadata_header", func(w http.ResponseWriter, _ *http.Request) {
 			_, _ = w.Write(testPayload)
 		}, nil},
-		{"malformed metadata header", func(w http.ResponseWriter, _ *http.Request) {
+		{"malformed_metadata_header", func(w http.ResponseWriter, _ *http.Request) {
 			w.Header().Set("X-Radar-Metadata", "{not json")
 			_, _ = w.Write(testPayload)
 		}, nil},
-		{"non-RFC3339 scan_time", func(w http.ResponseWriter, _ *http.Request) {
+		{"non-RFC3339_scan_time", func(w http.ResponseWriter, _ *http.Request) {
 			w.Header().Set("X-Radar-Metadata", strings.Replace(testEnvelope,
 				`"scan_time":"2026-09-22T17:04:31Z"`, `"scan_time":"22 Sep 2026"`, 1))
 			_, _ = w.Write(testPayload)
 		}, nil},
-		{"base64 body that is not base64", func(w http.ResponseWriter, _ *http.Request) {
+		{"base64_body_that_is_not_base64", func(w http.ResponseWriter, _ *http.Request) {
 			w.Header().Set("X-Radar-Metadata", testEnvelope)
 			_, _ = w.Write([]byte(`{"data":"!!!not base64!!!","metadata":` + testEnvelope + `}`))
 		}, []PNGOption{WithEncoding(EncodingBase64)}},
-		{"base64 envelope with no metadata member", func(w http.ResponseWriter, _ *http.Request) {
+		{"base64_envelope_with_no_metadata_member", func(w http.ResponseWriter, _ *http.Request) {
 			w.Header().Set("X-Radar-Metadata", testEnvelope)
 			_, _ = w.Write([]byte(`{"data":""}`))
 		}, []PNGOption{WithEncoding(EncodingBase64)}},
@@ -426,15 +426,14 @@ func TestTransportFaults_AreNotMappedOntoTheSixCodes(t *testing.T) {
 			defer srv.Close()
 			_, err := newTestClient(t, srv.URL).PNG(t.Context(), "TLX", tc.opts...)
 			if err == nil {
-				t.Fatal("expected an error")
+				t.Fatal("got no error, want one")
 			}
 			// A client-side or transport fault must not tell the caller the
 			// SERVICE failed.
 			if errors.Is(err, ErrInternal) {
 				t.Errorf("err was flattened into ErrInternal: %v", err)
 			}
-			var apiErr *APIError
-			if errors.As(err, &apiErr) {
+			if apiErr, ok := errors.AsType[*APIError](err); ok {
 				t.Errorf("err became an *APIError: %+v", apiErr)
 			}
 		})
@@ -458,7 +457,7 @@ func TestUnknownSite_ShortCircuitsWithZeroRequests(t *testing.T) {
 		t.Fatalf("errors.As did not yield *APIError; err = %v", err)
 	}
 	if apiErr.Status != 400 {
-		t.Errorf("Status = %d, want 400 (STATUS_FOR_CODE[\"unknown_site\"])", apiErr.Status)
+		t.Errorf(`Status = %d, want 400 (STATUS_FOR_CODE["unknown_site"])`, apiErr.Status)
 	}
 }
 
@@ -520,9 +519,9 @@ func TestTransportError_DoesNotLeakTheRequestURL(t *testing.T) {
 	}
 	_, err = c.PNG(t.Context(), "TLX", WithSource(SourceL2), WithRangeKM(230))
 	if err == nil {
-		t.Fatal("expected a dial failure")
+		t.Fatal("got no error, want a dial failure")
 	}
-	text := err.Error()
+	text := err.Error() //nolint:tricorder // errstrcmp: the leak check is on the error text itself
 	for _, leak := range []string{"http://", "?", "format=png", "source=l2", "range_km"} {
 		if strings.Contains(text, leak) {
 			t.Errorf("error text leaks %q: %s", leak, text)
@@ -536,8 +535,7 @@ func TestTransportError_DoesNotLeakTheRequestURL(t *testing.T) {
 	if errors.Is(err, ErrInternal) {
 		t.Errorf("a transport error was flattened into ErrInternal: %v", err)
 	}
-	var apiErr *APIError
-	if errors.As(err, &apiErr) {
+	if apiErr, ok := errors.AsType[*APIError](err); ok {
 		t.Errorf("a transport error became an *APIError: %+v", apiErr)
 	}
 }
@@ -594,7 +592,7 @@ func TestRedirects_AreNotFollowedAndLocationNeverReachesTheError(t *testing.T) {
 		{"303", http.StatusSeeOther, "/elsewhere"},
 		{"307", http.StatusTemporaryRedirect, "/elsewhere"},
 		{"308", http.StatusPermanentRedirect, "/elsewhere"},
-		{"302 with an unparseable Location", http.StatusFound, malformed},
+		{"302_with_an_unparseable_Location", http.StatusFound, malformed},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -631,7 +629,7 @@ func TestRedirects_AreNotFollowedAndLocationNeverReachesTheError(t *testing.T) {
 				t.Errorf("errors.Is(err, ErrInternal) = false; err = %v", err)
 			}
 			for _, leak := range []string{"hunter2", "internal.example", "token=abc", "elsewhere"} {
-				if strings.Contains(err.Error(), leak) {
+				if strings.Contains(err.Error(), leak) { //nolint:tricorder // errstrcmp: the leak check is on the error text itself
 					t.Errorf("error text leaks %q from the Location header: %v", leak, err)
 				}
 			}
@@ -710,7 +708,7 @@ func TestConfigTransport_ANilResponseWithNoErrorIsAnErrorNotAPanic(t *testing.T)
 
 func TestReExports_MatchTheRootPackage(t *testing.T) {
 	if !IsValidSite("KTLX") {
-		t.Error("IsValidSite(\"KTLX\") = false")
+		t.Error(`IsValidSite("KTLX") = false`)
 	}
 	if got := NormalizeSite("  ktlx  "); got != "KTLX" {
 		t.Errorf("NormalizeSite = %q, want KTLX", got)

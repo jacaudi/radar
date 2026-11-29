@@ -1,6 +1,6 @@
 //go:build integration
 
-package radarclient_test
+package radarclient
 
 import (
 	"bytes"
@@ -12,8 +12,6 @@ import (
 	"sync"
 	"testing"
 	"time"
-
-	"github.com/jacaudi/radar/radarclient"
 )
 
 // baseURL is where task smoke:client points this test. A fixture cannot
@@ -41,7 +39,7 @@ func siteFor(t *testing.T) string {
 	return ""
 }
 
-func newClient(t *testing.T) *radarclient.Client {
+func newClient(t *testing.T) *Client {
 	t.Helper()
 	// nil is the package default base transport.
 	return newClientVia(t, nil)
@@ -75,7 +73,7 @@ func (w *wireRecorder) last() (encoding, contentType string) {
 	return w.encoding, w.contentType
 }
 
-func newClientVia(t *testing.T, transport http.RoundTripper) *radarclient.Client {
+func newClientVia(t *testing.T, transport http.RoundTripper) *Client {
 	t.Helper()
 	// 180s per attempt: a cold PNG render is 10-16s native and ~40s under
 	// Rosetta, and the container in `task smoke` runs linux/amd64. Only the
@@ -84,7 +82,7 @@ func newClientVia(t *testing.T, transport http.RoundTripper) *radarclient.Client
 	// GeoJSON subtest pays for a cold render, and even the PNG misses if a
 	// new Level II chunk lands first (service.py folds the chunk count into
 	// the cache key, and discovery TTL is 30s).
-	c, err := radarclient.New(radarclient.Config{
+	c, err := New(Config{
 		BaseURL:   baseURL(t),
 		Timeout:   180 * time.Second,
 		UserAgent: "radar-smoke-client/1",
@@ -101,8 +99,8 @@ func TestIntegration_PNGGeoJSONEncodingsAndAnErrorPath(t *testing.T) {
 	ctx := t.Context()
 	site := siteFor(t)
 
-	t.Run("png returns bytes and a decodable envelope", func(t *testing.T) {
-		scan, err := c.PNG(ctx, site, radarclient.WithSource(radarclient.SourceL2))
+	t.Run("png_returns_bytes_and_a_decodable_envelope", func(t *testing.T) {
+		scan, err := c.PNG(ctx, site, WithSource(SourceL2))
 		if err != nil {
 			t.Fatalf("PNG: %v", err)
 		}
@@ -120,8 +118,8 @@ func TestIntegration_PNGGeoJSONEncodingsAndAnErrorPath(t *testing.T) {
 		}
 	})
 
-	t.Run("geojson parses as a FeatureCollection", func(t *testing.T) {
-		scan, err := c.GeoJSON(ctx, site, radarclient.WithSource(radarclient.SourceL2))
+	t.Run("geojson_parses_as_a_FeatureCollection", func(t *testing.T) {
+		scan, err := c.GeoJSON(ctx, site, WithSource(SourceL2))
 		if err != nil {
 			t.Fatalf("GeoJSON: %v", err)
 		}
@@ -140,7 +138,7 @@ func TestIntegration_PNGGeoJSONEncodingsAndAnErrorPath(t *testing.T) {
 		}
 	})
 
-	t.Run("base64 yields byte-identical data", func(t *testing.T) {
+	t.Run("base64_yields_byte-identical_data", func(t *testing.T) {
 		wire := &wireRecorder{}
 		c := newClientVia(t, wire)
 
@@ -148,16 +146,16 @@ func TestIntegration_PNGGeoJSONEncodingsAndAnErrorPath(t *testing.T) {
 		// II chunk count is part of the render's cache key, so a chunk that
 		// lands between the two calls makes the second one a newer scan:
 		// about one run in a thousand. A mismatch twice running is not that.
-		var raw, b64 *radarclient.Scan
+		var raw, b64 *Scan
 		for attempt := range 2 {
 			var err error
-			raw, err = c.GeoJSON(ctx, site, radarclient.WithSource(radarclient.SourceL2))
+			raw, err = c.GeoJSON(ctx, site, WithSource(SourceL2))
 			if err != nil {
 				t.Fatalf("GeoJSON raw: %v", err)
 			}
 			b64, err = c.GeoJSON(ctx, site,
-				radarclient.WithSource(radarclient.SourceL2),
-				radarclient.WithEncoding(radarclient.EncodingBase64))
+				WithSource(SourceL2),
+				WithEncoding(EncodingBase64))
 			if err != nil {
 				t.Fatalf("GeoJSON base64: %v", err)
 			}
@@ -192,7 +190,7 @@ func TestIntegration_PNGGeoJSONEncodingsAndAnErrorPath(t *testing.T) {
 		}
 	})
 
-	t.Run("a real server-side error returns a code from the closed set", func(t *testing.T) {
+	t.Run("a_real_server-side_error_returns_a_code_from_the_closed_set", func(t *testing.T) {
 		// This must make a ROUND TRIP. GeoJSON(ctx, "ZZZ") would not: the
 		// local allowlist guard short-circuits it with zero requests, and
 		// Task 7 already covers that path against httptest. What is
@@ -204,14 +202,14 @@ func TestIntegration_PNGGeoJSONEncodingsAndAnErrorPath(t *testing.T) {
 		// and comes back as 400 {"error":"unsupported","detail":"invalid
 		// width: ..."} — for zero render cost, and one attempt under the
 		// retry table's 400 row.
-		_, err := c.PNG(ctx, site, radarclient.WithWidth(10))
+		_, err := c.PNG(ctx, site, WithWidth(10))
 		if err == nil {
 			t.Fatal("PNG with width=10 succeeded; the service did not reject it")
 		}
-		if !errors.Is(err, radarclient.ErrUnsupported) {
+		if !errors.Is(err, ErrUnsupported) {
 			t.Fatalf("err = %v, want ErrUnsupported", err)
 		}
-		var apiErr *radarclient.APIError
+		var apiErr *APIError
 		if !errors.As(err, &apiErr) {
 			t.Fatalf("errors.As did not yield *APIError; err = %v", err)
 		}
@@ -230,9 +228,8 @@ func TestIntegration_PNGGeoJSONEncodingsAndAnErrorPath(t *testing.T) {
 		}
 	})
 
-	t.Run("the local allowlist guard still fires", func(t *testing.T) {
-		_, err := c.GeoJSON(ctx, "ZZZ")
-		if !errors.Is(err, radarclient.ErrUnknownSite) {
+	t.Run("the_local_allowlist_guard_still_fires", func(t *testing.T) {
+		if _, err := c.GeoJSON(ctx, "ZZZ"); !errors.Is(err, ErrUnknownSite) {
 			t.Fatalf("GeoJSON(ZZZ) err = %v, want ErrUnknownSite", err)
 		}
 	})

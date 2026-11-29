@@ -2,6 +2,7 @@ package httpretry
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/tls"
 	"errors"
@@ -61,10 +62,7 @@ type Transport struct {
 // per-attempt cancel so closing the body releases the timer; callers must
 // close the body as usual.
 func (t *Transport) RoundTrip(req *http.Request) (*http.Response, error) {
-	base := t.Base
-	if base == nil {
-		base = http.DefaultTransport
-	}
+	base := cmp.Or(t.Base, http.DefaultTransport)
 	initial := t.InitialBackoff
 	if initial <= 0 {
 		initial = 1 * time.Second
@@ -142,7 +140,7 @@ func (t *Transport) attempt(base http.RoundTripper, req *http.Request, bodyBytes
 		attemptCtx, cancel = context.WithTimeout(req.Context(), t.PerAttemptTimeout)
 		attemptReq = req.WithContext(attemptCtx)
 	}
-	if bodyBytes != nil {
+	if len(bodyBytes) != 0 {
 		attemptReq.Body = io.NopCloser(bytes.NewReader(bodyBytes))
 	}
 	resp, err := base.RoundTrip(attemptReq)
@@ -209,9 +207,8 @@ func attemptsFor(resp *http.Response, err error) int {
 		return 1
 	}
 	switch resp.StatusCode {
-	case http.StatusRequestTimeout, // 408 — transient
-		http.StatusTooManyRequests,     // 429 — transient
-		http.StatusInternalServerError: // 500 internal
+	case http.StatusRequestTimeout, http.StatusTooManyRequests, http.StatusInternalServerError:
+		// 408 and 429 are transient; 500 is "internal".
 		// 500 is NOT uniformly transient: "internal" also covers an
 		// oversized payload (service.py:161-163) and an unparseable
 		// volume stamp. 4 attempts is the parent design's settled number,

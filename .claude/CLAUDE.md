@@ -51,7 +51,7 @@ Python is pinned `>=3.12,<3.13`, deps are uv-managed, and `uv.lock` **is
 committed** — it is the reproducible dependency set. Never invoke `python`,
 `pip`, or `pipx` directly; `uv` and `uvx` only.
 
-Go targets `go 1.25`. The Go package list is explicit — `GO_PKGS` in
+Go targets `go 1.26.0`. The Go package list is explicit — `GO_PKGS` in
 `.taskfiles/go.yml`, never `./...`, because `task smoke` puts
 `tools/viewer/node_modules/` inside the repository, where `./...` would walk
 it. Lint runs through `bin/custom-gcl`: golangci-lint built with the

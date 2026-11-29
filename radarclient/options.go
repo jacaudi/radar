@@ -49,11 +49,11 @@ func (e Encoding) String() string { return string(e) }
 //	cannot use radarclient.WithRangeKM(230) (value of struct type
 //	radarclient.PNGOnlyOption) as radarclient.GeoJSONOption value ...
 //	(missing method applyGeoJSON)
-type PNGOption interface{ applyPNG(q url.Values) }
+type PNGOption interface{ applyPNG(q url.Values) } //nolint:tricorder // ifacename: exported option interface is public radarclient API; a rename breaks consumers
 
 // GeoJSONOption is an option Client.GeoJSON accepts. It is sealed the same
 // way PNGOption is.
-type GeoJSONOption interface{ applyGeoJSON(q url.Values) }
+type GeoJSONOption interface{ applyGeoJSON(q url.Values) } //nolint:tricorder // ifacename: exported option interface is public radarclient API; a rename breaks consumers
 
 // Each option writes straight into the request's url.Values. A parameter is
 // in the query string exactly when its option was called, because key

@@ -73,23 +73,23 @@ func TestAttemptsFor_EveryRowOfTheTable(t *testing.T) {
 		err    error
 		want   int
 	}{
-		{"400 unknown_site/unsupported is deterministic", 400, nil, 1},
-		{"404 no_recent_scan is deterministic", 404, nil, 1},
-		{"502 decode_failed replays the same bytes within the discovery TTL", 502, nil, 1},
-		{"503 queue_full gets 2, not 4 — 4 defeats fail-fast", 503, nil, 2},
-		{"500 internal gets 4", 500, nil, 4},
-		{"408 is transient", 408, nil, 4},
-		{"429 is transient", 429, nil, 4},
-		{"504 is DROPPED from the stock retryable set", 504, nil, 1},
-		{"200 terminates", 200, nil, 1},
-		{"default row: 301", 301, nil, 1},
-		{"default row: 401", 401, nil, 1},
-		{"default row: 403", 403, nil, 1},
-		{"default row: 501", 501, nil, 1},
-		{"default row: 505", 505, nil, 1},
-		{"network error is transient", 0, errors.New("connection refused"), 4},
-		{"scheme mismatch is deterministic", 0, http.ErrSchemeMismatch, 1},
-		{"an HTTPS client answered in plain HTTP is deterministic", 0,
+		{"400_unknown_site_unsupported_is_deterministic", 400, nil, 1},
+		{"404_no_recent_scan_is_deterministic", 404, nil, 1},
+		{"502_decode_failed_replays_the_same_bytes_within_the_discovery_TTL", 502, nil, 1},
+		{"503_queue_full_gets_2,_not_4_—_4_defeats_fail-fast", 503, nil, 2},
+		{"500_internal_gets_4", 500, nil, 4},
+		{"408_is_transient", 408, nil, 4},
+		{"429_is_transient", 429, nil, 4},
+		{"504_is_DROPPED_from_the_stock_retryable_set", 504, nil, 1},
+		{"200_terminates", 200, nil, 1},
+		{"default_row:_301", 301, nil, 1},
+		{"default_row:_401", 401, nil, 1},
+		{"default_row:_403", 403, nil, 1},
+		{"default_row:_501", 501, nil, 1},
+		{"default_row:_505", 505, nil, 1},
+		{"network_error_is_transient", 0, errors.New("connection refused"), 4},
+		{"scheme_mismatch_is_deterministic", 0, http.ErrSchemeMismatch, 1},
+		{"an_HTTPS_client_answered_in_plain_HTTP_is_deterministic", 0,
 			tls.RecordHeaderError{RecordHeader: [5]byte{'H', 'T', 'T', 'P', '/'}}, 1},
 	}
 	for _, tc := range cases {
@@ -119,13 +119,13 @@ func TestBackoffFor_HonoursAnIntegerRetryAfterUpToTheCap(t *testing.T) {
 		maxBackoff time.Duration
 		want       time.Duration
 	}{
-		{"an integer is honoured as sent", "2", 30 * time.Second, 2 * time.Second},
-		{"zero means retry now", "0", 30 * time.Second, 0},
-		{"exactly the cap is honoured", "30", 30 * time.Second, 30 * time.Second},
-		{"above the cap is capped", "120", 30 * time.Second, 30 * time.Second},
-		{"a sub-second cap still caps a whole second", "1", 500 * time.Millisecond, 500 * time.Millisecond},
-		{"the first value whose nanoseconds overflow is capped", "9223372037", 30 * time.Second, 30 * time.Second},
-		{"the largest int64 is capped", "9223372036854775807", 30 * time.Second, 30 * time.Second},
+		{"an_integer_is_honoured_as_sent", "2", 30 * time.Second, 2 * time.Second},
+		{"zero_means_retry_now", "0", 30 * time.Second, 0},
+		{"exactly_the_cap_is_honoured", "30", 30 * time.Second, 30 * time.Second},
+		{"above_the_cap_is_capped", "120", 30 * time.Second, 30 * time.Second},
+		{"a_sub-second_cap_still_caps_a_whole_second", "1", 500 * time.Millisecond, 500 * time.Millisecond},
+		{"the_first_value_whose_nanoseconds_overflow_is_capped", "9223372037", 30 * time.Second, 30 * time.Second},
+		{"the_largest_int64_is_capped", "9223372036854775807", 30 * time.Second, 30 * time.Second},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -150,9 +150,9 @@ func TestBackoffFor_IgnoresARetryAfterItCannotUse(t *testing.T) {
 	}{
 		{"negative", "-5"},
 		{"fractional", "20.5"},
-		{"an HTTP-date", "Wed, 21 Oct 2015 07:28:00 GMT"},
-		{"beyond int64", "99999999999999999999"},
-		{"not a number", "soon"},
+		{"an_HTTP-date", "Wed, 21 Oct 2015 07:28:00 GMT"},
+		{"beyond_int64", "99999999999999999999"},
+		{"not_a_number", "soon"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -173,9 +173,9 @@ func TestRoundTrip_MixedSequencesUseTheBudgetOfTheLastResponse(t *testing.T) {
 		script   []int
 		wantCall int
 	}{
-		{"503 then 500s runs to four", []int{503, 500, 500, 500}, 4},
-		{"500 then 503 stops at two", []int{500, 503}, 2},
-		{"500,500,503 stops at three", []int{500, 500, 503}, 3},
+		{"503_then_500s_runs_to_four", []int{503, 500, 500, 500}, 4},
+		{"500_then_503_stops_at_two", []int{500, 503}, 2},
+		{"500,500,503_stops_at_three", []int{500, 500, 503}, 3},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -304,20 +304,17 @@ func TestRoundTrip_HonorsContextCancellation(t *testing.T) {
 		MaxBackoff:     200 * time.Millisecond,
 	}
 	ctx, cancel := context.WithCancel(t.Context())
-	go func() {
-		time.Sleep(20 * time.Millisecond)
-		cancel()
-	}()
+	time.AfterFunc(20*time.Millisecond, cancel)
 	resp, err := tr.RoundTrip(newRequest(ctx, t))
 	if resp != nil {
 		defer func() { _ = resp.Body.Close() }()
 	}
 	if !errors.Is(err, context.Canceled) {
-		t.Errorf("expected context.Canceled, got %v", err)
+		t.Errorf("err = %v, want context.Canceled", err)
 	}
 	// Fewer than 4 calls, because ctx was canceled mid-backoff.
 	if got := stub.calls.Load(); got >= 4 {
-		t.Errorf("got %d calls, expected fewer (context cancellation should short-circuit)", got)
+		t.Errorf("got %d calls, want fewer than 4 (context cancellation should short-circuit)", got)
 	}
 }
 
@@ -357,7 +354,7 @@ func TestRoundTrip_PerAttemptTimeoutRetriesAfterSlowAttempt(t *testing.T) {
 		t.Errorf("body = %q, want ok", body)
 	}
 	if elapsed := time.Since(start); elapsed > 300*time.Millisecond {
-		t.Errorf("elapsed = %v, expected <300ms (per-attempt timeout failed to scope)", elapsed)
+		t.Errorf("elapsed = %v, want <300ms (per-attempt timeout failed to scope)", elapsed)
 	}
 	if got := n.Load(); got != 2 {
 		t.Errorf("server saw %d calls, want 2 (1 slow + 1 fast)", got)
@@ -396,10 +393,9 @@ func TestRoundTrip_PerAttemptTimeoutGivesUpAfterTheBudget(t *testing.T) {
 		defer func() { _ = resp.Body.Close() }()
 	}
 	if err == nil {
-		t.Fatal("expected error after all attempts time out")
+		t.Fatal("got no error, want one after all attempts time out")
 	}
-	if !strings.Contains(err.Error(), "context deadline exceeded") &&
-		!errors.Is(err, context.DeadlineExceeded) {
+	if !errors.Is(err, context.DeadlineExceeded) {
 		t.Errorf("err = %v, want context.DeadlineExceeded", err)
 	}
 	if got := requests.Load(); got != 4 {
@@ -450,16 +446,13 @@ func TestRoundTrip_ParentCancelStopsRetriesNotPerAttempt(t *testing.T) {
 		PerAttemptTimeout: 1 * time.Second,
 	}
 	ctx, cancel := context.WithCancel(t.Context())
-	go func() {
-		time.Sleep(20 * time.Millisecond)
-		cancel()
-	}()
+	time.AfterFunc(20*time.Millisecond, cancel)
 	resp, err := tr.RoundTrip(newRequest(ctx, t))
 	if resp != nil {
 		defer func() { _ = resp.Body.Close() }()
 	}
 	if !errors.Is(err, context.Canceled) {
-		t.Errorf("expected context.Canceled, got %v", err)
+		t.Errorf("err = %v, want context.Canceled", err)
 	}
 }
 
@@ -472,7 +465,7 @@ func TestRoundTrip_EndToEndRecoversAlternatingFailures(t *testing.T) {
 			// Simulate EOF mid-response: hijack the conn and close it.
 			hj, ok := w.(http.Hijacker)
 			if !ok {
-				t.Errorf("server: hijacker not available")
+				t.Error("server: hijacker not available")
 				return
 			}
 			conn, _, err := hj.Hijack()

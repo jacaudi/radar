@@ -1,4 +1,4 @@
-package radarclient_test
+package radarclient
 
 import (
 	"bytes"

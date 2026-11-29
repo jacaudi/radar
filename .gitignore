@@ -20,3 +20,6 @@ tools/viewer/*.png
 # task's checksum cache for its sources/generates check.
 /bin/
 .task/
+
+# Local override of the lint plugin source (see .taskfiles/go.yml gcl:build).
+.custom-gcl.local.yml

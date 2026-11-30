@@ -12,7 +12,7 @@ Per reference id, `testdata/reference/<id>/`:
   mask_png.u8.gz, mask_geojson.u8.gz   gate_excluded after clip_to_range(230), min_dbz 15 / 20
   python.geojson.gz, bands.json        the GeoJSON renderer after the clip, and per-band areas
   placement.f64.gz, placement.json     katx only: gate-edge X,Y of sweep 6 in the LCC plane
-Once: lcc_grid.f64.gz, nwsref.json, metrics_python.txt, python_png/{katx,tlx-n0b,l2-storm}.png.
+Once: lcc_grid.f64.gz, nwsref.json, nwsref_hex.json, metrics_python.txt, python_png/{katx,tlx-n0b,l2-storm}.png.
 """
 
 from __future__ import annotations
@@ -259,6 +259,10 @@ def write_nwsref() -> None:
     assert cmap.N == 256  # noqa: S101
     lut = cmap(np.arange(256), bytes=True)
     (REF / "nwsref.json").write_text(json.dumps(lut.astype(int).tolist()) + "\n")
+    # bytes=True truncates (lut*255).astype(uint8); GeoJSON `fill` goes through
+    # to_hex, which rounds the float table. The two differ on 186 of 256 entries.
+    hexes = [matplotlib.colors.to_hex(cmap(i)) for i in range(cmap.N)]
+    (REF / "nwsref_hex.json").write_text(json.dumps(hexes) + "\n")
     print(f"nwsref: {len(lut)} entries", flush=True)
 
 

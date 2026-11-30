@@ -90,20 +90,26 @@ tasks:
       - uv sync
 
   licenses:
-    desc: Collect the licence and notice files of every module the radar binary links
+    desc: Collect the licence and notice files of every module the radar binary links, and Go's own
     cmds:
       - |
         set -eu
+        main=$(go list -m)
         : > THIRD_PARTY_LICENSES
-        go list -deps -f '{{"{{"}}with .Module{{"}}"}}{{"{{"}}.Path{{"}}"}} {{"{{"}}.Dir{{"}}"}}{{"{{"}}end{{"}}"}}' ./cmd/radar | sort -u |
+        go list -deps -f '{{"{{"}}with .Module{{"}}"}}{{"{{"}}.Path{{"}}"}} {{"{{"}}.Dir{{"}}"}}{{"{{"}}end{{"}}"}}' ./cmd/radar | LC_ALL=C sort -u |
         while read -r path dir; do
+          [ "$path" = "$main" ] && continue
           for f in "$dir"/LICENSE* "$dir"/LICENCE* "$dir"/COPYING* "$dir"/NOTICE*; do
             [ -f "$f" ] || continue
-            printf '== %s ==\n' "$path" >> THIRD_PARTY_LICENSES
+            printf '== %s (%s) ==\n' "$path" "$(basename "$f")" >> THIRD_PARTY_LICENSES
             cat "$f" >> THIRD_PARTY_LICENSES
             printf '\n' >> THIRD_PARTY_LICENSES
           done
         done
+        # The binary also links the Go standard library, under Go's own licence.
+        printf '== Go standard library (LICENSE) ==\n' >> THIRD_PARTY_LICENSES
+        cat "$(go env GOROOT)/LICENSE" >> THIRD_PARTY_LICENSES
+        printf '\n' >> THIRD_PARTY_LICENSES
 
   build:
     desc: Build the container image for this machine's architecture

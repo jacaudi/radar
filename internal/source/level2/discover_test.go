@@ -66,6 +66,22 @@ func TestLatestEqualsFanOutAllSites(t *testing.T) {
 	}
 	_ = g.Wait()
 	t.Logf("fallbacks across %d sites: %v", len(listing), fallbacks)
+	// The capture is a healthy day: no site may have needed a full search, and
+	// every site with a scan took the sampled path.
+	for reason, n := range fallbacks {
+		if reason != "" {
+			t.Errorf("%d sites fell back with %q, want none", n, reason)
+		}
+	}
+	nonEmpty := 0
+	for _, sl := range listing {
+		if len(sl.Slots) > 0 {
+			nonEmpty++
+		}
+	}
+	if fallbacks[""] != nonEmpty {
+		t.Errorf("%d sites took the sampled path, want %d (the sites with data)", fallbacks[""], nonEmpty)
+	}
 }
 
 // want is what one synthetic ring must produce: volume number wantV (stamped
@@ -166,6 +182,21 @@ func TestLatestSynthetic(t *testing.T) {
 		r.fill(span(1, 999), 123, 2000) // slot 124 is the sample k=4
 		r.set(124, 2000, "S")
 		checkLatest(t, r, 2000, want{v: 1999})
+	})
+	t.Run("header_only_newest_at_slot_1", func(t *testing.T) {
+		// The head sits at the wrap point: its predecessor is slot 999.
+		r := newRing()
+		r.fill(span(1, 999), 0, 2000) // head slot 1
+		r.set(1, 2000, "S")
+		checkLatest(t, r, 2000, want{v: 1999})
+	})
+	t.Run("first_sample_empty_head_after_last_sample", func(t *testing.T) {
+		// The first sample (slot 1) expired after the delimiter LIST and the
+		// head, slot 990, lies beyond the last sample (slot 968).
+		r := newRing()
+		r.fill(span(1, 999), 989, 2000) // head slot 990
+		r.clear(1)
+		checkLatest(t, r, 2000, want{v: 2000, fallback: ""})
 	})
 	t.Run("header_only_newest_and_predecessor", func(t *testing.T) {
 		r := newRing()

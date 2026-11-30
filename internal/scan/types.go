@@ -30,11 +30,12 @@ type Ref struct {
 }
 
 // DecodedScan is one sweep plus the metadata the response envelope needs.
-// REF is rays×gates row-major with NaN for no data. RHO is non-nil whenever
-// the volume carries a RHO moment in any radial (rays×gates, NaN where the
-// selected sweep's radial has none or a gate lies beyond its RHO gates) and
-// nil only when no radial of the volume has RHO, as for every Level III
-// product.
+// REF is rays×gates row-major with NaN for no data. RHO is non-nil exactly when
+// the selected sweep carries a RHO moment in any of its radials (rays×gates,
+// NaN where a radial has none or a gate lies beyond its RHO gates) and nil
+// when no radial of the selected sweep has RHO, as for every Level III
+// product. The rule is per selected sweep, not per volume: the decoder stops
+// after the lowest cuts (ledger Task 12 ruling).
 type DecodedScan struct {
 	Site             Site
 	Source           string

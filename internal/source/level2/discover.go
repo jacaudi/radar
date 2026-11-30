@@ -43,6 +43,7 @@ type Lister interface {
 type volume struct {
 	stamp string
 	objs  []s3.Object
+	slot  int // the slot it was listed from; set by listSlots
 }
 
 // headerOnly is level2.py:has_started_only: nothing but a -S chunk.
@@ -87,6 +88,25 @@ func winningVolume(objs []s3.Object) *volume {
 // FallbackStale when it listed every slot instead. now is the freshness
 // guard's clock.
 func Latest(ctx context.Context, l Lister, site radar.Site, now time.Time) (*scan.Ref, error) {
+	f, err := locate(ctx, l, site, now)
+	if err != nil || f == nil {
+		return nil, err
+	}
+	return refFor(site, f.vol, f.fallback)
+}
+
+// found is the outcome of the newest-volume search: the volume, the fallback
+// the search took ("" for none) and the populated ring it searched.
+type found struct {
+	vol      *volume
+	fallback string
+	ring     []int
+	s        searcher
+}
+
+// locate runs the whole search of Latest, freshness guard included. It
+// returns nil when the site has no scan.
+func locate(ctx context.Context, l Lister, site radar.Site, now time.Time) (*found, error) {
 	s := searcher{l: l, icao: site.ICAO}
 	_, prefixes, err := l.List(ctx, site.ICAO+"/", "/")
 	if err != nil {
@@ -109,7 +129,7 @@ func Latest(ctx context.Context, l Lister, site radar.Site, now time.Time) (*sca
 	if v == nil {
 		return nil, nil //nolint:nilnil // nil means the site has no scan
 	}
-	return refFor(site, v, fallback)
+	return &found{vol: v, fallback: fallback, ring: ring, s: s}, nil
 }
 
 // parseSlots turns the delimiter LIST's common prefixes ("KTLX/", "KTLX/1/",
@@ -152,6 +172,9 @@ func (s searcher) listSlots(ctx context.Context, slots []int) ([]*volume, error)
 		g.Go(func() error {
 			objs, _, err := s.l.List(gctx, s.icao+"/"+strconv.Itoa(slot)+"/", "")
 			vols[i] = winningVolume(objs)
+			if vols[i] != nil {
+				vols[i].slot = slot
+			}
 			return err
 		})
 	}
@@ -165,26 +188,27 @@ func (s searcher) listSlots(ctx context.Context, slots []int) ([]*volume, error)
 // ranking, the newest non-header-only volume (or the newest header-only one
 // when nothing else exists).
 func (s searcher) fanOut(ctx context.Context, ring []int) (*volume, error) {
+	ranked, err := s.ranked(ctx, ring)
+	if err != nil || len(ranked) == 0 {
+		return nil, err
+	}
+	return ranked[len(ranked)-1], nil
+}
+
+// ranked LISTs every slot of ring and returns level2.py:history's ranking,
+// oldest first: the non-header-only volumes, or all of them when nothing else
+// exists, stably sorted by stamp.
+func (s searcher) ranked(ctx context.Context, ring []int) ([]*volume, error) {
 	vols, err := s.listSlots(ctx, ring)
 	if err != nil {
 		return nil, err
 	}
-	var best, bestAny *volume
-	for _, v := range vols {
-		if v == nil {
-			continue
-		}
-		if bestAny == nil || v.stamp >= bestAny.stamp {
-			bestAny = v
-		}
-		if !v.headerOnly() && (best == nil || v.stamp >= best.stamp) {
-			best = v
-		}
+	vols = slices.DeleteFunc(vols, func(v *volume) bool { return v == nil })
+	if usable := slices.DeleteFunc(slices.Clone(vols), (*volume).headerOnly); len(usable) > 0 {
+		vols = usable
 	}
-	if best == nil {
-		return bestAny, nil
-	}
-	return best, nil
+	slices.SortStableFunc(vols, func(a, b *volume) int { return strings.Compare(a.stamp, b.stamp) })
+	return vols, nil
 }
 
 // sample is one non-empty sampled slot: its position in the current interval.

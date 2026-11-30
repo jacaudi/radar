@@ -399,13 +399,15 @@ func TestHostileRecordsHitTheBudget(t *testing.T) {
 	if !errors.As(err, &se) || se.Code != scan.DecodeFailed || se.Detail != "could not read Level II volume" {
 		t.Fatalf("error = %v, want decode_failed", err)
 	}
-	// Without a budget this input decodes ~15 GB; the cap is 512 MiB of
-	// gates plus the records being unpacked when it trips: one per worker,
-	// each ~60 MB inflated and copied once (measured: 648 MiB with one
-	// worker, +~120 MiB per extra worker, 1004 MiB with four).
-	workers := runtime.GOMAXPROCS(0)
-	if limit := uint64(1<<30 + workers*128<<20); after.TotalAlloc-before.TotalAlloc > limit {
-		t.Errorf("hostile decode allocated %d MiB, want under %d", (after.TotalAlloc-before.TotalAlloc)>>20, limit>>20)
+	// Without a budget this input decodes ~15 GB. With one, the bytes
+	// allocated are bounded by the caps, whatever the worker count: the
+	// inflated cap (read once into chunks, copied once into the record
+	// buffer: 2x), the gate cap at 4 bytes a gate, and 256 MiB for read
+	// buffers and parsing garbage. 1.25 GiB. (Measured with 4 workers:
+	// ~1.0 GiB, ~1.2 GiB under -race.)
+	const ceiling = 2*maxInflatedBytes + 4*maxGates + 256<<20
+	if got := after.TotalAlloc - before.TotalAlloc; got > ceiling {
+		t.Errorf("hostile decode allocated %d MiB, want under %d", got>>20, uint64(ceiling)>>20)
 	}
 }
 

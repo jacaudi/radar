@@ -168,6 +168,49 @@ func (h *harness) cycles(n int, targets []config.Target, minRerender time.Durati
 	if err := run(ctx, h.p, targets, map[string]string{"l2": "reflectivity"}, interval, minRerender, h.rec, clock, fakeAfter); err != nil {
 		h.t.Fatalf("run: %v", err)
 	}
+	if i != n {
+		h.t.Errorf("ran %d cycles, want %d", i, n)
+	}
+}
+
+func TestDependencyDeadlineIsAnError(t *testing.T) {
+	h := newHarness(t)
+	h.p.discover = func(string) (*scan.Ref, error) {
+		return nil, fmt.Errorf("x: %w", context.DeadlineExceeded) // the dependency's own timeout
+	}
+	h.cycles(2, []config.Target{target("TLX")}, 120*time.Second, func(int) {}, func(_ int, _, out []string) {
+		eq(t, "outcomes", out, []string{"TLX:l2:png:error"})
+	})
+	if len(h.rec.errs) != 2 || !errors.Is(h.rec.errs[0], context.DeadlineExceeded) {
+		t.Errorf("rec.Error got %v, want two deadline errors", h.rec.errs)
+	}
+}
+
+func TestCancelDuringRenderIsSilent(t *testing.T) {
+	p := &fakePipeline{
+		discover: func(string) (*scan.Ref, error) { return ref("TLX", "a", true, 3), nil },
+		status:   func(scan.Ref) (bool, bool, bool) { return false, false, false },
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	entered := make(chan struct{})
+	p.renderIdl = func(scan.Ref) (bool, bool, error) {
+		close(entered)
+		<-ctx.Done()
+		return false, false, ctx.Err()
+	}
+	rec := &fakeRec{}
+	done := make(chan error, 1)
+	go func() {
+		done <- run(ctx, p, []config.Target{target("TLX")}, map[string]string{"l2": "reflectivity"}, interval, time.Minute, rec, func() time.Time { return t0 }, func(time.Duration) <-chan time.Time { return make(chan time.Time) })
+	}()
+	<-entered
+	cancel()
+	if err := <-done; err != nil {
+		t.Fatalf("run = %v, want nil", err)
+	}
+	if o := rec.take(); len(o) != 0 || len(rec.errs) != 0 {
+		t.Errorf("outcomes %q, errors %v; want none", o, rec.errs)
+	}
 }
 
 func eq(t *testing.T, what string, got, want []string) {

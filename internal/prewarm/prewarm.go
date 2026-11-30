@@ -76,11 +76,12 @@ func run(ctx context.Context, p Pipeline, targets []config.Target, products map[
 	}
 	pl := &poller{p: p, products: products, minRerender: minRerender, rec: rec, now: now}
 	states := make([]state, len(targets))
+cycles:
 	for ctx.Err() == nil {
 		start := now()
 		for i, t := range targets {
-			if stopped(pl.poll(ctx, t, &states[i])) {
-				return nil
+			if err := pl.poll(ctx, t, &states[i]); err != nil {
+				break cycles // ctx ended mid-poll
 			}
 		}
 		select {
@@ -89,7 +90,7 @@ func run(ctx context.Context, p Pipeline, targets []config.Target, products map[
 		case <-after(max(interval-now().Sub(start), 0)):
 		}
 	}
-	return nil
+	return nil //nolint:nilerr // the poll error is ctx's own: ending the context is the clean shutdown Run promises, not a failure
 }
 
 func validate(p Pipeline, targets []config.Target, products map[string]string, interval, minRerender time.Duration, rec Recorder, now func() time.Time) error {
@@ -115,17 +116,17 @@ func validate(p Pipeline, targets []config.Target, products map[string]string, i
 	return nil
 }
 
-// poll runs design §6.9 steps 1–5 for one target. It returns the failure it
-// reported to the recorder, or nil; run stops when it says the context ended,
-// and a failed target is otherwise retried next cycle.
+// poll runs design §6.9 steps 1–5 for one target. It returns ctx's error when
+// ctx ended during the poll (the caller stops), and nil otherwise: any other
+// failure is reported to the recorder and the target is retried next cycle.
 func (pl *poller) poll(ctx context.Context, t config.Target, st *state) error {
 	report := func(outcome string) { pl.rec.Prewarm(t.Site.Code, t.Source, t.Format, outcome) }
 	fail := func(err error) error {
-		if !stopped(err) && ctx.Err() == nil { // on shutdown the failure is the cancellation
+		if ctx.Err() == nil { // on shutdown the failure is the cancellation
 			report(outcomeError)
 			pl.rec.Error(t, err)
 		}
-		return err
+		return ctx.Err()
 	}
 
 	ref, err := pl.p.Discover(ctx, t.Source, t.Site, pl.products[t.Source])
@@ -180,9 +181,4 @@ func shouldRender(st *state, ref *scan.Ref, at time.Time, minRerender time.Durat
 		return !st.spans360 || at.Sub(st.renderStart) >= minRerender
 	}
 	return false
-}
-
-// stopped reports whether err says the poller's context ended.
-func stopped(err error) bool {
-	return errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded)
 }

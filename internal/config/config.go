@@ -27,6 +27,10 @@ const (
 	defaultServerPort = 8080
 )
 
+// DefaultPort is the API port when PORT is unset; `radar healthcheck` probes
+// it too.
+const DefaultPort = defaultServerPort
+
 // Target is one pre-render target: a site, a source ("l2" or "l3") and an
 // output format ("png" or "geojson").
 type Target struct {

@@ -95,11 +95,5 @@ func TestBadEnvExitsNonZero(t *testing.T) {
 			}
 		})
 	}
-	t.Run("good_env_exits_zero", func(t *testing.T) {
-		cmd := exec.CommandContext(t.Context(), bin)
-		cmd.Env = append(os.Environ(), "PORT=9000")
-		if out, err := cmd.CombinedOutput(); err != nil {
-			t.Fatalf("err = %v, output %q", err, out)
-		}
-	})
+	// A good environment no longer exits: it serves (TestShutdownSequence).
 }

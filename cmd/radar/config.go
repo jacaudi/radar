@@ -10,8 +10,6 @@ import (
 )
 
 // These are set by -ldflags "-X main.version=… -X main.commit=… -X main.date=…".
-//
-//nolint:unused // set by -ldflags; read by the version subcommand (Task 29)
 var (
 	version = "development"
 	commit  = ""

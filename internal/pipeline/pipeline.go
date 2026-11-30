@@ -285,9 +285,12 @@ func (p *Pipeline) resolveSource(name string) (Source, error) {
 	return src, nil
 }
 
+// Formats lists the names of the configured renderers, sorted: the valid
+// values of the format parameter.
+func (p *Pipeline) Formats() []string { return slices.Sorted(maps.Keys(p.renderers)) }
+
 func (p *Pipeline) unknownFormat() error {
-	names := slices.Sorted(maps.Keys(p.renderers))
-	return &scan.Error{Code: scan.Unsupported, Detail: fmt.Sprintf("format must be one of %v", names)}
+	return &scan.Error{Code: scan.Unsupported, Detail: fmt.Sprintf("format must be one of %v", p.Formats())}
 }
 
 // rejectUnsupported fails loud rather than silently ignoring a caller's

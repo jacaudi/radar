@@ -1170,3 +1170,12 @@ func TestViewsResolveReturnsNoneForUnknownCombinations(t *testing.T) {
 		}
 	}
 }
+
+// Formats lists the configured renderers' names, sorted: the server validates
+// the format query parameter against it before labelling a metric with it.
+func TestFormats(t *testing.T) {
+	p := newParts(t)
+	if got := p.p.Formats(); !slices.Equal(got, []string{"geojson", "png"}) {
+		t.Errorf("Formats = %v, want [geojson png]", got)
+	}
+}

@@ -128,3 +128,18 @@ PASS
 ok  	github.com/jacaudi/radar/internal/source/level2	15.110s
 PASS
 ok  	github.com/jacaudi/radar/internal/source/level3	0.014s
+goos: linux
+goarch: arm64
+pkg: github.com/jacaudi/radar/internal/nexrad/nids
+BenchmarkDecodeTLX-4   	      21	  53479822 ns/op	12670157 B/op	     774 allocs/op
+BenchmarkDecodeTLX-4   	      22	  54350746 ns/op	12669632 B/op	     773 allocs/op
+BenchmarkDecodeTLX-4   	      19	  56354741 ns/op	12669597 B/op	     773 allocs/op
+BenchmarkDecodeTLX-4   	      22	  58049333 ns/op	12669617 B/op	     773 allocs/op
+BenchmarkDecodeTLX-4   	      26	  50634900 ns/op	12669630 B/op	     773 allocs/op
+BenchmarkDecodeTLX-4   	      18	  59914560 ns/op	12669616 B/op	     773 allocs/op
+BenchmarkDecodeTLX-4   	      20	  56416574 ns/op	12669636 B/op	     773 allocs/op
+BenchmarkDecodeTLX-4   	      26	  63303619 ns/op	12669622 B/op	     773 allocs/op
+BenchmarkDecodeTLX-4   	      21	  54257061 ns/op	12669624 B/op	     773 allocs/op
+BenchmarkDecodeTLX-4   	      22	  55444588 ns/op	12669637 B/op	     773 allocs/op
+PASS
+ok  	github.com/jacaudi/radar/internal/nexrad/nids	12.278s

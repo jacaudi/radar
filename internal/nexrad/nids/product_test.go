@@ -133,6 +133,18 @@ func TestDecodeN0BMatchesPyART(t *testing.T) {
 	checkAgainstReference(t, "smoke_l3.nids", "tlx-n0b", 250)
 }
 
+// BenchmarkDecodeTLX is the Level III decode of the TLX N0B fixture (design
+// §11.5); task perf:check gates it against the committed baseline.
+func BenchmarkDecodeTLX(b *testing.B) {
+	raw := readFixture(b, "smoke_l3.nids")
+	b.ReportAllocs()
+	for b.Loop() {
+		if _, err := Decode(b.Context(), raw); err != nil {
+			b.Fatal(err)
+		}
+	}
+}
+
 func TestDecodeN0QMatchesPyART(t *testing.T) {
 	checkAgainstReference(t, "n0q_2022.nids", "n0q-2022", 1000)
 }

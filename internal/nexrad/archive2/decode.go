@@ -161,7 +161,7 @@ func unpackRecord(ctx context.Context, rec []byte, b *budget, opts decodeOptions
 	if opts.onRecord != nil {
 		opts.onRecord()
 	}
-	return parseMessages(buf, b)
+	return parseMessages(ctx, buf, b)
 }
 
 // inflate gunzips raw when it is gzip, else returns it unchanged. The output

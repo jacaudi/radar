@@ -565,6 +565,10 @@ func TestOpenAPIServed(t *testing.T) {
 	if docs.Code != http.StatusOK || !strings.HasPrefix(docs.Header().Get("Content-Type"), "text/html") {
 		t.Errorf("/docs: status %d, type %q", docs.Code, docs.Header().Get("Content-Type"))
 	}
+	// Design §6.4 (D19): the docs page is Scalar, not Huma's default Stoplight.
+	if body := docs.Body.String(); !strings.Contains(body, "scalar") || strings.Contains(body, "stoplight") {
+		t.Errorf("/docs is not the Scalar renderer: %.200q", body)
+	}
 }
 
 // readyStub is a readiness handler with a call counter.

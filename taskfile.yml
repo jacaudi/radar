@@ -106,10 +106,28 @@ tasks:
         done
 
   build:
-    desc: Build the container image
+    desc: Build the container image for this machine's architecture
+    vars:
+      GIT_COMMIT: {sh: git rev-parse HEAD}
+      BUILD_DATE: {sh: date -u +%Y-%m-%dT%H:%M:%SZ}
     cmds:
       - task: licenses
-      - "{{.CONTAINER_CLI}} build {{.BUILD_FLAGS}} -t {{.IMAGE}} ."
+      - "{{.CONTAINER_CLI}} build {{.BUILD_FLAGS}} --build-arg RADAR_SERVICE_COMMIT={{.GIT_COMMIT}} --build-arg RADAR_SERVICE_DATE={{.BUILD_DATE}} -t {{.IMAGE}} ."
+
+  build:multiarch:
+    desc: >-
+      Build the container image for linux/amd64 and linux/arm64. With docker the
+      result is tagged IMAGE (a buildx builder is needed to push or load a
+      manifest list, e.g. BUILD_FLAGS="--push"); with podman it is the manifest
+      list IMAGE (`task build:multiarch CONTAINER_CLI=podman BUILD_FLAGS="--format docker"`),
+      pushed afterwards with `podman manifest push`.
+    vars:
+      GIT_COMMIT: {sh: git rev-parse HEAD}
+      BUILD_DATE: {sh: date -u +%Y-%m-%dT%H:%M:%SZ}
+      TARGET_FLAG: '{{if eq .CONTAINER_CLI "podman"}}--manifest{{else}}-t{{end}}'
+    cmds:
+      - task: licenses
+      - "{{.CONTAINER_CLI}} build {{.BUILD_FLAGS}} --platform linux/amd64,linux/arm64 --build-arg RADAR_SERVICE_COMMIT={{.GIT_COMMIT}} --build-arg RADAR_SERVICE_DATE={{.BUILD_DATE}} {{.TARGET_FLAG}} {{.IMAGE}} ."
 
   smoke:
     desc: Application smoke test — real data through the container, onto a map

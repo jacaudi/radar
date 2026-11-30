@@ -85,6 +85,7 @@ func New(p *pipeline.Pipeline, ready http.Handler, m *metrics.Instruments, versi
 	cfg.CreateHooks = nil // no $schema member in any body
 	cfg.Formats = map[string]huma.Format{"application/json": huma.DefaultJSONFormat}
 	cfg.DefaultFormat = "application/json"
+	cfg.DocsRenderer = huma.DocsRendererScalar // design §6.4
 	api := humago.New(mux, cfg)
 	s.registerHealth(api)
 	s.registerReady(api)

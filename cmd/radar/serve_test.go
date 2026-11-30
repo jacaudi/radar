@@ -4,8 +4,10 @@ import (
 	"context"
 	"errors"
 	"io"
+	"log/slog"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -182,4 +184,57 @@ func TestServeReturnsServerFailure(t *testing.T) {
 	if !rootCancelled.Load() {
 		t.Error("the root context must be cancelled on failure too")
 	}
+}
+
+// buildFrom wires the service from a fake environment, as serveCommand does.
+func buildFrom(t *testing.T, env map[string]string) serveParams {
+	t.Helper()
+	cfg, err := loadConfig(lookupFrom(env), 2)
+	if err != nil {
+		t.Fatalf("loadConfig: %v", err)
+	}
+	p, err := build(t.Context(), cfg, slog.New(slog.NewJSONHandler(io.Discard, nil)))
+	if err != nil {
+		t.Fatalf("build: %v", err)
+	}
+	return p
+}
+
+func status(t *testing.T, h http.Handler, path string) int {
+	t.Helper()
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequestWithContext(t.Context(), http.MethodGet, path, http.NoBody))
+	return rec.Code
+}
+
+// TestBuildRoutes pins what build exposes where: the API handler serves
+// /health and never /metrics, the admin handler serves /metrics, the
+// background loops are the readiness monitor plus the poller only when there
+// are prewarm targets, and the handler deadline leaves the API server's write
+// timeout five seconds to answer (design §6.1, §7).
+func TestBuildRoutes(t *testing.T) {
+	t.Run("without_targets", func(t *testing.T) {
+		p := buildFrom(t, nil)
+		if got := status(t, p.API, "/health"); got != http.StatusOK {
+			t.Errorf("API /health = %d, want 200", got)
+		}
+		if got := status(t, p.API, "/metrics"); got != http.StatusNotFound {
+			t.Errorf("API /metrics = %d, want 404", got)
+		}
+		if got := status(t, p.Admin, "/metrics"); got != http.StatusOK {
+			t.Errorf("admin /metrics = %d, want 200", got)
+		}
+		if got := len(p.Background); got != 1 {
+			t.Errorf("background loops = %d, want 1 (the readiness monitor)", got)
+		}
+		if want := apiWriteTimeout - 5*time.Second; p.HandlerDeadline != want {
+			t.Errorf("handler deadline = %v, want %v", p.HandlerDeadline, want)
+		}
+	})
+	t.Run("with_a_prewarm_target", func(t *testing.T) {
+		p := buildFrom(t, map[string]string{"PREWARM_TARGETS": "TLX:l2:png"})
+		if got := len(p.Background); got != 2 {
+			t.Errorf("background loops = %d, want 2 (monitor and poller)", got)
+		}
+	})
 }

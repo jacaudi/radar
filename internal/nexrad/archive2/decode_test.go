@@ -356,7 +356,7 @@ func FuzzParseMessages(f *testing.F) {
 		}
 	}
 	f.Fuzz(func(t *testing.T, buf []byte) {
-		_, _ = parseMessages(buf, newBudget(limits{inflated: 1 << 20, gates: 1 << 22}))
+		_, _ = parseMessages(t.Context(), buf, newBudget(limits{inflated: 1 << 20, gates: 1 << 22}))
 	})
 }
 
@@ -470,4 +470,33 @@ func gzipOf(tb testing.TB, b []byte) []byte {
 		tb.Fatal(err)
 	}
 	return buf.Bytes()
+}
+
+// A cancel that lands while a record is being parsed stops the parse at the
+// next message instead of finishing every radial of the record (a Level II
+// record holds hundreds). The hook cancels after inflation, before the parse.
+func TestCancelMidRecordStopsTheParse(t *testing.T) {
+	raw := readFixture(t, "smoke_l2.bin")
+	data, err := inflate(raw, newBudget(defaultLimits()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	recs, err := splitRecords(data)
+	if err != nil || len(recs) < 2 {
+		t.Fatalf("records = %d, %v", len(recs), err)
+	}
+	// The second record is radial data; sanity-check it parses fully first.
+	full, err := unpackRecord(t.Context(), recs[1], newBudget(defaultLimits()), decodeOptions{})
+	if err != nil || len(full.radials) < 10 {
+		t.Fatalf("uncancelled record: %d radials, %v", len(full.radials), err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	got, err := unpackRecord(ctx, recs[1], newBudget(defaultLimits()), decodeOptions{onRecord: cancel})
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("error = %v, want context.Canceled", err)
+	}
+	if len(got.radials) != 0 {
+		t.Errorf("parsed %d radials after the cancel, want none", len(got.radials))
+	}
 }

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -667,3 +668,48 @@ func TestDefaultTickerIsARealOne(t *testing.T) {
 }
 
 func jan2001() scan.Timestamp { return scan.Timestamp(time.Date(2001, 1, 1, 0, 0, 0, 0, time.UTC)) }
+
+// The failure hook fires on a check's transition into failure and when a
+// failing check's detail changes, not on every refresh of an outage.
+func TestFailureHookIsEdgeTriggered(t *testing.T) {
+	var mu sync.Mutex
+	var details []string
+	var detail atomic.Value
+	var failing atomic.Bool
+	detail.Store("connect timeout")
+	failing.Store(true)
+	checks := []Check{{Name: "s3_l2", Kind: KindNetwork, Required: true, Run: func(context.Context) error {
+		if failing.Load() {
+			return errors.New(detail.Load().(string))
+		}
+		return nil
+	}}}
+	m, _ := newTestMonitor(t, testConfig(t), checks, WithFailureHook(func(_ string, err error) {
+		mu.Lock()
+		defer mu.Unlock()
+		details = append(details, err.Error())
+	}))
+	refresh := func() {
+		t.Helper()
+		if err := m.refresh(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	m.bootstrap(t.Context()) // fails: first report
+	refresh()
+	refresh() // still the same outage: silent
+	detail.Store("403 forbidden")
+	refresh() // same check, new cause: reported again
+	refresh()
+	failing.Store(false)
+	refresh() // recovered: nothing to report
+	failing.Store(true)
+	detail.Store("403 forbidden")
+	refresh() // a new outage: reported again, though the text matches the last one
+	mu.Lock()
+	defer mu.Unlock()
+	want := []string{"connect timeout", "403 forbidden", "403 forbidden"}
+	if !slices.Equal(details, want) {
+		t.Errorf("hook calls = %q, want %q", details, want)
+	}
+}

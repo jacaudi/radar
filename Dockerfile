@@ -6,16 +6,26 @@
 # GOTOOLCHAIN=local, so a builder older than 1.26.10 refuses to build rather
 # than downloading a toolchain. golang:1.26 tracks the latest 1.26 patch.
 ARG RADAR_SERVICE_VERSION=development
+ARG RADAR_SERVICE_COMMIT=
+ARG RADAR_SERVICE_DATE=
 
-FROM golang:1.26 AS builder
+# The builder always runs on the build host's platform and cross-compiles
+# (CGO_ENABLED=0), so a multi-arch build never emulates the Go toolchain.
+FROM --platform=$BUILDPLATFORM golang:1.26 AS builder
 ARG RADAR_SERVICE_VERSION
+ARG RADAR_SERVICE_COMMIT
+ARG RADAR_SERVICE_DATE
+ARG TARGETOS
+ARG TARGETARCH
 ENV CGO_ENABLED=0 GOTOOLCHAIN=local
 WORKDIR /src
 COPY go.mod go.sum ./
 RUN --mount=type=cache,target=/go/pkg/mod go mod download
 COPY . .
 RUN --mount=type=cache,target=/go/pkg/mod --mount=type=cache,target=/root/.cache/go-build \
-    go build -trimpath -ldflags "-s -w -X main.version=${RADAR_SERVICE_VERSION}" -o /radar ./cmd/radar
+    GOOS=${TARGETOS} GOARCH=${TARGETARCH} go build -trimpath \
+      -ldflags "-s -w -X main.version=${RADAR_SERVICE_VERSION} -X main.commit=${RADAR_SERVICE_COMMIT} -X main.date=${RADAR_SERVICE_DATE}" \
+      -o /radar ./cmd/radar
 
 FROM gcr.io/distroless/static-debian13:nonroot
 COPY --from=builder /radar /radar

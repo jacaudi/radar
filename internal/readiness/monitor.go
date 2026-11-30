@@ -96,8 +96,9 @@ type queueMarks interface {
 // Option configures New.
 type Option func(*Monitor)
 
-// WithFailureHook sets a function called with the check name and error each
-// time a check evaluates as failed. It runs on the monitor's goroutine and
+// WithFailureHook sets a function called with the check name and error when a
+// check goes from passing (or unchecked) to failed, and again when a failing
+// check's detail changes; a check that keeps failing the same way is silent. It runs on the monitor's goroutine and
 // must not block.
 func WithFailureHook(f func(name string, err error)) Option {
 	return func(m *Monitor) { m.failHook = f }
@@ -134,6 +135,7 @@ type Monitor struct {
 	mu           sync.Mutex
 	results      []latched
 	lastPass     map[string]time.Time // retained across failures (§7.4 last_success)
+	failing      map[string]string    // detail of each check's current failure, absent while it passes
 	bootstrapped bool
 	draining     bool
 	// queueFailing is the previous render_queue verdict: the recovery half of
@@ -151,6 +153,7 @@ func New(cfg config.Config, version string, q *queue.Queue, checks []Check, opts
 		newTicker: newRealTicker,
 		results:   make([]latched, len(checks)),
 		lastPass:  map[string]time.Time{},
+		failing:   map[string]string{},
 	}
 	policies := map[string]retryPolicy{KindStatic: retryOnFailure, KindStartup: retryNever}
 	timeouts := map[string]time.Duration{KindNetwork: networkTimeout, KindStartup: startupTimeout}
@@ -261,8 +264,17 @@ func (m *Monitor) record(i int, res CheckResult, err error) {
 	if res.Status == statusPass {
 		m.lastPass[res.Name] = time.Time(res.CheckedAt)
 	}
+	// Edge-triggered: a check that stays down for an hour is reported when it
+	// goes down, and again only if its detail changes (a new cause).
+	prev, wasFailing := m.failing[res.Name]
+	report := err != nil && (!wasFailing || prev != res.Detail)
+	if err != nil {
+		m.failing[res.Name] = res.Detail
+	} else {
+		delete(m.failing, res.Name)
+	}
 	m.mu.Unlock()
-	if err != nil && m.failHook != nil {
+	if report && m.failHook != nil {
 		m.failHook(res.Name, err)
 	}
 }

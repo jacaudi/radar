@@ -8,10 +8,9 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"runtime"
 	"strconv"
 	"time"
-
-	"github.com/jacaudi/radar/internal/config"
 )
 
 // versionInfo is what `radar version` reports.
@@ -33,7 +32,6 @@ func printVersion(w io.Writer, info versionInfo, asJSON bool) error {
 
 const (
 	healthTimeout = 3 * time.Second
-	maxPortNumber = 65535
 )
 
 // errUnhealthy is /health answering with anything but 200.
@@ -43,13 +41,13 @@ var errUnhealthy = errors.New("service unhealthy")
 // an error for anything else. The image has no shell or curl, so its
 // HEALTHCHECK runs this subcommand.
 func healthcheck(ctx context.Context, lookup func(string) (string, bool)) error {
-	port := strconv.Itoa(config.DefaultPort)
-	if raw, ok := lookup("PORT"); ok {
-		port = raw
+	// The port is read as the service reads it: through the same loader, so a
+	// value the service accepted at startup (" 8080") is one the probe accepts.
+	cfg, err := loadConfig(lookup, runtime.GOMAXPROCS(0))
+	if err != nil {
+		return fmt.Errorf("healthcheck: %w", err)
 	}
-	if n, err := strconv.Atoi(port); err != nil || n < 1 || n > maxPortNumber {
-		return fmt.Errorf("PORT %q is not a port number", port)
-	}
+	port := strconv.Itoa(cfg.Port)
 	ctx, cancel := context.WithTimeout(ctx, healthTimeout)
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://"+net.JoinHostPort("127.0.0.1", port)+"/health", http.NoBody)

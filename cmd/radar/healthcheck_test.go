@@ -106,3 +106,18 @@ func TestDispatch(t *testing.T) {
 		t.Errorf("serve with a bad environment: err = %v, want one naming PORT", err)
 	}
 }
+
+// PORT goes through the service's own parser: a value the service accepts
+// (Python's int() strips whitespace) is a value the probe must accept.
+func TestHealthcheckReadsPortLikeTheService(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) }))
+	defer srv.Close()
+	if err := probe(t, " "+portOf(t, srv.URL)); err != nil {
+		t.Errorf("PORT with a leading space: %v, want a healthy probe", err)
+	}
+	for _, bad := range []string{"", "0x10", "0", "70000"} {
+		if err := probe(t, bad); err == nil || !strings.Contains(err.Error(), "PORT") {
+			t.Errorf("PORT=%q: err = %v, want a refusal naming PORT", bad, err)
+		}
+	}
+}

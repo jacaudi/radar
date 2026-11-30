@@ -52,6 +52,11 @@ const (
 	apiWriteTimeout      = 55 * time.Second
 	adminWriteTimeout    = 10 * time.Second
 	idleTimeout          = 120 * time.Second
+
+	// handlerDeadline bounds each API request's context so a request that runs
+	// out of time answers with its envelope before the server's write timeout
+	// cuts the connection (design §6.1).
+	handlerDeadline = apiWriteTimeout - 5*time.Second
 )
 
 // serveParams is everything serve needs: the two listeners and handlers, the
@@ -62,6 +67,7 @@ type serveParams struct {
 	Drain                      func() // marks the service not ready
 	Sleep                      func(d time.Duration)
 	DrainWait, ShutdownTimeout time.Duration
+	HandlerDeadline            time.Duration                     // the API handlers' request deadline
 	Background                 []func(ctx context.Context) error // run until the poller context ends
 	CancelRoot                 context.CancelFunc
 }
@@ -238,7 +244,7 @@ func build(ctx context.Context, cfg config.Config, logger *slog.Logger) (servePa
 		return serveParams{}, fmt.Errorf("observables: %w", err)
 	}
 
-	api := server.New(pl, monitor.Handler(), inst, version, server.WithErrorHook(
+	api := server.New(pl, monitor.Handler(), inst, version, server.WithHandlerDeadline(handlerDeadline), server.WithErrorHook(
 		func(ctx context.Context, r *http.Request, err error) {
 			logger.WarnContext(ctx, "unhandled error serving request", append([]any{"method", r.Method, "path", r.URL.Path}, errAttrs(err)...)...)
 		}))
@@ -259,6 +265,7 @@ func build(ctx context.Context, cfg config.Config, logger *slog.Logger) (servePa
 	return serveParams{
 		API:             api,
 		Admin:           admin,
+		HandlerDeadline: handlerDeadline,
 		Drain:           monitor.SetDraining,
 		Sleep:           time.Sleep,
 		DrainWait:       cfg.ShutdownDrain,

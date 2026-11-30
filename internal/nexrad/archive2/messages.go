@@ -1,6 +1,7 @@
 package archive2
 
 import (
+	"context"
 	"encoding/binary"
 	"errors"
 	"fmt"
@@ -47,10 +48,15 @@ type vcp struct {
 	angles []float64
 }
 
-// parseMessages walks the messages of one decompressed LDM record.
-func parseMessages(buf []byte, b *budget) (records, error) {
+// parseMessages walks the messages of one decompressed LDM record. It checks
+// ctx before every message, so a cancel bounds the work to one radial rather
+// than the whole record.
+func parseMessages(ctx context.Context, buf []byte, b *budget) (records, error) {
 	var out records
 	for off := 0; off+ctmLen+msgHeaderLen <= len(buf); {
+		if err := ctx.Err(); err != nil {
+			return out, err
+		}
 		hdr := buf[off+ctmLen:]
 		size := int(binary.BigEndian.Uint16(hdr[0:2]))
 		typ := hdr[3]

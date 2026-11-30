@@ -5,9 +5,15 @@ vars:
   VIEWER_DIR: tools/viewer
   IMAGE: radar:dev
   CONTAINER: radar-smoke
-  PORT: "8080"
-  VIEWER_PORT: "8931"
-  SITE: KSGF
+  # Each is overridable from the environment or the command line:
+  #   task smoke CONTAINER_CLI=podman BUILD_FLAGS="--format docker"
+  # (podman drops HEALTHCHECK from OCI-format images; the pod passes docker).
+  CONTAINER_CLI: '{{.CONTAINER_CLI | default "docker"}}'
+  BUILD_FLAGS: '{{.BUILD_FLAGS | default ""}}'
+  SMOKE_VIEWER: '{{.SMOKE_VIEWER | default "true"}}'
+  PORT: '{{.PORT | default "8080"}}'
+  VIEWER_PORT: '{{.VIEWER_PORT | default "8931"}}'
+  SITE: '{{.SITE | default "KSGF"}}'
 
 includes:
   go:
@@ -83,11 +89,27 @@ tasks:
     cmds:
       - uv sync
 
+  licenses:
+    desc: Collect the licence and notice files of every module the radar binary links
+    cmds:
+      - |
+        set -eu
+        : > THIRD_PARTY_LICENSES
+        go list -deps -f '{{"{{"}}with .Module{{"}}"}}{{"{{"}}.Path{{"}}"}} {{"{{"}}.Dir{{"}}"}}{{"{{"}}end{{"}}"}}' ./cmd/radar | sort -u |
+        while read -r path dir; do
+          for f in "$dir"/LICENSE* "$dir"/LICENCE* "$dir"/COPYING* "$dir"/NOTICE*; do
+            [ -f "$f" ] || continue
+            printf '== %s ==\n' "$path" >> THIRD_PARTY_LICENSES
+            cat "$f" >> THIRD_PARTY_LICENSES
+            printf '\n' >> THIRD_PARTY_LICENSES
+          done
+        done
+
   build:
     desc: Build the container image
     cmds:
-      # linux/amd64: arm-pyart ships no aarch64 wheel. See the Dockerfile.
-      - docker build --platform linux/amd64 -t {{.IMAGE}} .
+      - task: licenses
+      - "{{.CONTAINER_CLI}} build {{.BUILD_FLAGS}} -t {{.IMAGE}} ."
 
   smoke:
     desc: Application smoke test — real data through the container, onto a map
@@ -100,24 +122,26 @@ tasks:
       # that is valid and still renders to a blank map.
       - task: smoke:wire
       - task: smoke:client
+      # SMOKE_VIEWER=false skips it (the pod has no browser).
       - task: smoke:viewer
+        if: '[ "{{.SMOKE_VIEWER}}" != "false" ]'
 
   smoke:up:
     internal: true
     cmds:
-      - docker rm -f {{.CONTAINER}} 2>/dev/null || true
-      - docker run -d --name {{.CONTAINER}} --platform linux/amd64 -p {{.PORT}}:8080 --stop-timeout 60 {{.IMAGE}}
+      - "{{.CONTAINER_CLI}} rm -f {{.CONTAINER}} 2>/dev/null || true"
+      - "{{.CONTAINER_CLI}} run -d --name {{.CONTAINER}} -p {{.PORT}}:8080 -p 9090:9090 --stop-timeout 60 {{.IMAGE}}"
       - |
         for i in $(seq 1 30); do
           curl -sf http://localhost:{{.PORT}}/health >/dev/null && exit 0
           sleep 1
         done
-        echo "service never became healthy"; docker logs {{.CONTAINER}}; exit 1
+        echo "service never became healthy"; {{.CONTAINER_CLI}} logs {{.CONTAINER}}; exit 1
 
   smoke:down:
     internal: true
     cmds:
-      - docker rm -f {{.CONTAINER}} >/dev/null 2>&1 || true
+      - "{{.CONTAINER_CLI}} rm -f {{.CONTAINER}} >/dev/null 2>&1 || true"
       - pkill -f "http.server {{.VIEWER_PORT}}" >/dev/null 2>&1 || true
 
   smoke:wire:
@@ -140,11 +164,11 @@ tasks:
         curl -sf http://localhost:{{.PORT}}/ready | grep -q '"name":"smoke_decode_l2"' \
           || { echo "  FAIL /ready does not enumerate smoke_decode_l2"; exit 1; }
         echo "  ok  /ready enumerates its dependencies"
-        curl -sf http://localhost:{{.PORT}}/metrics | grep -q 'radar_dependency_up' \
+        curl -sf http://localhost:9090/metrics | grep -q 'radar_dependency_up' \
           || { echo "  FAIL /metrics does not export radar_dependency_up"; exit 1; }
         echo "  ok  /metrics exports dependency gauges"
         curl -sf --max-time 180 -o /tmp/smoke.png "http://localhost:{{.PORT}}/v1/scan/{{.SITE}}?source=l2&format=png"
-        file /tmp/smoke.png | grep -q 'PNG image data' \
+        [ "$(head -c 4 /tmp/smoke.png | tail -c 3)" = "PNG" ] \
           || { echo "  FAIL real PNG"; exit 1; }
         echo "  ok  real PNG -- now LOOK at /tmp/smoke.png; a valid PNG can still be a broken render"
         curl -s "http://localhost:{{.PORT}}/v1/scan/ZZZ" | grep -q '"error":"unknown_site"' \
@@ -154,7 +178,7 @@ tasks:
           || { echo "  FAIL min_dbz rejected on png"; exit 1; }
         echo "  ok  min_dbz rejected on png"
         # A bad env value must stop the container starting, not degrade it.
-        docker run --rm --platform linux/amd64 -e PORT=notanumber {{.IMAGE}} >/dev/null 2>&1 \
+        {{.CONTAINER_CLI}} run --rm -e PORT=notanumber {{.IMAGE}} >/dev/null 2>&1 \
           && { echo "  FAIL bad config started"; exit 1; } \
           || echo "  ok  bad config exits non-zero"
 
@@ -182,8 +206,7 @@ tasks:
       - |
         set -e
         echo "== viewer =="
-        cd {{.VIEWER_DIR}} && uv run --project ../../{{.SERVICE_DIR}} python frames.py \
-          --site {{.SITE}} --frames 1 --from http://localhost:{{.PORT}}
+        go run ./cmd/radar-frames --site {{.SITE}} --frames 1 --from http://localhost:{{.PORT}} --out {{.VIEWER_DIR}}/frames
       - |
         set -e
         cd {{.VIEWER_DIR}}
@@ -196,9 +219,8 @@ tasks:
     desc: Render N consecutive scans and open the animated viewer locally
     vars:
       FRAMES: '{{.FRAMES | default "20"}}'
-    dir: "{{.VIEWER_DIR}}"
     cmds:
-      - uv run --project ../../{{.SERVICE_DIR}} python frames.py --site {{.SITE}} --frames {{.FRAMES}}
-      - (uvx python -m http.server {{.VIEWER_PORT}} --bind 127.0.0.1 >/dev/null 2>&1 &)
+      - go run ./cmd/radar-frames --site {{.SITE}} --frames {{.FRAMES}} --out {{.VIEWER_DIR}}/frames
+      - cd {{.VIEWER_DIR}} && (uvx python -m http.server {{.VIEWER_PORT}} --bind 127.0.0.1 >/dev/null 2>&1 &)
       - sleep 1
       - echo "viewer -> http://127.0.0.1:{{.VIEWER_PORT}}/"

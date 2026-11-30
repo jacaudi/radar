@@ -96,7 +96,7 @@ func newClientVia(t *testing.T, transport http.RoundTripper) *radarclient.Client
 	return c
 }
 
-func TestIntegration_PNGGeoJSONEncodingsAndAnErrorPath(t *testing.T) { //nolint:tricorder // xtestfunc: black-box integration test of the public API
+func TestIntegration_PNGGeoJSONEncodingsAndAnErrorPath(t *testing.T) {
 	c := newClient(t)
 	ctx := t.Context()
 	site := siteFor(t)

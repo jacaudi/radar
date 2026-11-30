@@ -156,7 +156,7 @@ func (t *Transport) attempt(base http.RoundTripper, req *http.Request, bodyBytes
 		attemptCtx, cancel = context.WithTimeout(req.Context(), t.PerAttemptTimeout)
 		attemptReq = req.WithContext(attemptCtx)
 	}
-	if bodyBytes != nil { //nolint:tricorder // emptyslice: nil means "no body" (bufferBody contract); an empty buffered body must still be replayed
+	if bodyBytes != nil {
 		attemptReq.Body = io.NopCloser(bytes.NewReader(bodyBytes))
 	}
 	resp, err := base.RoundTrip(attemptReq)

@@ -101,7 +101,6 @@ func TestDispatch(t *testing.T) {
 		t.Errorf("version --bogus: err = %v, want a usageError", err)
 	}
 	err = dispatch(t.Context(), nil, lookupFrom(map[string]string{"PORT": "0x10"}), &out)
-	//nolint:tricorder // the contract under test is that a bad environment names the variable (Review Focus 4)
 	if err == nil || !strings.Contains(err.Error(), "PORT") {
 		t.Errorf("serve with a bad environment: err = %v, want one naming PORT", err)
 	}
@@ -116,7 +115,6 @@ func TestHealthcheckReadsPortLikeTheService(t *testing.T) {
 		t.Errorf("PORT with a leading space: %v, want a healthy probe", err)
 	}
 	for _, bad := range []string{"", "0x10", "0", "70000"} {
-		//nolint:tricorder // the contract under test is that a bad PORT names the variable (Review Focus 4)
 		if err := probe(t, bad); err == nil || !strings.Contains(err.Error(), "PORT") {
 			t.Errorf("PORT=%q: err = %v, want a refusal naming PORT", bad, err)
 		}

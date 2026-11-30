@@ -8,7 +8,7 @@ import (
 func TestAPIError_ErrorString(t *testing.T) {
 	err := &APIError{Code: "queue_full", Detail: "render queue is full", Status: 503}
 	want := "radar: queue_full (HTTP 503): render queue is full"
-	if got := err.Error(); got != want { //nolint:tricorder // errstrcmp: the rendered message is the contract under test
+	if got := err.Error(); got != want {
 		t.Errorf("Error() = %q, want %q", got, want)
 	}
 }

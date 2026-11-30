@@ -144,7 +144,7 @@ func (r *fakeRenderer) Render(_ context.Context, _ *scan.DecodedScan, _ []bool, 
 		block()
 	}
 	if pv != nil {
-		panic(pv) //nolint:tricorder // testpanic: the panic is the behaviour under test
+		panic(pv)
 	}
 	if err != nil {
 		return nil, nil, err

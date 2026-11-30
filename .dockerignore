@@ -12,6 +12,5 @@ bin/
 Dockerfile
 .dockerignore
 .golangci.yml
-.custom-gcl.yml
 .taskfiles/
 .task/

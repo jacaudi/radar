@@ -687,6 +687,28 @@ func TestClutterFloorPerFormat(t *testing.T) {
 	}
 }
 
+// TestRenderersLearnTheFloorsTheMaskWasBuiltWith: the GeoJSON renderer keeps
+// the gates the dBZ floor alone excluded as data (option 2), so it must be told
+// the floor and the RHO floor of the mask it receives.
+func TestRenderersLearnTheFloorsTheMaskWasBuiltWith(t *testing.T) {
+	pt := newParts(t) // PNG floor 15, GeoJSON floor 20, RHO floor 0.85
+	mustServe(t, pt.p, req())
+	if o, _, _ := pt.png.seen(); o.Floors == nil || *o.Floors != (scan.MaskFloors{MinDBZ: 15, MinRHO: 0.85}) {
+		t.Errorf("PNG floors = %+v, want 15 dBZ and 0.85", o.Floors)
+	}
+	gj := newGeoJSON()
+	pt.p.renderers["geojson"] = gj
+	mustServe(t, pt.p, req(func(r *Request) { r.Format = "geojson" }))
+	if o, _, _ := gj.seen(); o.Floors == nil || *o.Floors != (scan.MaskFloors{MinDBZ: 20, MinRHO: 0.85}) {
+		t.Errorf("GeoJSON floors = %+v, want 20 dBZ and 0.85", o.Floors)
+	}
+	floor := 35.0
+	mustServe(t, pt.p, req(func(r *Request) { r.Format, r.MinDBZ = "geojson", &floor }))
+	if o, _, _ := gj.seen(); o.Floors == nil || o.Floors.MinDBZ != 35 {
+		t.Errorf("GeoJSON floors with min_dbz=35: %+v", o.Floors)
+	}
+}
+
 func TestDiscoveryCacheExpires(t *testing.T) {
 	pt := newParts(t, func(c *config.Config) { c.DiscoveryTTL = 30 * time.Second })
 	mustServe(t, pt.p, req())

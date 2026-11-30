@@ -228,7 +228,10 @@ func TestDefaultsAreL2PNGRaw(t *testing.T) {
 	if e.l3.latest.Load() != 0 || e.geo.calls.Load() != 0 {
 		t.Error("a non-default source or format was used")
 	}
-	if got := e.png.seen(); got != scan.DefaultRenderOptions() {
+	// The pipeline adds the mask floors; every request-supplied option is the default.
+	got := e.png.seen()
+	got.Floors = nil
+	if got != scan.DefaultRenderOptions() {
 		t.Errorf("options = %+v, want the defaults", got)
 	}
 	var meta map[string]any
@@ -674,6 +677,36 @@ func TestEveryMatrixCellServesOverHTTP(t *testing.T) {
 				t.Errorf("vcp = %v", meta["vcp"])
 			}
 		})
+	}
+}
+
+// test_matrix.py::test_embedded_geojson_metadata_is_a_strict_subset_of_the_header,
+// with the real GeoJSON renderer: every key of the payload's metadata member is
+// in X-Radar-Metadata with the same value.
+func TestEmbeddedGeoJSONMetadataIsASubsetOfTheHeader(t *testing.T) {
+	e := newEnv(t, func(c *envCfg) { c.realGeoJSON = true })
+	rec := e.get(t, "/v1/scan/TLX?source=l3&product=N0B&format=geojson")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d: %s", rec.Code, rec.Body.String())
+	}
+	var header map[string]any
+	if err := json.Unmarshal([]byte(rec.Header().Get("X-Radar-Metadata")), &header); err != nil {
+		t.Fatal(err)
+	}
+	var body struct {
+		Type     string         `json:"type"`
+		Metadata map[string]any `json:"metadata"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+		t.Fatalf("body is not the real renderer's JSON: %v", err)
+	}
+	if body.Type != "FeatureCollection" || len(body.Metadata) == 0 || len(body.Metadata) >= len(header) {
+		t.Fatalf("type %q, %d embedded keys, %d header keys", body.Type, len(body.Metadata), len(header))
+	}
+	for k, v := range body.Metadata {
+		if hv, ok := header[k]; !ok || fmt.Sprint(hv) != fmt.Sprint(v) {
+			t.Errorf("%s: embedded %v, header %v (present %v)", k, v, hv, ok)
+		}
 	}
 }
 

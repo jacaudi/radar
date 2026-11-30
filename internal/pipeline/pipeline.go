@@ -229,6 +229,9 @@ func (p *Pipeline) renderWork(ctx context.Context, src Source, rend Renderer, re
 	if err != nil {
 		return cache.Entry{}, err
 	}
+	// The renderer is told the floors the mask was built with, so the GeoJSON
+	// one can tell a gate excluded only by the dBZ floor from the rest.
+	opts.Floors = &scan.MaskFloors{MinDBZ: minDBZ, MinRHO: p.cfg.Style.ClutterMinRhoHV}
 	payload, bbox, err := rend.Render(ctx, d, excluded, opts)
 	if err != nil {
 		return cache.Entry{}, err

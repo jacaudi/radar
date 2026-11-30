@@ -23,6 +23,7 @@ import (
 	"github.com/jacaudi/radar/internal/metrics"
 	"github.com/jacaudi/radar/internal/pipeline"
 	"github.com/jacaudi/radar/internal/queue"
+	"github.com/jacaudi/radar/internal/render/geojson"
 	"github.com/jacaudi/radar/internal/scan"
 )
 
@@ -192,6 +193,7 @@ type envCfg struct {
 	ready          http.Handler
 	opts           []Option
 	mods           []func(*config.Config)
+	realGeoJSON    bool // serve format=geojson with the real renderer, not the fake
 }
 
 // env is a server over a real pipeline with fake sources and renderers.
@@ -235,12 +237,20 @@ func newEnv(t *testing.T, mods ...func(*envCfg)) *env {
 		l2: newFetcher("l2", testProduct), l3: newFetcher("l3", "N0B", "N0Q"),
 		png: newPNG(), geo: newGeoJSON(), metrics: mh, hook: &hookLog{},
 	}
+	renderers := map[string]pipeline.Renderer{"png": e.png, "geojson": e.geo}
+	if ec.realGeoJSON {
+		var levels []float64
+		for _, v := range cfg.DBZLevelValues() {
+			levels = append(levels, float64(v))
+		}
+		renderers["geojson"] = geojson.New(levels, cfg.GeoJSONDecimate, cfg.Style.VMin, cfg.Style.VMax)
+	}
 	p := pipeline.New(t.Context(), cfg, ec.version,
 		map[string]pipeline.Source{
 			"l2": {Products: []string{testProduct}, DefaultProduct: testProduct, Fetcher: e.l2},
 			"l3": {Products: []string{"N0B", "N0Q"}, DefaultProduct: "N0B", Fetcher: e.l3},
 		},
-		map[string]pipeline.Renderer{"png": e.png, "geojson": e.geo},
+		renderers,
 		c, q, m, pipeline.WithClock(func() time.Time { return when.Add(ec.age) }))
 	opts := append([]Option{WithErrorHook(e.hook.hook)}, ec.opts...)
 	e.h = New(p, ec.ready, m, ec.version, opts...)

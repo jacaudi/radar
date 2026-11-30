@@ -62,12 +62,27 @@ func (d *DecodedScan) NRays() int { return len(d.Azimuth) }
 // Spans360 reports whether the sweep covers a full circle.
 func (d *DecodedScan) Spans360() bool { return geo.Spans360(d.Azimuth) }
 
-// RenderOptions are the per-request PNG render options.
+// MaskFloors are the two floors clutter.Mask applied to build the excluded
+// mask a renderer receives. They let a renderer tell a gate excluded only by
+// the dBZ floor (it has a real value, below the floor) from one excluded as
+// invalid, for low RHO or as speckle.
+type MaskFloors struct {
+	MinDBZ float64 // REF strictly below this is excluded
+	MinRHO float64 // RHO below this, or NaN, is excluded when the sweep carries RHO
+}
+
+// RenderOptions are the per-request render options. The view fields are the
+// PNG's; Floors is set by the pipeline for every renderer and read by the
+// GeoJSON one.
 type RenderOptions struct {
 	Width, Height        int
 	RangeKM              float64
 	CenterLat, CenterLon *float64
 	View                 string
+	// Floors are the floors the excluded mask was built with. Nil means they
+	// are unknown, and a renderer must treat every excluded gate as having no
+	// data.
+	Floors *MaskFloors
 }
 
 // DefaultRenderOptions returns the render defaults carried over from DRAS.

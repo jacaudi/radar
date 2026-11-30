@@ -244,7 +244,9 @@ deadline of `WriteTimeout − 5 s` (50 s, §7). The value is derived in one
 place: `cmd/radar` defines `apiWriteTimeout` and passes
 `server.WithHandlerDeadline(apiWriteTimeout − 5 s)` to the server, so the two
 cannot drift (D5; the server's own 50 s default exists only for a bare
-`server.New`, and `TestBuildRoutes` pins the wiring). On expiry the caller gets the
+`server.New`; `TestBuildRoutes` pins that `cmd/radar`'s value leaves the write
+timeout five seconds, and `internal/server`'s `TestDeadlineReturnsEnvelope`
+pins that the option takes effect). On expiry the caller gets the
 envelope: `queue_full` if it was still waiting for admission or a worker,
 otherwise `internal` ("request deadline exceeded", during discovery as well as
 during a render); the flight carries on (rule above) and fills the cache. The
@@ -562,7 +564,7 @@ lon/lat, scalerank).
 - Lines are densified at render time (0.05° steps) so long lon/lat segments
   curve correctly.
 - Startup decodes the embedded data once; the readiness `basemap_data` check
-  reports it. The committed size is **3,803,064 bytes** across the 10 `.rbml` layer
+  reports it. The committed size is **3,802,820 bytes** across the 10 `.rbml` layer
   files, recorded here and in `internal/basemap/data/README` (D14; Task 18
   report), far under the 50 MB line above which the builder would simplify
   (Douglas-Peucker at ≤ 1 output pixel at the smallest `range_km`, 50 km).
@@ -612,13 +614,14 @@ lon/lat through §6.5.
 - Rings are assembled into polygons; holes go to the smallest containing shell;
   islands inside holes become their own polygons.
 
-Acceptance (experiment 3's condition, as ruled; D2): on every L2 and L3
-fixture, including the stormy one, Go matches the contourpy oracle per band in
-index space within 0.1%; against Python's band areas (golden areas, §11,
+Acceptance (experiment 3's condition, as ruled; D2): on the fixtures the
+contourpy oracle covers (`l2-storm`, `l2-progress` and `tlx-n0b`), Go matches
+it per band in index space within 0.1%; against Python's band areas (golden areas, §11,
 regenerated with orientation-correct holes) each band of at least 25 dBZ and at
 least 100 km² is held to a tolerance table at the measured gap plus 0.5
 percentage points, citing the owner's option-2 ruling. The largest gap is
-−5.82% (`l2-progress`, 40 dBZ band; up to about −6.4 points across the table),
+−5.82% (`l2-progress`, 40 dBZ band; the table's largest tolerance is 6.4 points, a ceiling of measured gap plus
+0.5 points, not a measured gap),
 above the original 1% criterion, accepted because the owner chose non-bridging
 semantics. The 20–25 band and smaller bands are exempt and their areas are
 logged. Every ring is closed, valid, without self-intersection, with RFC 7946
@@ -1026,7 +1029,7 @@ freshness guard (20 min) and its cache time (10 min).
 - **Level II budget for the reported 3 s target**: 1.83 s of bzip2 alone before
   parallel and early-stop decoding (§6.3). Only the no-regression gates are
   enforced.
-- **Basemap size**: 3,803,064 bytes as generated (§6.7.2); no longer a risk.
+- **Basemap size**: 3,802,820 bytes as generated (§6.7.2); no longer a risk.
 - **Huma overrides**: three behaviours must stay overridden across Huma
   upgrades; tests pin them.
 - **Consumer options**: whether DRAS sends `view=metro` or a non-default size
@@ -1137,7 +1140,7 @@ described the intended behaviour.
 | D11 | §11 item 6 | `FROM --platform=$BUILDPLATFORM`, `build:multiarch` (code fixed; not run in the pod) |
 | D12 | §11 item 6 | commit and date injected (code fixed) |
 | D13 | §6.7.2 | sha256 per raw file, not per release zip; plan Task 18 |
-| D14 | §6.7.2 | committed size 3,803,064 bytes; Task 18 report |
+| D14 | §6.7.2 | committed size 3,802,820 bytes; Task 18 report |
 | D15 | §6.7 | the radar marker's label sits right, as in Python (`furniture.py:177-186`); code left as built |
 | D16 | §6.7 | bbox is sampled every 32nd gate; ledger Task 19 ruling |
 | D17 | §6.1 | Level II decode checks the context per message (code fixed) |

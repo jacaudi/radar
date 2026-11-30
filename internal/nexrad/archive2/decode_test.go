@@ -400,12 +400,19 @@ func TestHostileRecordsHitTheBudget(t *testing.T) {
 		t.Fatalf("error = %v, want decode_failed", err)
 	}
 	// Without a budget this input decodes ~15 GB. With one, the bytes
-	// allocated are bounded by the caps, whatever the worker count: the
-	// inflated cap (read once into chunks, copied once into the record
-	// buffer: 2x), the gate cap at 4 bytes a gate, and 256 MiB for read
-	// buffers and parsing garbage. 1.25 GiB. (Measured with 4 workers:
-	// ~1.0 GiB, ~1.2 GiB under -race.)
-	const ceiling = 2*maxInflatedBytes + 4*maxGates + 256<<20
+	// allocated are bounded by the caps, whatever the worker count:
+	//   - 2*maxInflatedBytes: the inflated cap, read once into 1 MiB
+	//     chunks and copied once into the record buffer;
+	//   - 4*maxGates: the gate cap at 4 bytes a gate;
+	//   - 512 MiB: read buffers, parsing garbage, and the race detector,
+	//     which adds ~50 MiB per in-flight record.
+	// 1.5 GiB in all. Allocation rises with each worker up to 4 (each
+	// inflates one more record before the gate budget trips) and falls
+	// once the shared inflated budget binds first. Measured TotalAlloc
+	// under -race, MiB by GOMAXPROCS: 1→705, 2→882, 3→1059, 4→1236,
+	// 5→281, 8→291, 32→332; the peak is 1236 at 4 workers (1007
+	// without -race).
+	const ceiling = 2*maxInflatedBytes + 4*maxGates + 512<<20
 	if got := after.TotalAlloc - before.TotalAlloc; got > ceiling {
 		t.Errorf("hostile decode allocated %d MiB, want under %d", got>>20, uint64(ceiling)>>20)
 	}

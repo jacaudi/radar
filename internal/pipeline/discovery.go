@@ -50,14 +50,16 @@ func (p *Pipeline) discover(ctx context.Context, source string, src Source, site
 		if ref, ok := p.cachedDiscovery(key); ok {
 			return ref, nil
 		}
-		fctx, cancel := context.WithTimeout(p.root, discoveryTimeout)
-		defer cancel()
-		ref, err := p.latest(fctx, source, src, site, product)
-		if err != nil {
-			return nil, err
-		}
-		p.storeDiscovery(key, ref)
-		return ref, nil
+		return guard(func() (any, error) {
+			fctx, cancel := context.WithTimeout(p.root, discoveryTimeout)
+			defer cancel()
+			ref, err := p.latest(fctx, source, src, site, product)
+			if err != nil {
+				return nil, err
+			}
+			p.storeDiscovery(key, ref)
+			return ref, nil
+		})
 	})
 	select {
 	case res := <-ch:

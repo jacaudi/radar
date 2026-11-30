@@ -80,7 +80,8 @@ type Pipeline struct {
 	m         *metrics.Instruments
 	now       func() time.Time
 	hook      func(source, site, reason string)
-	group     singleflight.Group
+	group     singleflight.Group // discovery flights
+	flights   *flights           // render flights
 
 	mu   sync.Mutex // guards disc and pub
 	disc map[discKey]discovered
@@ -94,7 +95,7 @@ type Pipeline struct {
 func New(ctx context.Context, cfg config.Config, version string, sources map[string]Source, renderers map[string]Renderer, c *cache.Cache, q *queue.Queue, m *metrics.Instruments, opts ...Option) *Pipeline {
 	p := &Pipeline{
 		root: ctx, cfg: cfg, version: version, sources: sources, renderers: renderers,
-		cache: c, queue: q, m: m, now: time.Now,
+		cache: c, queue: q, m: m, now: time.Now, flights: newFlights(),
 		disc: make(map[discKey]discovered), pub: make(map[pubKey]published),
 	}
 	for _, o := range opts {
@@ -149,29 +150,71 @@ func (p *Pipeline) Serve(ctx context.Context, r Request) (Response, error) {
 	}
 	key := cacheKey(*ref, format, opts, floor)
 	if e, hit := p.cache.Get(key); hit {
-		// Recompute the age so a cached response reports current freshness.
-		e.Metadata.DataAgeSeconds = p.dataAge(*ref)
-		return Response{Payload: e.Payload, Metadata: e.Metadata, MediaType: rend.MediaType(), CacheHit: true}, nil
+		return p.hitResponse(e, rend, *ref), nil
 	}
 	return p.renderMiss(ctx, src, rend, *ref, opts, floor, key)
 }
 
-// renderMiss is the expensive path, run only after admission: the download
-// and decode are inside the queue's bound along with the render.
+// renderMiss joins (or starts) the render flight for key. The flight admits,
+// re-checks the cache, downloads, decodes and renders under the service root
+// context; this caller waits on its own ctx and leaves alone (design §6.1).
 func (p *Pipeline) renderMiss(ctx context.Context, src Source, rend Renderer, ref scan.Ref, opts scan.RenderOptions, floor float64, key string) (Response, error) {
-	release, err := p.queue.Admit(ctx)
-	if err != nil {
-		return Response{}, err
+	fl, ch := p.flights.join(p.root, key, p.cfg.RenderQueueTimeout+renderFlightGrace, p.flightWork(src, rend, ref, opts, floor, key)) //nolint:contextcheck // flights derive from the service root context (design §6.1)
+	defer p.flights.leave(key, fl)
+	select {
+	case res := <-ch:
+		if res.Err != nil {
+			return Response{}, envelope(res.Err)
+		}
+		resp, _ := res.Val.(Response)
+		return resp, nil
+	case <-ctx.Done():
+		return Response{}, p.flights.ended(fl, ctx.Err())
 	}
-	defer release()
+}
 
+// flightWork is the body of a render flight: admit, re-check the cache, render.
+func (p *Pipeline) flightWork(src Source, rend Renderer, ref scan.Ref, opts scan.RenderOptions, floor float64, key string) flightFunc {
+	return func(ctx context.Context, admitted func()) (Response, error) {
+		release, err := p.queue.Admit(ctx)
+		if err != nil {
+			return Response{}, err
+		}
+		defer release()
+		admitted()
+		// Cancelled between admission and the mark: the last waiter left first.
+		if err := ctx.Err(); err != nil {
+			return Response{}, err
+		}
+		// A render that finished while this flight queued is not repeated.
+		if e, hit := p.cache.Get(key); hit {
+			return p.hitResponse(e, rend, ref), nil
+		}
+		e, err := p.renderWork(ctx, src, rend, ref, opts, floor, key)
+		if err != nil {
+			return Response{}, err
+		}
+		return Response{Payload: e.Payload, Metadata: e.Metadata, MediaType: e.MediaType}, nil
+	}
+}
+
+// hitResponse serves a cached entry with its age recomputed.
+func (p *Pipeline) hitResponse(e cache.Entry, rend Renderer, ref scan.Ref) Response {
+	e.Metadata.DataAgeSeconds = p.dataAge(ref)
+	return Response{Payload: e.Payload, Metadata: e.Metadata, MediaType: rend.MediaType(), CacheHit: true}
+}
+
+// renderWork is the expensive part, run only while a worker is held: the
+// download and decode are inside the queue's bound along with the render. It
+// caches the result.
+func (p *Pipeline) renderWork(ctx context.Context, src Source, rend Renderer, ref scan.Ref, opts scan.RenderOptions, floor float64, key string) (cache.Entry, error) {
 	raw, err := src.Fetcher.Download(ctx, ref)
 	if err != nil {
-		return Response{}, err
+		return cache.Entry{}, err
 	}
 	d, err := src.Fetcher.Decode(ctx, raw, ref)
 	if err != nil {
-		return Response{}, err
+		return cache.Entry{}, err
 	}
 	// Between decode and render, so every format sees the same gates and the
 	// bbox keeps describing one data extent per scan.
@@ -184,19 +227,51 @@ func (p *Pipeline) renderMiss(ctx context.Context, src Source, rend Renderer, re
 	}
 	excluded, err := clutter.Mask(ctx, d, minDBZ, p.cfg.Style.ClutterMinRhoHV, p.cfg.Style.DespeckleSize, p.cfg.Style.ClutterFilter)
 	if err != nil {
-		return Response{}, err
+		return cache.Entry{}, err
 	}
 	payload, bbox, err := rend.Render(ctx, d, excluded, opts)
 	if err != nil {
-		return Response{}, err
+		return cache.Entry{}, err
 	}
 	if len(payload) > p.cfg.MaxPayloadBytes {
 		// Reject rather than truncate, and never cache it.
-		return Response{}, &scan.Error{Code: scan.Internal, Detail: "rendered payload exceeds the configured limit"}
+		return cache.Entry{}, &scan.Error{Code: scan.Internal, Detail: "rendered payload exceeds the configured limit"}
 	}
 	md := scan.NewMetadata(d, rend.Name(), bbox, p.dataAge(ref), p.version)
-	p.cache.Set(key, cache.Entry{Payload: payload, Metadata: md, MediaType: rend.MediaType(), Spans360: d.Spans360()})
-	return Response{Payload: payload, Metadata: md, MediaType: rend.MediaType()}, nil
+	e := cache.Entry{Payload: payload, Metadata: md, MediaType: rend.MediaType(), Spans360: d.Spans360()}
+	p.cache.Set(key, e)
+	return e, nil
+}
+
+// RenderIdle is the pre-render entry (design §6.9, §6.11): it renders ref with
+// the default options only when the queue is entirely idle, and never starts
+// or joins a flight. rendered is false when the queue was busy; when the
+// payload was already cached after admission, rendered is true and spans360
+// comes from that entry.
+func (p *Pipeline) RenderIdle(ctx context.Context, ref scan.Ref, format string) (rendered, spans360 bool, err error) {
+	rend, ok := p.renderers[format]
+	if !ok {
+		return false, false, p.unknownFormat()
+	}
+	src, ok := p.sources[ref.Source]
+	if !ok {
+		return false, false, &scan.Error{Code: scan.Unsupported, Detail: fmt.Sprintf("source %q is not configured", ref.Source)}
+	}
+	release, ok := p.queue.AdmitIdle()
+	if !ok {
+		return false, false, nil
+	}
+	defer release()
+	opts, floor := scan.DefaultRenderOptions(), p.cfg.GeoJSONMinDBZ
+	key := cacheKey(ref, format, opts, floor)
+	if e, hit := p.cache.Get(key); hit {
+		return true, e.Spans360, nil
+	}
+	e, err := p.renderWork(ctx, src, rend, ref, opts, floor, key)
+	if err != nil {
+		return false, false, err
+	}
+	return true, e.Spans360, nil
 }
 
 func (p *Pipeline) resolveSource(name string) (Source, error) {
@@ -329,11 +404,12 @@ func (p *Pipeline) stalenessBound() time.Duration {
 }
 
 // Status reports, for a scan and format rendered with the default options,
-// whether its payload is cached, whether a render of it is in flight (always
-// false until render single-flight exists), and the cached sweep's Spans360.
+// whether its payload is cached, whether a render of it is in flight, and the
+// cached sweep's Spans360.
 func (p *Pipeline) Status(ref scan.Ref, format string) (cached, inFlight, spans360 bool) {
-	e, ok := p.cache.Get(cacheKey(ref, format, scan.DefaultRenderOptions(), p.cfg.GeoJSONMinDBZ))
-	return ok, false, ok && e.Spans360
+	key := cacheKey(ref, format, scan.DefaultRenderOptions(), p.cfg.GeoJSONMinDBZ)
+	e, ok := p.cache.Get(key)
+	return ok, p.flights.has(key), ok && e.Spans360
 }
 
 // Record tells the pipeline what the poller learned about target t at time at.

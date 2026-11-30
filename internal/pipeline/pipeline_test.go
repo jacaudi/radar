@@ -139,6 +139,8 @@ type fakeRenderer struct {
 
 	calls atomic.Int32
 
+	onRender func() // set only while no render is running
+
 	mu       sync.Mutex
 	payload  []byte
 	opts     scan.RenderOptions
@@ -162,6 +164,9 @@ func (r *fakeRenderer) AcceptsMinDBZ() bool      { return r.min }
 
 func (r *fakeRenderer) Render(_ context.Context, d *scan.DecodedScan, excluded []bool, opts scan.RenderOptions) ([]byte, []float64, error) {
 	r.calls.Add(1)
+	if r.onRender != nil {
+		r.onRender()
+	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.opts = opts

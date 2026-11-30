@@ -1290,8 +1290,7 @@ func TestPollerDiscoveryHasItsOwnTimeout(t *testing.T) {
 		}
 	})
 	site, _ := radar.Lookup("ATX")
-	_, err := pt.p.Discover(t.Context(), "l2", site, testProduct)
-	if err == nil {
+	if _, err := pt.p.Discover(t.Context(), "l2", site, testProduct); err == nil {
 		t.Fatal("a hung discovery returned no error")
 	}
 }

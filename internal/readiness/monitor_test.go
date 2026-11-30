@@ -674,13 +674,14 @@ func jan2001() scan.Timestamp { return scan.Timestamp(time.Date(2001, 1, 1, 0, 0
 func TestFailureHookIsEdgeTriggered(t *testing.T) {
 	var mu sync.Mutex
 	var details []string
-	var detail atomic.Value
+	var detail atomic.Pointer[string]
 	var failing atomic.Bool
-	detail.Store("connect timeout")
+	setDetail := func(s string) { detail.Store(&s) }
+	setDetail("connect timeout")
 	failing.Store(true)
 	checks := []Check{{Name: "s3_l2", Kind: KindNetwork, Required: true, Run: func(context.Context) error {
 		if failing.Load() {
-			return errors.New(detail.Load().(string))
+			return errors.New(*detail.Load())
 		}
 		return nil
 	}}}
@@ -698,13 +699,13 @@ func TestFailureHookIsEdgeTriggered(t *testing.T) {
 	m.bootstrap(t.Context()) // fails: first report
 	refresh()
 	refresh() // still the same outage: silent
-	detail.Store("403 forbidden")
+	setDetail("403 forbidden")
 	refresh() // same check, new cause: reported again
 	refresh()
 	failing.Store(false)
 	refresh() // recovered: nothing to report
 	failing.Store(true)
-	detail.Store("403 forbidden")
+	setDetail("403 forbidden")
 	refresh() // a new outage: reported again, though the text matches the last one
 	mu.Lock()
 	defer mu.Unlock()

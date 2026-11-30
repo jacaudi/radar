@@ -243,7 +243,7 @@ func (s *service) scan(ctx context.Context, in *scanInput) (*scanOutput, error) 
 // The code is the outcome label: there is no separate S3 counter, because an
 // S3 failure and an oversized payload are both internal (app.py:242-252). An
 // internal outcome goes to the error hook with its cause.
-func (s *service) fail(ctx context.Context, source, format string, err error) *apiError {
+func (s *service) fail(ctx context.Context, source, format string, err error) error {
 	e := classify(err)
 	s.m.Request(source, format, string(e.Code)) //nolint:contextcheck // metrics.Instruments records under its own background context
 	// A client that hung up is counted but not reported: it is not a failure of

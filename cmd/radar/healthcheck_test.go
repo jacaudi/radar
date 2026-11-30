@@ -116,6 +116,7 @@ func TestHealthcheckReadsPortLikeTheService(t *testing.T) {
 		t.Errorf("PORT with a leading space: %v, want a healthy probe", err)
 	}
 	for _, bad := range []string{"", "0x10", "0", "70000"} {
+		//nolint:tricorder // the contract under test is that a bad PORT names the variable (Review Focus 4)
 		if err := probe(t, bad); err == nil || !strings.Contains(err.Error(), "PORT") {
 			t.Errorf("PORT=%q: err = %v, want a refusal naming PORT", bad, err)
 		}

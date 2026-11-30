@@ -280,9 +280,9 @@ func (p *Pipeline) RenderIdle(ctx context.Context, ref scan.Ref, format string) 
 	// runs under the root context with the flight deadline, so the poller
 	// stopping mid-render neither abandons it nor lets it run unbounded
 	// (design §6.1, D22).
-	rctx, cancel := context.WithTimeout(p.root, p.cfg.RenderQueueTimeout+renderFlightGrace) //nolint:contextcheck // pre-renders run under the service root context (design §6.1)
+	rctx, cancel := context.WithTimeout(p.root, p.cfg.RenderQueueTimeout+renderFlightGrace)
 	defer cancel()
-	e, err := p.renderWork(rctx, src, rend, ref, opts, floor, key)
+	e, err := p.renderWork(rctx, src, rend, ref, opts, floor, key) //nolint:contextcheck // pre-renders run under the service root context (design §6.1)
 	if err != nil {
 		return false, false, err
 	}

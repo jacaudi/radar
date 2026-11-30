@@ -193,7 +193,7 @@ func buildFrom(t *testing.T, env map[string]string) serveParams {
 	if err != nil {
 		t.Fatalf("loadConfig: %v", err)
 	}
-	p, err := build(t.Context(), cfg, slog.New(slog.NewJSONHandler(io.Discard, nil)))
+	p, err := build(t.Context(), cfg, slog.New(slog.DiscardHandler))
 	if err != nil {
 		t.Fatalf("build: %v", err)
 	}

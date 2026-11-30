@@ -22,6 +22,7 @@ the version first.
 | `capture_fixtures.py n0q` | `n0q_2022.nids` | seconds |
 | `capture_listing.py` | `testdata/discovery/listing-<YYYYMMDD>.json.gz` (every site's slot listing) | 25-30 min |
 | `references.py` | `testdata/reference/**` (decode, masks, GeoJSON, band areas, placement, LCC grid, colormap, metrics, Python PNGs) | several minutes |
+| `contourpy_bands.py` | `testdata/reference/<id>/contourpy_bands.json` for `l2-storm`, `l2-progress`, `tlx-n0b` (contourpy `corner_mask=True` band areas in index space, for the Go isoband parity test; reads the outputs of `references.py`, no pyproj) | seconds |
 
 The fixture and listing captures are one-offs against live data (the chunk bucket is a ring
 buffer, so the source keys go stale within hours); the committed outputs are what tests read.

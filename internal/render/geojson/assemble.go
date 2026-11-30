@@ -118,9 +118,7 @@ type tracer struct {
 // point) ends a sub-loop the second time a walk reaches it, so each loop
 // visits a vertex once.
 func traceLoops(es []edge) ([]loop, error) {
-	slices.SortFunc(es, func(a, b edge) int {
-		return cmp.Or(cmp.Compare(a.from, b.from), cmp.Compare(a.to, b.to))
-	})
+	es = cancelOpposites(es)
 	t := &tracer{es: es, used: make([]bool, len(es)), pinch: map[int]int{}}
 	for i := 1; i < len(es); i++ {
 		if es[i].from == es[i-1].from {
@@ -139,6 +137,36 @@ func traceLoops(es []edge) ([]loop, error) {
 		loops = append(loops, found...)
 	}
 	return loops, nil
+}
+
+// cancelOpposites sorts the pieces by (from, to) and drops each pair a -> b,
+// b -> a. Such a pair bounds a part of the band with no width (a cell side or
+// diagonal where both corners sit on a level); left in, the tracer could put
+// its two halves in different rings, a shell and a hole sharing an edge.
+// Dropping both keeps as many pieces entering as leaving every vertex.
+func cancelOpposites(es []edge) []edge {
+	byKey := func(a, b edge) int { return cmp.Or(cmp.Compare(a.from, b.from), cmp.Compare(a.to, b.to)) }
+	slices.SortFunc(es, byKey)
+	gone := make([]bool, len(es))
+	for i, e := range es {
+		if gone[i] || e.to < e.from {
+			continue // each pair is cancelled from its piece with from < to
+		}
+		j, ok := slices.BinarySearchFunc(es, edge{e.to, e.from}, byKey)
+		for ok && j < len(es) && es[j] == (edge{e.to, e.from}) && gone[j] {
+			j++
+		}
+		if ok && j < len(es) && es[j] == (edge{e.to, e.from}) {
+			gone[i], gone[j] = true, true
+		}
+	}
+	out := es[:0]
+	for i, e := range es {
+		if !gone[i] {
+			out = append(out, e)
+		}
+	}
+	return out
 }
 
 // next is the first unused piece leaving v, or -1.
@@ -195,34 +223,50 @@ func (t *tracer) release(vs []int) {
 	}
 }
 
-// makeRing places a loop in index space; nil for a ring with no area. On a
-// full-circle sweep it unrolls y so consecutive vertices are at most a ray
-// apart, and closes a ring that winds the radar one turn later.
-func (g *grid) makeRing(l loop, lo, hi float64) *ring {
-	pts := make(Ring, 0, len(l)+1)
+// ringPoints places a loop in index space and closes it: the last point is
+// the first, or on a ring winding the radar the first one turn later; nil
+// when fewer than three distinct points remain. On a full-circle sweep y is
+// unrolled so consecutive vertices are at most a ray apart.
+//
+// On a full-circle sweep two keys a turn apart share a position (a crossing
+// towards ray 0 at a level equal to its value, at y = nrays, and the grid
+// point at y = 0), so repeats are dropped after unrolling: a zero-length edge
+// would put the hole test point on a vertex that a shell may share.
+func (g *grid) ringPoints(l loop, lo, hi float64) (pts Ring, turns int) {
+	period := float64(g.nr)
+	pts = make(Ring, 0, len(l)+1)
 	for _, k := range l {
 		x, y := g.point(k, lo, hi)
-		p := [2]float64{x, y}
-		if len(pts) == 0 || pts[len(pts)-1] != p {
+		if g.wrap && len(pts) > 0 {
+			y -= period * math.Round((y-pts[len(pts)-1][1])/period)
+		}
+		if p := [2]float64{x, y}; len(pts) == 0 || pts[len(pts)-1] != p {
 			pts = append(pts, p)
 		}
 	}
-	for len(pts) > 1 && pts[0] == pts[len(pts)-1] {
+	if len(pts) < 3 {
+		return nil, 0
+	}
+	if g.wrap {
+		turns = int(math.Round((pts[len(pts)-1][1] - pts[0][1]) / period))
+	}
+	closing := [2]float64{pts[0][0], pts[0][1] + float64(turns)*period}
+	for len(pts) > 1 && pts[len(pts)-1] == closing {
 		pts = pts[:len(pts)-1]
 	}
 	if len(pts) < 3 {
+		return nil, 0
+	}
+	return append(pts, closing), turns
+}
+
+// makeRing places a loop in index space (ringPoints); nil for a ring with no
+// area.
+func (g *grid) makeRing(l loop, lo, hi float64) *ring {
+	pts, turns := g.ringPoints(l, lo, hi)
+	if pts == nil {
 		return nil
 	}
-	turns := 0
-	period := float64(g.nr)
-	if g.wrap {
-		for i := 1; i < len(pts); i++ {
-			pts[i][1] -= period * math.Round((pts[i][1]-pts[i-1][1])/period)
-		}
-		turns = int(math.Round((pts[len(pts)-1][1] - pts[0][1]) / period))
-	}
-	first := pts[0]
-	pts = append(pts, [2]float64{first[0], first[1] + float64(turns)*period})
 	r := &ring{pts: pts, turns: turns, minX: math.Inf(1), minY: math.Inf(1), maxX: math.Inf(-1), maxY: math.Inf(-1)}
 	for i, p := range pts {
 		r.minX, r.maxX = min(r.minX, p[0]), max(r.maxX, p[0])
@@ -251,51 +295,79 @@ func midpoint(r Ring) (x, y float64) {
 
 // contains reports whether the point is inside shell s: the number of times a
 // ray towards higher gates crosses the ring is odd. A ring winding the radar
-// contains everything nearer the radar than itself. On a full-circle sweep
-// the ring repeats every nrays in y.
+// contains everything nearer the radar than itself.
+//
+// On a full-circle sweep the map is a cylinder: the point stands for every
+// py + k*nrays, and an unrolled ring may span more than nrays in y (a ring
+// that spirals and comes back at other gates, common with few rays), so the
+// crossings are summed over every copy of the point inside the ring's span
+// (one more each side, so a copy lost to rounding at the ends still counts).
 func (g *grid) contains(s *ring, px, py float64) bool {
 	if px >= s.maxX || s.turns == 0 && px < s.minX {
 		return false
 	}
-	shifts := [3]float64{0, -float64(g.nr), float64(g.nr)}
-	nshifts := 1
+	k0, k1 := 0, 0
 	if g.wrap {
-		nshifts = 3
+		period := float64(g.nr)
+		k0, k1 = int(math.Ceil((s.minY-py)/period))-1, int(math.Floor((s.maxY-py)/period))+1
 	}
 	if s.rowStart == nil && len(s.pts) > indexMinEdges {
 		s.buildRows()
 	}
-	odd := false
-	for _, sh := range shifts[:nshifts] {
-		if qy := py + sh; qy >= s.minY && qy <= s.maxY {
-			odd = odd != (s.crossings(px, qy)%2 == 1)
-		}
+	n := 0
+	for k := k0; k <= k1; k++ {
+		n += s.crossings(px, py+float64(k*g.nr), py+float64((k-s.turns)*g.nr))
 	}
-	return odd
+	return n%2 == 1
 }
 
 // crossings counts the edges of the ring that a ray from (px, qy) towards
-// higher x crosses.
-func (rg *ring) crossings(px, qy float64) int {
+// higher x crosses; a vertex at qy counts as below. qyClose is qy one turn
+// back (forward) for a ring winding the radar: its closing vertex is its first
+// vertex a turn later, and is placed against the line by comparing the first
+// vertex with qyClose, exactly as the first edge does in that copy. Comparing
+// the closing vertex's own y, rounded by the added turn, with qy can put the
+// same vertex on both sides of the line and flip the parity.
+func (rg *ring) crossings(px, qy, qyClose float64) int {
+	last := len(rg.pts) - 2
 	n := 0
-	cross := func(i int32) {
+	cross := func(i int) {
 		a, b := rg.pts[i], rg.pts[i+1]
-		if (a[1] > qy) != (b[1] > qy) && a[0]+(qy-a[1])*(b[0]-a[0])/(b[1]-a[1]) > px {
+		bAbove := b[1] > qy
+		if i == last && rg.turns != 0 {
+			bAbove = rg.pts[0][1] > qyClose
+		}
+		if (a[1] > qy) == bAbove {
+			return
+		}
+		x := (a[0] + b[0]) / 2 // a level closing edge, straddling only by the rule above
+		if dy := b[1] - a[1]; dy != 0 {
+			x = a[0] + (qy-a[1])*(b[0]-a[0])/dy
+		}
+		if x > px {
 			n++
 		}
 	}
+	if rg.turns != 0 {
+		cross(last) // outside the row index: its rounding-free test may disagree with its stored span
+	}
 	if rg.rowStart == nil {
-		for i := range len(rg.pts) - 1 {
-			cross(int32(i))
+		for i := range last {
+			cross(i)
+		}
+		if rg.turns == 0 {
+			cross(last)
 		}
 		return n
 	}
 	row := int(math.Floor(qy - rg.rowBase))
 	if row < 0 || row+1 >= len(rg.rowStart) {
-		return 0
+		return n
 	}
 	for _, i := range rg.rowEdges[rg.rowStart[row]:rg.rowStart[row+1]] {
-		cross(i)
+		if int(i) != last || rg.turns == 0 {
+			cross(int(i))
+		}
 	}
 	return n
 }

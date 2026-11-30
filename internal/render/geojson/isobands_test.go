@@ -7,6 +7,7 @@ import (
 	"encoding/binary"
 	"encoding/json"
 	"math"
+	"math/rand/v2"
 	"os"
 	"path/filepath"
 	"slices"
@@ -313,6 +314,9 @@ func ringValid(r Ring, wrapN float64) string {
 	segs := make([]seg, len(r)-1)
 	buckets := map[[2]int][]int{}
 	for i := range segs {
+		if r[i] == r[i+1] {
+			return "zero-length edge"
+		}
 		segs[i] = seg{r[i], r[i+1]}
 		x0, x1 := math.Floor(math.Min(r[i][0], r[i+1][0])), math.Floor(math.Max(r[i][0], r[i+1][0]))
 		y0, y1 := math.Min(r[i][1], r[i+1][1]), math.Max(r[i][1], r[i+1][1])
@@ -329,8 +333,10 @@ func ringValid(r Ring, wrapN float64) string {
 			}
 		}
 	}
+	// The conversions round each product, so the compiler cannot fuse them
+	// (FMA on arm64) and a shared endpoint gives exactly 0.
 	orient := func(a, b, c [2]float64) float64 {
-		return (b[0]-a[0])*(c[1]-a[1]) - (b[1]-a[1])*(c[0]-a[0])
+		return float64((b[0]-a[0])*(c[1]-a[1])) - float64((b[1]-a[1])*(c[0]-a[0]))
 	}
 	cross := func(s, t seg) bool {
 		d1, d2 := orient(t.a, t.b, s.a), orient(t.a, t.b, s.b)
@@ -340,7 +346,10 @@ func ringValid(r Ring, wrapN float64) string {
 	for _, l := range buckets {
 		for i := range l {
 			for j := i + 1; j < len(l); j++ {
-				if l[j]-l[i] == 1 {
+				// Neighbours share a vertex; so do the first and last
+				// segments, which on a winding ring meet a turn apart (the
+				// ±period shift below would put that vertex off by rounding).
+				if l[j]-l[i] == 1 || l[i] == 0 && l[j] == len(segs)-1 {
 					continue
 				}
 				s, t := segs[l[i]], segs[l[j]]
@@ -700,5 +709,175 @@ func TestBandAreasMatchContourpyCornerMask(t *testing.T) {
 			}
 			t.Logf("worst relative gap %.6f%%", worst*100)
 		})
+	}
+}
+
+// seamCopy is the wrap=false equivalent of a full-circle grid: ray 0 appended
+// after the last ray, so the same cells, seam row included, are contoured.
+func seamCopy(v []float32, nr, ng int) []float32 {
+	return append(slices.Clone(v), v[:ng]...)
+}
+
+// bandSignedAreas maps each band's lower level to its area: shells count
+// positive, holes negative, a winding ring as the area between it and x = 0.
+func bandSignedAreas(bands []Band) map[float64]float64 {
+	out := map[float64]float64{}
+	for _, b := range bands {
+		for _, p := range b.Polygons {
+			out[b.Lower] += signedArea(p.Outer)
+			for _, h := range p.Holes {
+				out[b.Lower] += signedArea(h)
+			}
+		}
+	}
+	return out
+}
+
+// checkWrapped reports (and returns false on) any fault in the wrapped
+// contouring of v: an error, an invalid ring, a hole outside its shell
+// (non-positive net area per polygon), or a band whose area differs from the
+// same grid contoured with the seam row unrolled.
+func checkWrapped(tb testing.TB, v []float32, nr, ng int, levels []float64) bool {
+	tb.Helper()
+	got, err := Isobands(tb.Context(), v, nr, ng, nil, levels, true)
+	if err != nil {
+		tb.Errorf("%dx%d %v: %v", nr, ng, v, err)
+		return false
+	}
+	ok := true
+	for _, b := range got {
+		for _, p := range b.Polygons {
+			net := signedArea(p.Outer)
+			for _, r := range append([]Ring{p.Outer}, p.Holes...) {
+				if msg := ringValid(r, float64(nr)); msg != "" {
+					tb.Errorf("%dx%d %v band %v: %s: %v", nr, ng, v, b.Lower, msg, r)
+					ok = false
+				}
+			}
+			for _, h := range p.Holes {
+				net += signedArea(h)
+			}
+			if net <= 0 {
+				tb.Errorf("%dx%d %v band %v: polygon with net area %v", nr, ng, v, b.Lower, net)
+				ok = false
+			}
+		}
+	}
+	gotA := bandSignedAreas(got)
+	wantA := bandSignedAreas(mustIsobands(tb, seamCopy(v, nr, ng), nr+1, ng, nil, levels, false))
+	for _, lo := range levels[:len(levels)-1] {
+		if g, w := gotA[lo], wantA[lo]; math.Abs(g-w) > 1e-9*(1+math.Abs(w)) {
+			tb.Errorf("%dx%d %v band %v: area %v, want %v (seam unrolled)", nr, ng, v, lo, g, w)
+			ok = false
+		}
+	}
+	return ok
+}
+
+func TestWrapRingThroughALevelValueOnTheSeam(t *testing.T) {
+	// The gate (ray 0, gate 1) equals the level 20. The ray-edge crossing
+	// from ray 2 to ray 0 lands on that grid point one turn later, so the hole
+	// had a zero-length first edge and its test point sat on the shell.
+	v := []float32{
+		10.5, 20, 13,
+		22, 20.5, 19,
+		11, 16.5, 38,
+	}
+	checkWrapped(t, v, 3, 3, []float64{20, 25, 30, 35})
+}
+
+func TestWrapShellSpanningMoreThanOneTurn(t *testing.T) {
+	// The 25-30 shell spirals: unrolled, its y runs from -10.1 to 1.6 on 8
+	// rays, so a hole at y 6.97 lies inside it at both -1.03 and -9.03, and
+	// counting crossings at only one of those copies gave the wrong parity.
+	v := []float32{
+		16, 24.5, 34.5, 31.5, 28.5, 31.5, 43.5, 19.5, 12, 29.5,
+		21, 43.5, 43, 11.5, 38.5, 12, 31.5, 13.5, 13, 33.5,
+		35.5, 32, 36, 34.5, 41, 24.5, 12, 10.5, 35, 29,
+		28, 33, 14.5, 28.5, 35.5, 11, 42, 35.5, 16.5, 18.5,
+		23.5, 36.5, 27.5, 32, 36.5, 32, 22, 41.5, 28, 43,
+		29.5, 14, 40, 11, 18, 20, 19.5, 29.5, 27.5, 42,
+		24, 17.5, 33, 43, 33.5, 33.5, 22, 27.5, 43.5, 28,
+		41.5, 19.5, 10.5, 38.5, 24.5, 36, 21, 41.5, 17, 29,
+	}
+	checkWrapped(t, v, 8, 10, []float64{20, 25, 30, 35, 40})
+}
+
+func TestWrapDegenerateCases(t *testing.T) {
+	levels := []float64{20, 25, 30, 35, 40}
+	for _, tc := range []struct {
+		name   string
+		nr, ng int
+		v      []float32
+	}{{
+		// A corner triangle whose diagonal ends both sit on 20: the band's
+		// part of it is the diagonal alone. Its contour (between crossing
+		// keys) and boundary run (between corner keys) did not cancel and
+		// became a winding shell and hole sharing that edge.
+		name: "diagonal_on_the_lowest_level", nr: 4, ng: 10,
+		v: []float32{
+			25, nan32, 10, 20, nan32, 15, 35, 30, 10, nan32,
+			25, nan32, 10, 30, 40, 10, 20, 40, 25, 30,
+			40, 35, 25, 40, 45, 10, nan32, 15, 45, 10,
+			10, 15, 20, nan32, nan32, 45, 25, 20, 20, nan32,
+		},
+	}, {
+		// Gate 6 of rays 2 and 0 both 30 with no data at gate 5: the band
+		// 25-30 runs along that side and back, both pieces between the
+		// same corners; the tracer put them in different rings.
+		name: "side_on_the_upper_level", nr: 3, ng: 12,
+		v: []float32{
+			nan32, 40.5, nan32, 42, 13, nan32, 30, 33, 12, 44.5, 35, 37,
+			20, 17.5, 34, 44.5, 43.5, 40, 11, 22, 27, 28, 16.5, 42,
+			34, 39, nan32, 12, 37, nan32, 30, 35.5, nan32, nan32, 18, nan32,
+		},
+	}, {
+		// The hole's test line passes through the first vertex of a
+		// winding shell (y 5/6). One turn later y0+5 and py+5 round to the
+		// same value, so the closing vertex fell on the other side of the
+		// line from the first one.
+		name: "test_line_through_the_closing_vertex", nr: 5, ng: 10,
+		v: []float32{
+			22.5, 33, 44, 32, 15, 11.5, 12, 18, 35, 12,
+			38, 13.5, 10, 22.5, 27, 26, 17, 25, 38, 10.5,
+			10, 41.5, 33, 12.5, 12, 17.5, 41.5, 19.5, 32.5, 26.5,
+			35, 44.5, 35.5, 29.5, 27, 25, 21, 33, 19.5, 44.5,
+			43.5, 20.5, 36, 41, 12, 31.5, 14, 12, 30.5, 12,
+		},
+	}} {
+		t.Run(tc.name, func(t *testing.T) { checkWrapped(t, tc.v, tc.nr, tc.ng, levels) })
+	}
+}
+
+// TestWrapRandomGridsProperty contours small random full-circle grids, half
+// with no-data gates, a fifth on a 5 dBZ step so values sit exactly on the
+// levels, a quarter with 12-31 rays (few rays make rings span more than a
+// turn).
+func TestWrapRandomGridsProperty(t *testing.T) {
+	levels := []float64{20, 25, 30, 35, 40}
+	rng := rand.New(rand.NewPCG(1, 2))
+	const cases = 600
+	for i := range cases {
+		nr, ng := 3+rng.IntN(6), 3+rng.IntN(8)
+		if i%4 == 0 {
+			nr = 12 + rng.IntN(20)
+		}
+		pNaN := 0.0
+		if i%2 == 1 {
+			pNaN = 0.25
+		}
+		v := make([]float32, nr*ng)
+		for j := range v {
+			v[j] = float32(10 + 0.5*float64(rng.IntN(71)))
+			if i%5 == 0 {
+				v[j] = float32(10 + 5*float64(rng.IntN(8)))
+			}
+			if rng.Float64() < pNaN {
+				v[j] = nan32
+			}
+		}
+		if !checkWrapped(t, v, nr, ng, levels) {
+			return // one grid's faults are enough to read
+		}
 	}
 }

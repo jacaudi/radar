@@ -252,6 +252,7 @@ type cellGeom struct {
 	cross  [sides]int     // key of the lower-level crossing on each side; +1 is the upper level
 	bnd    [sides]bool    // the side borders no covering cell, so the band's run along it is boundary
 	// Per band:
+	level    [2]float64     // the band's lower and upper level
 	in       [2][sides]bool // [level][vertex]: on the band's side of that level
 	centreIn [2]bool        // the same for the mean of the corners (a quad's saddle)
 }
@@ -291,6 +292,7 @@ func (g *grid) polygon(r, c int, k int8) cellGeom {
 // directed with the band on the left. inclusive makes the band contain lo.
 func (cg *cellGeom) appendBand(es []edge, lo, hi float64, inclusive bool) []edge {
 	allIn := true
+	cg.level = [2]float64{lo, hi}
 	for i, x := range cg.v[:cg.n] {
 		cg.in[lvlLo][i] = x > lo || inclusive && x == lo
 		cg.in[lvlHi][i] = x <= hi
@@ -310,6 +312,31 @@ func (cg *cellGeom) appendBand(es []edge, lo, hi float64, inclusive bool) []edge
 	return es
 }
 
+// crossAt is the key of the crossing of level lvl on side i. A level equal to
+// the value at an end of the side crosses at that corner, and takes the
+// corner's key: two keys at one position would keep pieces that should
+// cancel (a contour along a side or diagonal and the run back along it) from
+// meeting, and leave a shell and a hole sharing an edge.
+func (cg *cellGeom) crossAt(i, lvl int) int {
+	next := (i + 1) % cg.n
+	switch cg.level[lvl] {
+	case cg.v[i]:
+		return cg.corner[i]
+	case cg.v[next]:
+		return cg.corner[next]
+	}
+	return cg.cross[i] + lvl
+}
+
+// appendPiece appends the piece from -> to unless it has no length (both
+// ends at the same corner).
+func appendPiece(es []edge, from, to int) []edge {
+	if from == to {
+		return es
+	}
+	return append(es, edge{from, to})
+}
+
 // appendContours appends, for each level, the contour segments across the
 // cell, directed with the band side on the left.
 func (cg *cellGeom) appendContours(es []edge) []edge {
@@ -322,7 +349,7 @@ func (cg *cellGeom) appendContours(es []edge) []edge {
 		ncross := 0
 		for i := range cg.n {
 			if cg.in[lvl][i] != cg.in[lvl][(i+1)%cg.n] {
-				list[ncross] = crossing{cg.cross[i] + lvl, cg.in[lvl][i]}
+				list[ncross] = crossing{cg.crossAt(i, lvl), cg.in[lvl][i]}
 				ncross++
 			}
 		}
@@ -337,7 +364,7 @@ func (cg *cellGeom) appendContours(es []edge) []edge {
 			if ncross == sides && !cg.centreIn[lvl] {
 				partner = (p + ncross - 1) % ncross
 			}
-			es = append(es, edge{list[p].key, list[partner].key})
+			es = appendPiece(es, list[p].key, list[partner].key)
 		}
 	}
 	return es
@@ -358,7 +385,7 @@ func (cg *cellGeom) appendRun(es []edge, i int) []edge {
 	}
 	for _, lvl := range [2]int{first, second} {
 		if cg.in[lvl][i] != cg.in[lvl][next] {
-			pts[np] = cg.cross[i] + lvl
+			pts[np] = cg.crossAt(i, lvl)
 			flips[np] = lvl
 			np++
 		}
@@ -367,7 +394,7 @@ func (cg *cellGeom) appendRun(es []edge, i int) []edge {
 	state := [2]bool{cg.in[lvlLo][i], cg.in[lvlHi][i]}
 	for k := range np {
 		if state[lvlLo] && state[lvlHi] {
-			es = append(es, edge{pts[k], pts[k+1]})
+			es = appendPiece(es, pts[k], pts[k+1])
 		}
 		if k+1 < np {
 			state[flips[k+1]] = !state[flips[k+1]]

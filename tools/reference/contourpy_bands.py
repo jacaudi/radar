@@ -58,8 +58,11 @@ def bands(rid: str) -> dict[str, Any]:
     )
     out = []
     for lo, hi in pairwise(LEVELS):
-        # filled() is lower < z <= upper; matplotlib's lowest band also holds z == lower
-        # (contour.py moves the lowest lower level just below it), so do the same.
+        # filled() is lower < z <= upper. The Go port's lowest band also holds z == lower,
+        # so move the lowest lower level just below it to match. matplotlib does this only
+        # when the data minimum equals the lowest level (_get_lowers_and_uppers,
+        # contour.py:956: `if self.zmin == lowers[0]`); with values below it, matplotlib's
+        # lowest band leaves z == lower out.
         points, offsets = gen.filled(
             float(np.nextafter(lo, -np.inf)) if lo == LEVELS[0] else lo, hi
         )

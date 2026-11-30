@@ -215,6 +215,50 @@ tasks:
         sleep 2
         node smoke.mjs http://127.0.0.1:{{.VIEWER_PORT}}/ viewer-smoke.png
 
+  perf:
+    desc: Time the four cache-miss stages of every source x format pair (Go), on the pinned scans
+    vars:
+      RUNS: '{{.RUNS | default "10"}}'
+    cmds:
+      - go run ./cmd/radar-perf measure --runs {{.RUNS}}
+
+  perf:python:
+    desc: The same stage timings for the Python service (the cut-over comparison's other side)
+    dir: "{{.SERVICE_DIR}}"
+    vars:
+      RUNS: '{{.RUNS | default "10"}}'
+    cmds:
+      - UV_PYTHON=3.12 UV_PYTHON_INSTALL_DIR=$HOME/.local/share/uv/python uv run --frozen python -I ../tools/reference/perf_python.py --runs {{.RUNS}}
+
+  perf:compare:
+    desc: Cut-over gate (design 2 goal 2) - Python and Go interleaved, 5 x 5 runs each, then benchstat (40-70 minutes)
+    cmds:
+      - mkdir -p /mnt/scratch/radar-perf
+      - ": > /mnt/scratch/radar-perf/py.txt"
+      - ": > /mnt/scratch/radar-perf/go.txt"
+      - |
+        set -eu
+        for i in 1 2 3 4 5; do
+          echo "== round $i of 5 =="
+          task --silent perf:python RUNS=5 >> /mnt/scratch/radar-perf/py.txt
+          task --silent perf RUNS=5 >> /mnt/scratch/radar-perf/go.txt
+        done
+      - go tool benchstat /mnt/scratch/radar-perf/py.txt /mnt/scratch/radar-perf/go.txt
+
+  perf:check:
+    desc: Rerun the Go benchmarks and fail on a significant slowdown above 10% against the committed baseline of this architecture
+    cmds:
+      - mkdir -p /mnt/scratch/radar-perf
+      - go test -p 1 -run XXX -bench . -benchmem -count 10 ./internal/... > /mnt/scratch/radar-perf/new.txt
+      - |
+        set -eu -o pipefail
+        base="testdata/perf/baseline-$(uname -m).txt"
+        if [ -f "$base" ]; then
+          go tool benchstat -format csv "$base" /mnt/scratch/radar-perf/new.txt | go run ./cmd/radar-perf compare
+        else
+          echo "no baseline for $(uname -m)"
+        fi
+
   viewer:
     desc: Render N consecutive scans and open the animated viewer locally
     vars:

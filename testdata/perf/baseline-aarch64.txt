@@ -1,0 +1,130 @@
+PASS
+ok  	github.com/jacaudi/radar/internal/basemap	0.005s
+PASS
+ok  	github.com/jacaudi/radar/internal/basemap/gen	0.007s
+PASS
+ok  	github.com/jacaudi/radar/internal/cache	0.006s
+goos: linux
+goarch: arm64
+pkg: github.com/jacaudi/radar/internal/clutter
+BenchmarkMaskStorm-4   	      22	  55653273 ns/op	16274866 B/op	      57 allocs/op
+BenchmarkMaskStorm-4   	      22	  52193088 ns/op	16274874 B/op	      57 allocs/op
+BenchmarkMaskStorm-4   	      22	  54273374 ns/op	16274860 B/op	      57 allocs/op
+BenchmarkMaskStorm-4   	      19	  55901204 ns/op	16274883 B/op	      57 allocs/op
+BenchmarkMaskStorm-4   	      20	  51399344 ns/op	16274860 B/op	      57 allocs/op
+BenchmarkMaskStorm-4   	      24	  54062383 ns/op	16274874 B/op	      57 allocs/op
+BenchmarkMaskStorm-4   	      21	  52835997 ns/op	16274870 B/op	      57 allocs/op
+BenchmarkMaskStorm-4   	      21	  54334672 ns/op	16274857 B/op	      57 allocs/op
+BenchmarkMaskStorm-4   	      21	  56480640 ns/op	16274861 B/op	      57 allocs/op
+BenchmarkMaskStorm-4   	      22	  51219865 ns/op	16274890 B/op	      57 allocs/op
+PASS
+ok  	github.com/jacaudi/radar/internal/clutter	12.174s
+PASS
+ok  	github.com/jacaudi/radar/internal/config	0.022s
+PASS
+ok  	github.com/jacaudi/radar/internal/geo	0.018s
+PASS
+ok  	github.com/jacaudi/radar/internal/httpretry	0.011s
+PASS
+ok  	github.com/jacaudi/radar/internal/metrics	0.016s
+goos: linux
+goarch: arm64
+pkg: github.com/jacaudi/radar/internal/nexrad/archive2
+BenchmarkDecodeLowestKATX-4   	       2	 672345696 ns/op	416076264 B/op	   72586 allocs/op
+BenchmarkDecodeLowestKATX-4   	       2	 640260678 ns/op	416075260 B/op	   72579 allocs/op
+BenchmarkDecodeLowestKATX-4   	       2	 616091198 ns/op	420564680 B/op	   73552 allocs/op
+BenchmarkDecodeLowestKATX-4   	       2	 529191886 ns/op	416072760 B/op	   72574 allocs/op
+BenchmarkDecodeLowestKATX-4   	       2	 600075542 ns/op	420565784 B/op	   73555 allocs/op
+BenchmarkDecodeLowestKATX-4   	       2	 534958024 ns/op	420566040 B/op	   73556 allocs/op
+BenchmarkDecodeLowestKATX-4   	       2	 784658240 ns/op	420565520 B/op	   73553 allocs/op
+BenchmarkDecodeLowestKATX-4   	       2	 778793502 ns/op	420564712 B/op	   73553 allocs/op
+BenchmarkDecodeLowestKATX-4   	       2	 736381950 ns/op	411485688 B/op	   71596 allocs/op
+BenchmarkDecodeLowestKATX-4   	       2	 641620940 ns/op	420563912 B/op	   73552 allocs/op
+PASS
+ok  	github.com/jacaudi/radar/internal/nexrad/archive2	13.264s
+PASS
+ok  	github.com/jacaudi/radar/internal/nexrad/nids	0.007s
+PASS
+ok  	github.com/jacaudi/radar/internal/pipeline	0.027s
+PASS
+ok  	github.com/jacaudi/radar/internal/prewarm	0.028s
+PASS
+ok  	github.com/jacaudi/radar/internal/queue	0.017s
+PASS
+ok  	github.com/jacaudi/radar/internal/readiness	0.019s
+PASS
+ok  	github.com/jacaudi/radar/internal/render	0.024s
+?   	github.com/jacaudi/radar/internal/render/gen	[no test files]
+goos: linux
+goarch: arm64
+pkg: github.com/jacaudi/radar/internal/render/geojson
+BenchmarkIsobandsStorm-4        	       4	 349254654 ns/op	85957304 B/op	  313497 allocs/op
+BenchmarkIsobandsStorm-4        	       4	 289169183 ns/op	85954560 B/op	  313493 allocs/op
+BenchmarkIsobandsStorm-4        	       4	 321563092 ns/op	85954532 B/op	  313493 allocs/op
+BenchmarkIsobandsStorm-4        	       3	 351081859 ns/op	85954392 B/op	  313492 allocs/op
+BenchmarkIsobandsStorm-4        	       4	 302443826 ns/op	85955954 B/op	  313495 allocs/op
+BenchmarkIsobandsStorm-4        	       3	 360162137 ns/op	85954578 B/op	  313493 allocs/op
+BenchmarkIsobandsStorm-4        	       4	 335110657 ns/op	85954440 B/op	  313492 allocs/op
+BenchmarkIsobandsStorm-4        	       4	 297799280 ns/op	85954588 B/op	  313493 allocs/op
+BenchmarkIsobandsStorm-4        	       4	 303990847 ns/op	85954444 B/op	  313492 allocs/op
+BenchmarkIsobandsStorm-4        	       4	 308228274 ns/op	85954500 B/op	  313493 allocs/op
+BenchmarkRenderGeoJSONStorm-4   	       2	 708761362 ns/op	  11508461 payload-bytes	158728516 B/op	  367690 allocs/op
+BenchmarkRenderGeoJSONStorm-4   	       2	 691949858 ns/op	  11508461 payload-bytes	158725972 B/op	  367654 allocs/op
+BenchmarkRenderGeoJSONStorm-4   	       2	 689076897 ns/op	  11508461 payload-bytes	158726128 B/op	  367653 allocs/op
+BenchmarkRenderGeoJSONStorm-4   	       2	 701521125 ns/op	  11508461 payload-bytes	158725872 B/op	  367650 allocs/op
+BenchmarkRenderGeoJSONStorm-4   	       2	 828317258 ns/op	  11508461 payload-bytes	158726080 B/op	  367653 allocs/op
+BenchmarkRenderGeoJSONStorm-4   	       2	 688429910 ns/op	  11508461 payload-bytes	158726128 B/op	  367654 allocs/op
+BenchmarkRenderGeoJSONStorm-4   	       2	 670427804 ns/op	  11508461 payload-bytes	158726296 B/op	  367655 allocs/op
+BenchmarkRenderGeoJSONStorm-4   	       2	 690445095 ns/op	  11508461 payload-bytes	158726024 B/op	  367652 allocs/op
+BenchmarkRenderGeoJSONStorm-4   	       2	 694192368 ns/op	  11508461 payload-bytes	158725984 B/op	  367651 allocs/op
+BenchmarkRenderGeoJSONStorm-4   	       2	 714664924 ns/op	  11508461 payload-bytes	158726448 B/op	  367657 allocs/op
+PASS
+ok  	github.com/jacaudi/radar/internal/render/geojson	30.235s
+goos: linux
+goarch: arm64
+pkg: github.com/jacaudi/radar/internal/render/png
+BenchmarkRenderStorm-4   	       2	 826391818 ns/op	46570744 B/op	  172157 allocs/op
+BenchmarkRenderStorm-4   	       2	 731465042 ns/op	46567544 B/op	  172154 allocs/op
+BenchmarkRenderStorm-4   	       2	 797282426 ns/op	46567120 B/op	  172150 allocs/op
+BenchmarkRenderStorm-4   	       2	 739332060 ns/op	46567304 B/op	  172153 allocs/op
+BenchmarkRenderStorm-4   	       2	 758952270 ns/op	46566832 B/op	  172152 allocs/op
+BenchmarkRenderStorm-4   	       2	 801587876 ns/op	46567976 B/op	  172154 allocs/op
+BenchmarkRenderStorm-4   	       2	 719720750 ns/op	46567240 B/op	  172152 allocs/op
+BenchmarkRenderStorm-4   	       2	 741599624 ns/op	46567008 B/op	  172152 allocs/op
+BenchmarkRenderStorm-4   	       2	 752464504 ns/op	46567088 B/op	  172150 allocs/op
+BenchmarkRenderStorm-4   	       2	 709060561 ns/op	46568016 B/op	  172154 allocs/op
+BenchmarkRenderTLX-4     	       2	 797580716 ns/op	38127704 B/op	   13298 allocs/op
+BenchmarkRenderTLX-4     	       2	 681710788 ns/op	38127648 B/op	   13298 allocs/op
+BenchmarkRenderTLX-4     	       2	 666230038 ns/op	38127704 B/op	   13298 allocs/op
+BenchmarkRenderTLX-4     	       2	 852904792 ns/op	38127704 B/op	   13298 allocs/op
+BenchmarkRenderTLX-4     	       2	 722095590 ns/op	38130508 B/op	   13302 allocs/op
+BenchmarkRenderTLX-4     	       2	 611186014 ns/op	38127880 B/op	   13298 allocs/op
+BenchmarkRenderTLX-4     	       2	 787009317 ns/op	38127656 B/op	   13298 allocs/op
+BenchmarkRenderTLX-4     	       2	 601171731 ns/op	38128368 B/op	   13299 allocs/op
+BenchmarkRenderTLX-4     	       2	 614912402 ns/op	38127664 B/op	   13298 allocs/op
+BenchmarkRenderTLX-4     	       2	 702743126 ns/op	38127648 B/op	   13298 allocs/op
+PASS
+ok  	github.com/jacaudi/radar/internal/render/png	31.486s
+PASS
+ok  	github.com/jacaudi/radar/internal/s3	0.017s
+PASS
+ok  	github.com/jacaudi/radar/internal/scan	0.009s
+PASS
+ok  	github.com/jacaudi/radar/internal/server	0.015s
+goos: linux
+goarch: arm64
+pkg: github.com/jacaudi/radar/internal/source/level2
+BenchmarkLatestPAIH-4   	    2187	    611185 ns/op	  183517 B/op	     977 allocs/op
+BenchmarkLatestPAIH-4   	    2553	    588442 ns/op	  183464 B/op	     977 allocs/op
+BenchmarkLatestPAIH-4   	    2888	    508169 ns/op	  183464 B/op	     977 allocs/op
+BenchmarkLatestPAIH-4   	    1994	    576145 ns/op	  183465 B/op	     977 allocs/op
+BenchmarkLatestPAIH-4   	    1887	    579889 ns/op	  183464 B/op	     977 allocs/op
+BenchmarkLatestPAIH-4   	    3568	    578602 ns/op	  183464 B/op	     977 allocs/op
+BenchmarkLatestPAIH-4   	    2583	    476647 ns/op	  183464 B/op	     977 allocs/op
+BenchmarkLatestPAIH-4   	    3085	    534288 ns/op	  183464 B/op	     977 allocs/op
+BenchmarkLatestPAIH-4   	    2222	    539702 ns/op	  183464 B/op	     977 allocs/op
+BenchmarkLatestPAIH-4   	    2343	    536191 ns/op	  183464 B/op	     977 allocs/op
+PASS
+ok  	github.com/jacaudi/radar/internal/source/level2	15.110s
+PASS
+ok  	github.com/jacaudi/radar/internal/source/level3	0.014s

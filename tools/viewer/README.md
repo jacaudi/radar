@@ -27,7 +27,7 @@ Wire level, straight from the container (`smoke:wire`):
 1. `/health` returns `{"status":"ok"}`
 2. `/ready` reports `"ready"` once the monitor has bootstrapped
 3. `/ready` enumerates its dependencies, including `smoke_render` and `smoke_decode_l2`
-4. `/metrics` exports the dependency gauges
+4. `/metrics` on the admin port (9090) exports the dependency gauges
 5. `GET /v1/scan/{site}?format=png` returns bytes `file` recognises as a PNG
 6. An unknown site returns the `unknown_site` envelope
 7. `?min_dbz=` on `format=png` is rejected rather than ignored
@@ -49,22 +49,21 @@ that habit is what found every defect listed above.
 
 ## Where the frames come from
 
-`frames.py` writes `frames/*.geojson` plus a `frames/frames.json` manifest,
+`go run ./cmd/radar-frames` (the taskfile runs it) writes `frames/*.geojson` plus a `frames/frames.json` manifest,
 from one of two places:
 
 | Mode | Command | Used by |
 |---|---|---|
-| Over HTTP | `frames.py --frames 1 --from http://localhost:8080` | `task smoke` |
-| In-process | `frames.py --frames 20` | `task viewer` |
+| Over HTTP | `radar-frames --frames 1 --from http://localhost:8080` | `task smoke` |
+| In-process | `radar-frames --frames 20` | `task viewer` |
 
 The HTTP mode is deliberate for smoke testing: it exercises the real route,
 media type and metadata header, so a broken wire contract fails here.
 
 In-process mode exists because the v1 API serves the **freshest scan only**,
 and an animation needs several consecutive ones. It reads them through the
-public `Source.history(site, product, limit)` API — never a private listing
+Level II history API (`internal/source/level2`) — never a private listing
 helper — so refactoring discovery cannot silently break this tool.
-`history(..., 1)[-1]` is `latest()` by construction.
 
 ## Layout
 
@@ -73,7 +72,7 @@ index.html   Leaflet + OSM, range rings at 50/100/150/200 km and the
              RANGE_LIMIT_KM clip, dBZ legend, play/pause and a frame scrubber.
              Canvas renderer: 20 full-resolution frames is ~6M vertices, which
              the default SVG renderer cannot hold.
-frames.py    Frame + manifest generation (both modes above).
+frames.py    Python original of radar-frames; unused by the taskfile, removed at cut-over.
 smoke.mjs    Playwright driver and assertions.
 ```
 

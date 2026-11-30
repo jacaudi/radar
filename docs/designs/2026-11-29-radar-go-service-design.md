@@ -1,6 +1,7 @@
 # radar in Go — design
 
-Date: 2026-11-29. Status: revision 3. Design-gate pass 1 found 4 Blocking,
+Date: 2026-11-29. Status: revision 4 — updated on 2026-11-30 to the code as built
+(§16 lists every change and the ruling behind it). Revision 3: Design-gate pass 1 found 4 Blocking,
 16 Significant and 22 Minor findings; pass 2 found 1 Blocking, 7 Significant
 and 11 Minor. Every one is addressed below and listed in §14.
 
@@ -128,8 +129,13 @@ The owner chose A, with both trigger kinds (§6.9).
 
 ## 5. Architecture
 
-One Go service binary, `cmd/radar`, and one tool, `cmd/radar-frames`, in the
-existing module `github.com/jacaudi/radar`.
+One Go service binary, `cmd/radar`, and two tools, `cmd/radar-frames` and
+`cmd/radar-perf` (the cut-over gate's measurement driver, §11 item 5; D25), in
+the existing module `github.com/jacaudi/radar`. The root `go.mod` is shared with
+`radarclient`: huma v2.41.0 declares `go 1.26.10`, so the whole module needs
+Go ≥ 1.26.10 and `radarclient` consumers inherit that floor. Splitting the
+service into its own module is the later option if that floor matters (ledger
+Task 26 ruling).
 
 ```
      on-demand trigger (HTTP, internal/server)   pre-render trigger (internal/prewarm)
@@ -149,11 +155,12 @@ existing module `github.com/jacaudi/radar`.
 |---|---|
 | `cmd/radar` | `main`: viper config, wiring, the API server, the admin server (`/metrics`), signals, the `healthcheck` and `version` subcommands |
 | `cmd/radar-frames` | Cobra CLI for `task viewer` and the smoke viewer leg (§11 item 4) |
+| `cmd/radar-perf` | the cut-over perf gate: `measure`, `fetch`, `turnover`, `compare`, `pinned` behind `task perf`, `task perf:check` (§11 item 5) |
 | `internal/config` | the typed `Config`, the blank guard, Python-identical parsers (§10) |
 | `internal/server` | Huma API: routes, query validation, error envelope, encodings |
-| `internal/pipeline` | `Serve`; declares the role interfaces it consumes (`Source`, `Renderer`) |
+| `internal/pipeline` | `Serve`; declares what it consumes: the `Renderer` interface, the `Fetcher` interface (find, download, decode) and the `Source` struct that pairs a `Fetcher` with its products and default product (D6) |
 | `internal/prewarm` | the pre-render trigger (§6.9) |
-| `internal/scan` | shared data types only: `Site`, `ScanRef`, `DecodedScan`, `RenderOptions`, `Metadata`, the six error codes |
+| `internal/scan` | shared data types and contract names only: `Site`, `Ref` (was `ScanRef`), `DecodedScan`, `RenderOptions`, `Metadata`, the six error codes (`ErrorCodes()`), and the source, format and fallback-reason names declared once |
 | `internal/s3` | the minimal anonymous S3 client (§6.12) |
 | `internal/source/level2` | discovery (§6.2), `History`, download, sweep selection |
 | `internal/source/level3` | discovery, `History`, download |
@@ -171,11 +178,11 @@ existing module `github.com/jacaudi/radar`.
 | `internal/readiness` | readiness monitor (§7) |
 | `internal/metrics` | OTel meter provider + Prometheus exporter (§8) |
 | `internal/httpretry` | existing; also wraps the S3 client (§6.12) |
-| root package `radar` | existing, plus **one additive public function**, `Lookup(code string) (Site, bool)`, returning the code, ICAO, lat and lon (today it exports only `NormalizeSite`, `NearestSite`, `IsValidSite`, `sites.go:100-146`). A public-API addition: non-breaking, but permanent |
-| `radarclient/` | unchanged, except the contract-test fixture path (§11 item 1) |
+| root package `radar` | existing, plus **two additive public names**: `Lookup(code string) (Site, bool)` and the type it returns, `Site` (code, ICAO, lat, lon; the formerly private `site`, exported because `Lookup`'s signature needs it; D7). Today it otherwise exports only `NormalizeSite`, `NearestSite`, `IsValidSite`. A public-API addition: non-breaking, but permanent |
+| `radarclient/` | behaviour unchanged. Its tests read the fixtures at their new path (§11 item 1), and the lint pass touched `client.go` (`errors.AsType`, `new(*json.UnmarshalTypeError)`), `options.go` (`//nolint:tricorder` with a reason) and seven test files (D8; plan Task 1 step 4) |
 
-**Seams (Patchbay).** A new **source** implements `pipeline.Source` and is
-registered in `cmd/radar`; a new **renderer** implements `pipeline.Renderer`
+**Seams (Patchbay).** A new **source** implements `pipeline.Fetcher`, is wrapped in a
+`pipeline.Source` and is registered in `cmd/radar`; a new **renderer** implements `pipeline.Renderer`
 and is registered there; a new **trigger** calls `pipeline.Serve` and is
 started there. Each interface is declared by its consumer (go-standards §12)
 and has two implementations today. `History(n)` is not on `pipeline.Source`:
@@ -233,15 +240,24 @@ single-flighted per (source, site, product), renders per cache key, with
   key) is not repeated. The poller never starts or joins a flight (§6.9).
 
 **Request deadline** (gate pass 2 S6): each API handler's context gets a
-deadline of `WriteTimeout − 5 s` (50 s, §7). On expiry the caller gets the
+deadline of `WriteTimeout − 5 s` (50 s, §7). The value is derived in one
+place: `cmd/radar` defines `apiWriteTimeout` and passes
+`server.WithHandlerDeadline(apiWriteTimeout − 5 s)` to the server, so the two
+cannot drift (D5; the server's own 50 s default exists only for a bare
+`server.New`, and `TestBuildRoutes` pins the wiring). On expiry the caller gets the
 envelope: `queue_full` if it was still waiting for admission or a worker,
-otherwise `internal`; the flight carries on (rule above) and fills the cache.
+otherwise `internal` ("request deadline exceeded", during discovery as well as
+during a render); the flight carries on (rule above) and fills the cache. The
+poller's own discovery is bounded by the same 30 s discovery timeout. A client
+that hangs up is counted as an `internal` outcome but not reported to the
+error hook, so a disconnect is not a WARN.
 
 `data_age_seconds` uses the wall clock; TTLs use the monotonic clock.
 
 **Cancellation inside work.** CPU-bound stages check `ctx.Err()` between
-stages and once per ray (decode, clutter, isobands) or per pixel row (PNG
-radar layer); after a worker is held, only shutdown and the flight's own
+stages and once per ray (Level III decode, clutter, isobands), once per
+message (radial) in the Level II record parse loop (D17, fixed to match this
+sentence), or per pixel row (PNG radar layer); after a worker is held, only shutdown and the flight's own
 deadline cancel that context.
 
 ### 6.2 Level II discovery (new search)
@@ -331,6 +347,11 @@ authority.
 
 - Input: the concatenated chunk bytes the source downloads (gzip archive or
   real-time chunk sets). Every read error is returned, never panics; fuzzed.
+- **Memory budgets** (D28; plan Task 8, "a memory budget"): one decode may
+  inflate at most 256 MiB and decode at most 128 Mi gates (`errInflatedBudget`,
+  `errGateBudget`), charged as reads happen, so a hostile bzip2 stream cannot
+  exhaust the pod. `internal/nexrad/archive2/testdata/gen_hostile.py` builds the
+  hostile fixture the budget tests use.
 - Volume header, LDM records (bzip2), Messages 5 (VCP; fixed angles = code ×
   360/65536) and 31 (radials; REF, VEL, RHO moments).
 - **Decode only what is drawn, in parallel.** stdlib `compress/bzip2` takes
@@ -457,7 +478,9 @@ changes.
   through a clip mask on every `DrawString` (`context.go:739-749`). Labels stay
   inside the map by construction.
 - **Label placement**: greedy, 8 candidate positions around each point
-  (default up-right first); obstacles are all markers, the north arrow and
+  (default up-right first for peaks and cities; the radar marker's label
+  defaults to the **right**, as Python's `furniture.py:177-186` places it
+  with `ha="left"`, `va="center"`; D15); obstacles are all markers, the north arrow and
   placed labels; a label that fits nowhere is dropped and counted
   (`radar_labels_dropped_total`). Order: radar marker label, scale bar label,
   peaks, then cities in Natural Earth record order. Replaces adjustText.
@@ -470,7 +493,11 @@ changes.
   as in Python. Footer: `scan_lines`' fallbacks (`furniture.py:273-290`), chosen
   by measured width. Every `RENDER_SHOW_*` toggle keeps its meaning.
 - `bbox` in the metadata keeps Python's per-format meaning: for PNG, the extent
-  of finite gates **before** the clutter mask (`png.py:299-320`).
+  of finite gates **before** the clutter mask (`png.py:299-320`). Both
+  renderers compute it from each ray's first and last finite gate plus every
+  32nd gate between (`bboxStride`), which is accurate to about a metre; exact
+  equality with Python is impossible under decision 9 (WGS84 against Py-ART's
+  sphere) (D16; ledger Task 19 ruling).
 - Output: PNG bytes exactly `width` wide, deterministic for a given input and
   service version (no clock in the image; tests pin the version string shown
   in the footer).
@@ -493,8 +520,15 @@ handoff lists both sets of paths.
 #### 6.7.1 Colour table
 
 The 256 RGBA entries of Py-ART's `NWSRef` colormap as sampled by matplotlib,
-committed as a Go table generated by the §11 item 2 script (Py-ART is BSD-3;
-notice in `NOTICE`). The GeoJSON renderer uses the same table.
+committed as a Go table (Py-ART is BSD-3; notice in `NOTICE`). The GeoJSON
+renderer uses the same table. The table is generated in Go (`go generate` in
+`internal/render/gen`) from `testdata/reference/nwsref_hex.json`, matplotlib's
+`to_hex` of each entry, with channels rounded as Agg rounds them: Python's PNG
+goes through `pcolormesh` float face colours and Agg rounds, which the
+reference PNGs confirm (408,965 pixels differ only under rounding against 622
+under truncation on `l2-storm`). The byte-sampled `nwsref.json`
+(`cmap(i, bytes=True)`) differs on 186 of the 256 entries and is not used
+(D26; ledger Task 15 ruling).
 
 #### 6.7.2 Basemap data (`internal/basemap`)
 
@@ -504,9 +538,11 @@ lakes_north_america 10m, admin_2_counties_lakes 10m, states 50m, coastline
 Bypass; interstate = Major Highway + Beltway), populated_places 10m (name,
 lon/lat, scalerank).
 
-- **Source, pinned:** the versioned Natural Earth release (`nvkelso/
-  natural-earth-vector` GitHub release v5.1.2), one URL and **sha256 per zip**
-  recorded in the generator; a mismatch fails generation. (cartopy's URLs are
+- **Source, pinned:** the versioned Natural Earth tag v5.1.2 of `nvkelso/
+  natural-earth-vector`, fetched as individual `.shp` and `.dbf` files from
+  `raw.githubusercontent.com` (18 files), one URL and **sha256 per file**
+  recorded in the generator, not per release zip; a mismatch fails generation
+  (D13; plan Task 18). (cartopy's URLs are
   unversioned, `shapereader.py:323`.)
 - **Coverage, fixed** (gate S6): every geometry is clipped to two boxes: lon
   −180…−50, lat 5…75 (CONUS, Alaska, Hawaii, Puerto Rico, Canada's south,
@@ -526,9 +562,10 @@ lon/lat, scalerank).
 - Lines are densified at render time (0.05° steps) so long lon/lat segments
   curve correctly.
 - Startup decodes the embedded data once; the readiness `basemap_data` check
-  reports it. The builder records the committed size; above 50 MB, simplify
-  (Douglas-Peucker at ≤ 1 output pixel at the smallest `range_km`, 50 km) and
-  record the tolerance.
+  reports it. The committed size is **3,803,064 bytes** across the 10 `.rbml` layer
+  files, recorded here and in `internal/basemap/data/README` (D14; Task 18
+  report), far under the 50 MB line above which the builder would simplify
+  (Douglas-Peucker at ≤ 1 output pixel at the smallest `range_km`, 50 km).
 
 ### 6.8 GeoJSON renderer (`internal/render/geojson`)
 
@@ -557,14 +594,34 @@ lon/lat through §6.5.
 - **Azimuth seam:** the first and last rays are joined only when the sweep spans
   360° (the same `_check_for_360` rule as §6.6). A partial sweep's sector edges
   are open.
-- Excluded gates (the clutter mask) are holes by construction; no long-triangle
-  masking is needed.
+- **Invalid gates and the floor-kept rule** (owner ruling 2026-11-30,
+  "option 2"; D1). Isobands mask NaN and excluded gates the way contourpy does
+  with `corner_mask=True`: a cell with exactly one invalid corner still gives the
+  triangle of its other three corners, with no Delaunay bridging across holes.
+  Every finite value takes part, including values below the first level. A gate
+  excluded **only** by the dBZ floor (finite REF below the floor, not excluded
+  by RHO or despeckle) is put back with its real REF, so a band's 20 dBZ edge is
+  interpolated rather than cut at the gate. The pipeline passes the floors the
+  mask was built with to the renderer as `RenderOptions.Floors` (`scan.MaskFloors`,
+  set inside `renderWork`, never client-settable; nil turns the rule off). The
+  rule is also off when the GeoJSON floor in effect is above the first band
+  level (for example `min_dbz=25` with levels from 20), so sub-floor gates cannot
+  revive a dropped band (ledger Task 22 rulings). The oracle is contourpy
+  `contourf(corner_mask=True)` (`tools/reference/contourpy_bands.py`,
+  `testdata/reference/*/contourpy_bands*.json`).
 - Rings are assembled into polygons; holes go to the smallest containing shell;
   islands inside holes become their own polygons.
 
-Acceptance (experiment 3's condition): on every L2 and L3 fixture, including
-the stormy one, each band's area within 1% of Python's band area (golden areas,
-§11); every ring closed, valid, without self-intersection, with RFC 7946
+Acceptance (experiment 3's condition, as ruled; D2): on every L2 and L3
+fixture, including the stormy one, Go matches the contourpy oracle per band in
+index space within 0.1%; against Python's band areas (golden areas, §11,
+regenerated with orientation-correct holes) each band of at least 25 dBZ and at
+least 100 km² is held to a tolerance table at the measured gap plus 0.5
+percentage points, citing the owner's option-2 ruling. The largest gap is
+−5.82% (`l2-progress`, 40 dBZ band; up to about −6.4 points across the table),
+above the original 1% criterion, accepted because the owner chose non-bridging
+semantics. The 20–25 band and smaller bands are exempt and their areas are
+logged. Every ring is closed, valid, without self-intersection, with RFC 7946
 winding; output size reported.
 
 **How area is measured** (gate pass 2 S7): the Earth-model change (decision 9)
@@ -592,16 +649,28 @@ startup error. Default: empty (no poller).
 **The cycle.** Every `PREWARM_INTERVAL_SECONDS` (default 30), the poller walks
 its targets **one at a time**. For each target:
 
-1. discover privately (not through the shared discovery cache). A successful
-   discovery **confirms** the target: its confirmation time is set to now,
-   whatever happens next (gate pass 2 S3);
+1. discover privately (not through the shared discovery cache; a stale
+   fallback is remembered privately for 10 minutes, so a radar down for
+   maintenance does not repeat the ~1,000-LIST search every cycle). An empty
+   discovery (`no_scan`) confirms nothing, and nothing happens this cycle
+   (D20; plan Task 27: `Record` only for a non-nil scan). A target is
+   **confirmed** (its confirmation time set to now) only when its scan is
+   **unchanged** (step 2 says skip) or the new scan has just been **published**
+   (step 5). A changed scan that is not rendered this cycle (`skipped_busy`,
+   `in_flight`, a render error) does **not** confirm, so the old published entry
+   lapses after the staleness bound and on-demand discovers the new scan
+   normally. Confirming right after discovery would freeze the old published
+   scan for as long as the pre-render kept losing (anti-goal 2; fixed in the
+   Phase 4 wave);
 2. decide whether to render: yes if the scan identity changed; yes if
    `complete` flipped to true; yes if the locator grew **and the last rendered
    selected sweep covered less than 360°** (the `_check_for_360` rule of
    §6.6), so a partial first sweep is refreshed every cycle while it fills
    (gate pass 2 S4); yes if the locator grew and at least
    `PREWARM_MIN_RERENDER_SECONDS` (default 120) have passed since this target's
-   last render **start**. Otherwise skip (`outcome="unchanged"`);
+   last render **start**. Otherwise skip (`outcome="unchanged"`). When step 3
+   finds the key already cached the poller starts no render, so that target's
+   last render start is **kept**, not reset to now (D21);
 3. if the key is already cached, go to step 5; if an on-demand render for it is
    in flight, do nothing this cycle (`outcome="in_flight"`; the poller never
    joins a flight) — next cycle finds it cached and publishes;
@@ -609,7 +678,13 @@ its targets **one at a time**. For each target:
    it starts only when the queue is completely idle; otherwise
    `outcome="skipped_busy"` and the target is retried next cycle;
 5. on success (the key is in the cache), **publish**: replace the target's
-   published `ScanRef`.
+   published `Ref` and confirm the target (`outcome="published"`, D18).
+
+Once admitted, a pre-render runs under the service root context with the same
+deadline as an on-demand flight (`RENDER_QUEUE_TIMEOUT` + 60 s), not under the
+poller's context: stopping the poller at shutdown (§7) therefore lets an
+admitted pre-render finish and cache, and only admission is bounded by the
+poller (D22).
 
 If a cycle takes longer than the interval, the next cycle starts when it ends
 (no overlap, no catch-up burst).
@@ -632,8 +707,10 @@ If a cycle takes longer than the interval, the next cycle starts when it ends
 - Requests with non-default options, and requests for targets with no
   published entry yet, use the shared TTL discovery cache as usual; the poller
   never writes that cache, and on-demand never writes published entries.
-- Empty discovery (no scan) or an error: nothing is published; the previous
-  entry stays (bounded by staleness); `radar_prewarm_total{outcome="no_scan"|"error"}`.
+- Empty discovery (no scan), an error, a declined or failed render of a
+  changed scan: nothing is published and the target is not confirmed; the
+  previous entry stays only until the staleness bound;
+  `radar_prewarm_total{outcome="no_scan"|"skipped_busy"|"in_flight"|"error"}`.
 - Each target publishes on its own, so a GeoJSON failure (for example a payload
   over `MAX_PAYLOAD_BYTES`) never blocks the PNG target.
 - `radar_prewarm_published_age_seconds{site,source,format}` exports the age.
@@ -660,18 +737,22 @@ key.
 
 `golang.org/x/sync/semaphore`:
 
-- **On-demand mode:** a capacity semaphore of `RENDER_WORKERS +
-  RENDER_QUEUE_DEPTH`; `TryAcquire` fails → `queue_full` with `Retry-After: 2`,
-  immediately. Then a worker semaphore of `RENDER_WORKERS`, acquired with a
-  context bounded by `RENDER_QUEUE_TIMEOUT` → `queue_full` on timeout.
-- **Pre-render mode** (`semaphore.Weighted` has no in-use count, so the test is
-  atomic): `TryAcquire(capacity)` takes the whole capacity semaphore, which
-  succeeds only when nothing is admitted; it then `Release(capacity − 1)`s,
-  keeping one slot, and `TryAcquire(1)` on the worker semaphore (which then
-  cannot fail). Otherwise it fails at once (`skipped_busy`). The pre-render's
-  slot counts toward readiness saturation like any other. With
-  `RENDER_WORKERS=1` and `RENDER_QUEUE_TIMEOUT` < 5 s, startup logs a warning:
-  an on-demand request may then time out behind one pre-render.
+- **On-demand mode:** an `admitted` counter capped at `RENDER_WORKERS +
+  RENDER_QUEUE_DEPTH`, checked and incremented under the queue's mutex; at the
+  cap → `queue_full` with `Retry-After: 2`, immediately. Then a worker semaphore
+  of `RENDER_WORKERS`, acquired with a context bounded by
+  `RENDER_QUEUE_TIMEOUT` → `queue_full` on timeout.
+- **Pre-render mode** (`AdmitIdle`): under the same mutex, it is refused when
+  `admitted != 0` (`skipped_busy`); otherwise it increments `admitted` and
+  `TryAcquire(1)`s the worker semaphore (undoing the count if that fails). Both
+  modes decide on the one counter, so an on-demand `Admit` is never rejected
+  merely because an idle admission is being decided; an earlier design that took
+  the whole capacity semaphore for the test could reject an on-demand request
+  as `queue_full` while the queue was idle (ledger Task 17 PRIORITY). A release
+  frees the worker before it decrements `admitted`, so a zero count implies free
+  workers. The pre-render's admission counts toward readiness saturation like
+  any other. With `RENDER_WORKERS=1` and `RENDER_QUEUE_TIMEOUT` < 5 s, startup
+  logs a warning: an on-demand request may then time out behind one pre-render.
 - `saturated_since` / `unsaturated_since` monotonic marks are maintained on
   admit and release, for readiness (as `renderqueue.py`).
 - Requests are independent; `errgroup` is used only for fan-out inside one
@@ -724,8 +805,11 @@ Anonymous `GET` only, two operations: `ListObjectsV2` (XML; `prefix`,
   stop the poller; stop accepting; let in-flight renders finish until
   `SHUTDOWN_TIMEOUT_SECONDS` (default 20); exit. 5 + 20 stays under the default
   30 s grace period.
-- **Memory:** `GOMEMLIMIT` is set from the container limit (go-standards §9.3;
-  the Dockerfile sets it, overridable). The startup log keeps `main.py`'s
+- **Memory:** `GOMEMLIMIT` is set from the container limit (go-standards §9.3).
+  The process reads its own cgroup limit (`memory.max`) at startup and calls
+  `debug.SetMemoryLimit` at **85%** of it unless `GOMEMLIMIT` is already set, so
+  the environment still overrides; the Dockerfile cannot know the limit (D4;
+  ledger ruling). The startup log keeps `main.py`'s
   footprint arithmetic with a Go per-render figure the builder measures
   (§11 item 5) and records.
 - **Container healthcheck:** distroless has no shell or curl, so the image's
@@ -752,7 +836,10 @@ Anonymous `GET` only, two operations: `ListObjectsV2` (XML; `prefix`,
   `radar_prewarm_total{site,source,format,outcome}`,
   `radar_prewarm_published_age_seconds{site,source,format}`,
   `radar_discovery_duration_seconds{source}`,
-  `radar_discovery_fallback_total{source}`, `radar_labels_dropped_total`.
+  `radar_discovery_fallback_total{source,reason}` (`reason` is `rotation` or
+  `stale`, as §6.2 step 4 shows; D18, ledger Task 23 ruling),
+  `radar_labels_dropped_total`. `radar_prewarm_total`'s `outcome` is one of
+  `published`, `unchanged`, `in_flight`, `skipped_busy`, `no_scan`, `error` (§6.9).
 
 ## 9. Decisions and the standards
 
@@ -783,14 +870,20 @@ no cgo or PROJ; Cobra for `cmd/radar-frames` (§10 CLI); version injection per
 Every env var of `config.py` and `style.py` keeps its name, default and
 **exact** validation: the Python files are the spec.
 
-**Loading:** (1) the blank guard runs first over every known key with
-`os.LookupEnv`; a value that is empty **after trimming whitespace** (as
-`raw.strip()`) is a startup error naming the variable. (2) viper
-(`viper.NewWithOptions(viper.ExperimentalBindStruct())`, go-standards §10)
-binds the struct. (3) Python-identical typed parsers run as viper decode hooks,
-replacing mapstructure's weak typing (gate S7: viper uses `WeaklyTypedInput`,
-`ParseInt(s, 0, …)` and `ParseBool`, so `015`, `0x10`, `t` and `f` would be
-accepted and `yes`/`no` rejected):
+**Loading** (as built; D3): `cmd/radar` reads the known keys with `os.LookupEnv`
+and merges them into viper
+(`viper.NewWithOptions(viper.ExperimentalBindStruct())`, go-standards §10),
+which unmarshals every variable into an all-`string` struct, so viper never
+sees a number or a boolean and mapstructure's weak typing never applies (gate
+S7: it would accept `015`, `0x10`, `t` and `f` and reject `yes`/`no`). The raw
+strings go to `internal/config.FromValues`, which runs (1) the blank guard (a
+value that is empty **after trimming whitespace**, as `raw.strip()`, is a
+startup error naming the variable) and (2) the Python-identical typed parsers
+below, then the validation pass. There are no decode hooks: viper and `reflect`
+live only under `cmd/` (depguard), and the parsers are plain functions that a
+table test exercises directly (plan-gate pass 2 B1 disposition; plan Task 5).
+`radar healthcheck` reads `PORT` through the same loader (a value the service
+accepted, such as `" 8080"`, is one the probe accepts):
 
 | Python | Go parser |
 |---|---|
@@ -805,7 +898,7 @@ Gate pass 2 M5 adds: `float_env` also rejects hex floats (`0x1p4`: Go
 `ParseFloat` accepts it, Python `float()` raises); `int_env` accepts non-ASCII
 decimal digits as Python `int()` does (`"١٥"` → 15), implemented by mapping
 Unicode decimal digits (`unicode.IsDigit`) before `strconv.ParseInt(…, 10)`.
-Decode hooks only convert types; a **validation pass after decoding** checks
+A **validation pass after parsing** checks
 every minimum and range (including `PORT ≤ 65535` and the `RANGE_LIMIT_KM` /
 `GEOJSON_MIN_DBZ` bounds) and names the env var in every error. The computed
 defaults stay computed, after decoding: `RENDER_WORKERS = min(4, CPU quota)`,
@@ -822,12 +915,16 @@ freshness guard (20 min) and its cache time (10 min).
 
 ## 11. Testing and the cut-over
 
-1. **Fixtures move first** (gate S4). The first task moves
-   `service/tests/fixtures/KATX_test.ar2v.gz` and `metadata_envelope.json` to
-   `testdata/`, and `smoke_l2.bin` and `smoke_l3.nids` under the Go package that
-   embeds them (`//go:embed` cannot reach `../`), with `PROVENANCE.md`. It
-   updates `radarclient/contract_test.go:14` and the Python tests' paths in the
-   same task, so both suites stay green.
+1. **Fixtures are copied first, moved at cut-over** (gate S4; D9). The first
+   task **copies** `service/tests/fixtures/KATX_test.ar2v.gz` and
+   `metadata_envelope.json` to `testdata/`, and `smoke_l2.bin` and
+   `smoke_l3.nids` under the Go package that embeds them (`//go:embed` cannot
+   reach `../`; the smoke files therefore exist twice, in `testdata/fixtures/`
+   and `internal/readiness/smokedata/`), with `PROVENANCE.md`. No task edits
+   `service/`, so the Python tests keep their paths and stay green;
+   `TestFixtureCopiesMatchPython` asserts the copies match byte for byte, and
+   the originals go with `service/` at cut-over (ledger: "no task edits
+   `service/`" ruling; Task 8 fixture-copy ruling).
 2. **References from Python, generated once, committed** before `service/` is
    removed, by `tools/reference/` scripts kept for provenance, run with
    `uv run --frozen --with pyproj==3.7.1` from `service/` (the locked
@@ -848,9 +945,9 @@ freshness guard (20 min) and its cache time (10 min).
 4. **Contract and smoke tests.** `radarclient`'s tests and the metadata
    envelope contract run against the Go server (in-process `httptest`).
    `task smoke` builds the Go image for the host architecture (the
-   `--platform linux/amd64` flag goes away), runs the 11 checks (paths
-   unchanged; `/metrics` probed on the admin port), the Go client leg and the
-   viewer leg, then the owner's routine: look at `/tmp/smoke.png` and the viewer
+   `--platform linux/amd64` flag goes away), runs eight wire-level checks
+   (paths unchanged; `/metrics` probed on the admin port; D24, plan Task 30), the
+   Go client leg and the viewer leg, then the owner's routine: look at `/tmp/smoke.png` and the viewer
    screenshot. The viewer leg runs `cmd/radar-frames --from <base-url>` to fetch
    frames over HTTP (no Python); `task viewer` runs `cmd/radar-frames` with
    `History(n)` against live S3. Both write the frame files
@@ -864,7 +961,8 @@ freshness guard (20 min) and its cache time (10 min).
      the **same pinned scans** (one L2 and one L3 `ScanRef`, objects downloaded
      once into `testdata/perf/`) so both sides decode and render identical
      bytes; discovery is measured live, the two implementations interleaved,
-     10 runs each, same pod, same hour. Python runs from its locked environment
+     in 5 rounds of 5 runs per side (25 runs each, D23; plan Task 31), same pod,
+     same hour. Python runs from its locked environment
      via `uv` (on arm64, `uv sync` builds arm-pyart from the sdist; the cached
      wheel is reused). Compared with `benchstat`; the rule in §2 goal 2.
    - **Go benchmarks** (`testing.B`) for L2 decode, L3 decode, clutter mask, PNG
@@ -875,9 +973,31 @@ freshness guard (20 min) and its cache time (10 min).
      so when none exists. Not part of `task ci` (timing on shared runners is
      noise); run before every merge that touches those packages. The Go
      per-render memory figure (§7) is measured here.
-6. **Image:** multi-stage, `golang` builder → `gcr.io/distroless/static-debian13:nonroot`
-   (uid 65532), linux/amd64 and linux/arm64, `CGO_ENABLED=0`, `NOTICE` copied
-   in.
+   - **Result of the cut-over gate (Task 31, ledger ruling, 2026-11-30): it
+     FAILS on Level II download only.** Go is +37.2% (`l2-png`) and +55.8%
+     (`l2-geojson`) slower than Python on the download stage (p=0.000, n=25);
+     the other 14 stage rows are significantly faster in Go (−23% to −96%,
+     geomean −72%), and a Level II PNG cache miss goes from about 17.6 s to about
+     1.8 s. The root cause is burst-start packet loss (retransmission stalls on
+     the slowest GET), not the client; a 64-way download (Python's
+     `list_workers=64`) is a candidate fix, adopted only if measured. The gate is
+     recorded, not tuned: **cut-over needs a fix or an owner waiver**
+     (`task-31-report.md`, "Fix round 2").
+6. **Image:** multi-stage, `golang` builder (`FROM --platform=$BUILDPLATFORM`,
+   cross-compiling with `GOOS=$TARGETOS GOARCH=$TARGETARCH`, so a two-platform
+   build never emulates the toolchain) → `gcr.io/distroless/static-debian13:nonroot`
+   (uid 65532), linux/amd64 and linux/arm64, `CGO_ENABLED=0`, `NOTICE` and
+   `THIRD_PARTY_LICENSES` copied in (the latter is `task licenses`: every linked
+   module's licence files, sorted with `LC_ALL=C`, plus Go's own `LICENSE`; D27).
+   `task build` builds the host architecture and `task build:multiarch` both
+   (docker: a buildx builder; podman: `--manifest`); both pass
+   `RADAR_SERVICE_COMMIT` and `RADAR_SERVICE_DATE` (`git rev-parse HEAD` and a UTC
+   timestamp) as build args, which set `main.commit` and `main.date` next to
+   `main.version` (D11, D12). The Dockerfile is **Go-only on this branch**: `main`
+   still builds the Python image until cut-over (D10; ledger: "Dockerfile
+   replaced wholesale in Task 30"). The multi-arch build is not run in the
+   build pod; `golang:1.26`'s `GOTOOLCHAIN=local` needs a builder at or above
+   go.mod's 1.26.10 line.
 7. **Cut-over:** the last task deletes `service/`, the Python legs of the
    taskfile, `uv.lock`, the Python Dockerfile stages, and `tools/viewer/frames.py`,
    and updates `.claude/CLAUDE.md` and `docs/running-the-container.md`. It runs
@@ -889,9 +1009,13 @@ freshness guard (20 min) and its cache time (10 min).
 
 - **Despeckle parity**: the rules are now read from Py-ART's source (§6.6); the
   golden masks on the stormy fixture decide.
-- **Isoband area parity at 1%**: index-space contouring vs matplotlib's
-  triangulated contouring may differ more on ragged echoes; if a band misses,
-  the builder records the measured gap and the owner rules.
+- **Isoband area parity at 1%**: it missed, by up to −5.8% on `l2-progress`; the
+  owner ruled option 2 (§6.8, D1, D2).
+- **Level II download speed**: the cut-over perf gate fails there (§11 item 5);
+  the owner decides between a fix and a waiver.
+- **Shared module**: `radarclient` consumers need Go ≥ 1.26.10 because the
+  service shares the root `go.mod` (§5); a separate service module is the later
+  option.
 - **Level II search assumptions**: the rotated-sequence model rests on one
   day's listings. The rotation check (§6.2 step 4) catches a second run that a
   sample lands in; the freshness guard (step 6) catches a newer run hidden
@@ -902,7 +1026,7 @@ freshness guard (20 min) and its cache time (10 min).
 - **Level II budget for the reported 3 s target**: 1.83 s of bzip2 alone before
   parallel and early-stop decoding (§6.3). Only the no-regression gates are
   enforced.
-- **Basemap size**: unknown until generated (§6.7.2).
+- **Basemap size**: 3,803,064 bytes as generated (§6.7.2); no longer a risk.
 - **Huma overrides**: three behaviours must stay overridden across Huma
   upgrades; tests pin them.
 - **Consumer options**: whether DRAS sends `view=metro` or a non-default size
@@ -988,3 +1112,46 @@ day and site supply the stormy fixture (recorded in provenance).
 | M9 listing size and format | §6.2 acceptance (a) |
 | M10 coverage sentence | §6.7.2 |
 | M11 pyproj pin mechanism | §11 item 2 |
+
+## 16. As built: changes since revision 3 (2026-11-30)
+
+The Phase 4 drift check compared this document with the branch. Each item below
+is a place where the design now says what the code does; the reason is the
+ledger ruling (`.superpowers/sdd/2026-11-29-radar-go-service-implementation/progress.md`)
+or the plan task cited. Items the code was changed to match (D5, D11, D12, D15
+left as built, D17, D19, D21, D22) are listed with the section that already
+described the intended behaviour.
+
+| Drift | Section | What changed, and why |
+|---|---|---|
+| D1 | §6.8 | corner-mask, every-finite-value and floor-kept rules; owner ruling 2026-11-30, option 2 |
+| D2 | §6.8 | acceptance is oracle parity plus a measured-gap tolerance table, not 1%; owner option 2 |
+| D3 | §10 | viper unmarshals strings, `FromValues` holds guard and parsers, no decode hooks; plan-gate pass 2 B1, plan Task 5 |
+| D4 | §7 | `GOMEMLIMIT` set in code at 85% of the cgroup limit; ledger ruling |
+| D5 | §6.1 | handler deadline derived in `cmd/radar` from the write timeout (code fixed) |
+| D6 | §5 | `pipeline.Source` is a struct over the `Fetcher` interface; plan Task 24 |
+| D7 | §5 | `radar.Site` is exported alongside `Lookup`; plan Task 4 |
+| D8 | §5 | `radarclient` lint edits; plan Task 1 step 4 |
+| D9 | §11 item 1 | fixtures copied, moved at cut-over; ledger rulings |
+| D10 | §11 item 6 | the Dockerfile is Go-only on the branch; ledger ruling |
+| D11 | §11 item 6 | `FROM --platform=$BUILDPLATFORM`, `build:multiarch` (code fixed; not run in the pod) |
+| D12 | §11 item 6 | commit and date injected (code fixed) |
+| D13 | §6.7.2 | sha256 per raw file, not per release zip; plan Task 18 |
+| D14 | §6.7.2 | committed size 3,803,064 bytes; Task 18 report |
+| D15 | §6.7 | the radar marker's label sits right, as in Python (`furniture.py:177-186`); code left as built |
+| D16 | §6.7 | bbox is sampled every 32nd gate; ledger Task 19 ruling |
+| D17 | §6.1 | Level II decode checks the context per message (code fixed) |
+| D18 | §8, §6.9 | `{source,reason}` fallback label; prewarm outcome `published`; ledger Task 23 ruling, plan Task 27 |
+| D19 | §9 | Huma's docs page is Scalar (code fixed) |
+| D20 | §6.9 | an empty discovery confirms nothing; a target is confirmed only when unchanged or published |
+| D21 | §6.9 | a cached publish keeps the previous render start (code fixed) |
+| D22 | §6.9, §7 | an admitted pre-render runs under the root context and finishes at shutdown (code fixed) |
+| D23 | §11 item 5 | the perf comparison is 5 rounds of 5 runs per side; plan Task 31 |
+| D24 | §11 item 4 | the smoke has eight wire checks; plan Task 30 |
+| D25 | §5 | `cmd/radar-perf` is the third binary |
+| D26 | §6.7.1 | the colour table is generated in Go from `nwsref_hex.json`; ledger Task 15 ruling |
+| D27 | §11 item 6 | `THIRD_PARTY_LICENSES` from `task licenses`; plan Task 30 |
+| D28 | §6.3 | Level II decode memory budgets and the hostile fixture; plan Task 8 |
+| (review) | §6.9, §6.11 | the frozen published scan, the stale-fallback fan-out and the idle-admission rewrite (§6.9 steps 1 and 5, §6.11) came from the final integration review and are fixed in code |
+| (review) | §5, §12 | shared root `go.mod` recorded |
+| (review) | §11 item 5, §12 | perf gate result recorded |

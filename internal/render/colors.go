@@ -1,6 +1,7 @@
 package render
 
 import (
+	"fmt"
 	"image/color"
 	"math"
 )
@@ -20,14 +21,12 @@ func ColorFor(v, vmin, vmax float64) color.RGBA {
 }
 
 // BandFill is the "#rrggbb" fill of a contour band: the colour of its midpoint
-// on the scale [vmin, vmax], rounded the way matplotlib's to_hex rounds (the
-// GeoJSON renderer's fill), which is not the truncation ColorFor's table uses.
+// on the scale [vmin, vmax]. The table's channels are rounded, which is what
+// both consumers do: to_hex for the GeoJSON fill, and Agg's uround(c*255) when
+// pcolormesh draws float facecolors for the PNG.
 func BandFill(lower, upper, vmin, vmax float64) string {
-	i, ok := entryFor((lower+upper)/2, vmin, vmax)
-	if !ok {
-		return "#000000"
-	}
-	return nwsrefHex[i]
+	c := ColorFor((lower+upper)/2, vmin, vmax)
+	return fmt.Sprintf("#%02x%02x%02x", c.R, c.G, c.B)
 }
 
 // entryFor is Normalize.__call__ then Colormap.__call__: ok is false for NaN.

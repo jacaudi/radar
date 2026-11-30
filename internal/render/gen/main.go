@@ -6,13 +6,13 @@ import (
 	"fmt"
 	"go/format"
 	"os"
+	"strconv"
 )
 
 const (
-	rgbaPath = "../../testdata/reference/nwsref.json"
-	hexPath  = "../../testdata/reference/nwsref_hex.json"
-	outPath  = "nwsref_table.go"
-	entries  = 256
+	hexPath = "../../testdata/reference/nwsref_hex.json"
+	outPath = "nwsref_table.go"
+	entries = 256
 )
 
 func main() {
@@ -23,16 +23,16 @@ func main() {
 }
 
 func run() error {
-	var rgba [][4]uint8
-	if err := readJSON(rgbaPath, &rgba); err != nil {
+	raw, err := os.ReadFile(hexPath)
+	if err != nil {
 		return err
 	}
 	var hexes []string
-	if err := readJSON(hexPath, &hexes); err != nil {
+	if err := json.Unmarshal(raw, &hexes); err != nil {
 		return err
 	}
-	if len(rgba) != entries || len(hexes) != entries {
-		return fmt.Errorf("want %d entries, got %d (rgba) and %d (hex)", entries, len(rgba), len(hexes))
+	if len(hexes) != entries {
+		return fmt.Errorf("want %d entries, got %d", entries, len(hexes))
 	}
 
 	var b bytes.Buffer
@@ -45,18 +45,19 @@ package render
 
 import "image/color"
 
-// nwsrefRGBA is cmap(i, bytes=True): channels truncated from the float table.
+// nwsrefRGBA is to_hex(cmap(i)) of each entry, channels rounded from the float
+// table, and opaque (every NWSRef entry has alpha 1).
 var nwsrefRGBA = [256]color.RGBA{
 `)
-	for _, e := range rgba {
-		fmt.Fprintf(&b, "\t{R: %d, G: %d, B: %d, A: %d},\n", e[0], e[1], e[2], e[3])
-	}
-	b.WriteString("}\n\n// nwsrefHex is to_hex(cmap(i)): channels rounded from the float table.\nvar nwsrefHex = [256]string{\n")
 	for i, h := range hexes {
 		if len(h) != 7 || h[0] != '#' {
 			return fmt.Errorf("entry %d: %q is not #rrggbb", i, h)
 		}
-		fmt.Fprintf(&b, "\t%q,\n", h)
+		v, err := strconv.ParseUint(h[1:], 16, 24)
+		if err != nil {
+			return fmt.Errorf("entry %d: %w", i, err)
+		}
+		fmt.Fprintf(&b, "\t{R: %d, G: %d, B: %d, A: 255},\n", v>>16, v>>8&0xff, v&0xff)
 	}
 	b.WriteString("}\n")
 
@@ -65,12 +66,4 @@ var nwsrefRGBA = [256]color.RGBA{
 		return err
 	}
 	return os.WriteFile(outPath, src, 0o644) //nolint:gosec // a generated source file in the tree, world-readable like the rest
-}
-
-func readJSON(path string, v any) error {
-	raw, err := os.ReadFile(path) //nolint:gosec // path is one of two package constants, never input
-	if err != nil {
-		return err
-	}
-	return json.Unmarshal(raw, v)
 }

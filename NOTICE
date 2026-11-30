@@ -1,6 +1,6 @@
 radar includes or derives from the following third-party works.
 
-Algorithms ported from Py-ART: sweep selection, gate-edge interpolation, the beam model, clutter filtering and despeckling.
+Algorithms ported from Py-ART: sweep selection, gate-edge interpolation, the beam model, clutter filtering and despeckling, and the NWSRef colour table.
 
 Copyright (c) 2013, UChicago Argonne, LLC
 All rights reserved.

@@ -37,13 +37,16 @@ func readJSON(t *testing.T, path string, v any) {
 
 func nwsrefEntry(t *testing.T, i int) color.RGBA {
 	t.Helper()
-	var table [][4]uint8
-	readJSON(t, "nwsref.json", &table)
-	if len(table) != 256 {
-		t.Fatalf("nwsref.json has %d entries, want 256", len(table))
+	var hexes []string
+	readJSON(t, "nwsref_hex.json", &hexes)
+	if len(hexes) != 256 {
+		t.Fatalf("nwsref_hex.json has %d entries, want 256", len(hexes))
 	}
-	e := table[i]
-	return color.RGBA{R: e[0], G: e[1], B: e[2], A: e[3]}
+	var r, g, b uint8
+	if _, err := fmt.Sscanf(hexes[i], "#%02x%02x%02x", &r, &g, &b); err != nil {
+		t.Fatal(err)
+	}
+	return color.RGBA{R: r, G: g, B: b, A: 255}
 }
 
 func TestColorForIndexes(t *testing.T) {

@@ -11,7 +11,7 @@ import (
 
 // errHas reports whether err is non-nil and its text contains want.
 func errHas(err error, want string) bool {
-	return err != nil && strings.Contains(err.Error(), want) //nolint:tricorder // errstrcmp: the message naming the variable is the contract under test
+	return err != nil && strings.Contains(err.Error(), want)
 }
 
 // env builds a lookup over alternating key, value arguments.

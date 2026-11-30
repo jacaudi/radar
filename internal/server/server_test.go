@@ -582,7 +582,7 @@ type readyStub struct {
 func (s *readyStub) ServeHTTP(w http.ResponseWriter, _ *http.Request) {
 	s.calls.Add(1)
 	if s.panicv != nil {
-		panic(s.panicv) //nolint:tricorder // testpanic: the panic is the behaviour under test
+		panic(s.panicv)
 	}
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(s.status)

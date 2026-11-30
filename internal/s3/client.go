@@ -93,7 +93,7 @@ func New(bucket, region string, opts ...Option) *Client {
 	tr.MaxConnsPerHost = 64
 	tr.MaxIdleConnsPerHost = 64
 	tr.ForceAttemptHTTP2 = false
-	c.http = &http.Client{Transport: &httpretry.Transport{ //nolint:tricorder // httptimeout: one deadline shared across retries would let a slow attempt starve the budget; httpretry.PerAttemptTimeout bounds each attempt
+	c.http = &http.Client{Transport: &httpretry.Transport{
 		Base:              tr,
 		Attempts:          s3Attempts,
 		InitialBackoff:    200 * time.Millisecond,

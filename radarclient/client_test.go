@@ -87,7 +87,7 @@ func TestNew_RejectsAnEmptyBaseURL(t *testing.T) {
 	if err == nil {
 		t.Fatal("New accepted an empty BaseURL")
 	}
-	if !strings.Contains(err.Error(), "BaseURL is required") { //nolint:tricorder // errstrcmp: the BaseURL validation message is the contract; New returns no sentinel
+	if !strings.Contains(err.Error(), "BaseURL is required") {
 		t.Errorf("err = %v, want it to say BaseURL is required", err)
 	}
 }
@@ -97,7 +97,7 @@ func TestNew_RejectsAnUnparseableBaseURL(t *testing.T) {
 	if err == nil {
 		t.Fatal("New accepted an unparseable BaseURL")
 	}
-	if !strings.Contains(err.Error(), "parse BaseURL") { //nolint:tricorder // errstrcmp: the BaseURL validation message is the contract; New returns no sentinel
+	if !strings.Contains(err.Error(), "parse BaseURL") {
 		t.Errorf("err = %v, want it to mention parsing BaseURL", err)
 	}
 }
@@ -107,14 +107,14 @@ func TestNew_RejectsANonHTTPScheme(t *testing.T) {
 	if err == nil {
 		t.Fatal("New accepted a non-http scheme")
 	}
-	if !strings.Contains(err.Error(), "scheme must be http or https") { //nolint:tricorder // errstrcmp: the BaseURL validation message is the contract; New returns no sentinel
+	if !strings.Contains(err.Error(), "scheme must be http or https") {
 		t.Errorf("err = %v, want it to name the scheme requirement", err)
 	}
 	// A scheme with no host parses cleanly and would otherwise build
 	// requests to nowhere.
 	if _, err := New(Config{BaseURL: "http:///"}); err == nil {
 		t.Error("New accepted a BaseURL with no host")
-	} else if !strings.Contains(err.Error(), "no host") { //nolint:tricorder // errstrcmp: the BaseURL validation message is the contract; New returns no sentinel
+	} else if !strings.Contains(err.Error(), "no host") {
 		t.Errorf("err = %v, want it to say the BaseURL has no host", err)
 	}
 }
@@ -139,7 +139,7 @@ func TestNew_RejectsAQueryOrFragmentEvenAnEmptyOne(t *testing.T) {
 			if err == nil {
 				t.Fatalf("New accepted %q", raw)
 			}
-			if !strings.Contains(err.Error(), "must not carry a query or fragment") { //nolint:tricorder // errstrcmp: the BaseURL validation message is the contract; New returns no sentinel
+			if !strings.Contains(err.Error(), "must not carry a query or fragment") {
 				t.Errorf("err = %v, want it to say the BaseURL must not carry a query or fragment", err)
 			}
 		})
@@ -521,7 +521,7 @@ func TestTransportError_DoesNotLeakTheRequestURL(t *testing.T) {
 	if err == nil {
 		t.Fatal("got no error, want a dial failure")
 	}
-	text := err.Error() //nolint:tricorder // errstrcmp: the leak check is on the error text itself
+	text := err.Error()
 	for _, leak := range []string{"http://", "?", "format=png", "source=l2", "range_km"} {
 		if strings.Contains(text, leak) {
 			t.Errorf("error text leaks %q: %s", leak, text)
@@ -629,7 +629,7 @@ func TestRedirects_AreNotFollowedAndLocationNeverReachesTheError(t *testing.T) {
 				t.Errorf("errors.Is(err, ErrInternal) = false; err = %v", err)
 			}
 			for _, leak := range []string{"hunter2", "internal.example", "token=abc", "elsewhere"} {
-				if strings.Contains(err.Error(), leak) { //nolint:tricorder // errstrcmp: the leak check is on the error text itself
+				if strings.Contains(err.Error(), leak) {
 					t.Errorf("error text leaks %q from the Location header: %v", leak, err)
 				}
 			}

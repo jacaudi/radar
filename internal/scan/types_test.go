@@ -203,7 +203,7 @@ func TestErrorCodeStatus(t *testing.T) {
 
 func TestErrorCarriesCodeAndDetail(t *testing.T) {
 	e := &Error{Code: NoRecentScan, Detail: "no Level II volume for KATX"}
-	if e.Code != NoRecentScan || e.Error() != "no Level II volume for KATX" { //nolint:tricorder // the detail text is the contract under test: it crosses HTTP
+	if e.Code != NoRecentScan || e.Error() != "no Level II volume for KATX" {
 		t.Errorf("got %v", e)
 	}
 	var target *Error
@@ -218,7 +218,7 @@ func TestErrorUnwrapsCauseButPrintsDetail(t *testing.T) {
 	if !errors.Is(e, cause) {
 		t.Error("errors.Is(e, cause) = false")
 	}
-	if e.Error() != "bad bytes" || strings.Contains(e.Error(), cause.Error()) { //nolint:tricorder // the detail text, and the absence of the cause text, is the contract
+	if e.Error() != "bad bytes" || strings.Contains(e.Error(), cause.Error()) {
 		t.Errorf("Error() = %q", e.Error())
 	}
 }

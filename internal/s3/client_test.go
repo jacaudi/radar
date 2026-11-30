@@ -81,7 +81,6 @@ func TestPersistentFailureIsInternalWithoutLeak(t *testing.T) {
 	if !errors.As(err, &se) || se.Code != scan.Internal {
 		t.Fatalf("err = %v, want scan.Error with Internal", err)
 	}
-	//nolint:tricorder // errstrcmp: the message text is the contract under test (no bucket or key on the wire)
 	if msg := err.Error(); strings.Contains(msg, testBucket) || strings.Contains(msg, testKey) || strings.Contains(msg, "KTLX") {
 		t.Errorf("error leaks bucket or key: %q", msg)
 	}
@@ -134,7 +133,7 @@ func TestNetworkFailureCauseHasNoLocation(t *testing.T) {
 		t.Fatal("Get: want error")
 	}
 	for e := err; e != nil; e = errors.Unwrap(e) {
-		msg := e.Error() //nolint:tricorder // errstrcmp: the message text is the contract under test (no location in the cause chain)
+		msg := e.Error()
 		for _, secret := range []string{host, testBucket, "us-east-1", testKey, "KTLX"} {
 			if strings.Contains(msg, secret) {
 				t.Errorf("%T leaks %q: %q", e, secret, msg)

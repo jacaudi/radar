@@ -87,7 +87,7 @@ func errChain(err error) string {
 	parts := []string{err.Error()}
 	for e := errors.Unwrap(err); e != nil; e = errors.Unwrap(e) {
 		// Wrappers usually repeat their cause's text; skip a repeat.
-		if msg := e.Error(); msg != parts[len(parts)-1] { //nolint:tricorder // errstrcmp: deduplicating message text, not testing error identity
+		if msg := e.Error(); msg != parts[len(parts)-1] {
 			parts = append(parts, msg)
 		}
 	}

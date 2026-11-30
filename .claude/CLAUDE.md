@@ -96,7 +96,6 @@ task perf:check    # Go benchmarks vs the committed baseline (testdata/perf/base
 task go:ci         # fmt:check, tidy:check, lint, vuln, test
 task go:test       # CGO_ENABLED=1 go test -race $GO_PKGS
 task go:test-integration  # tests tagged `integration`; needs RADAR_BASE_URL, RADAR_SITE
-task go:gcl:build  # builds bin/custom-gcl
 task go:lint | go:fmt | go:fmt:check | go:tidy:check | go:vuln | go:sync
 ```
 
@@ -116,12 +115,9 @@ Go targets `go 1.26.10` (`go.mod`; the Dockerfile builder runs with
 `tools/viewer/node_modules/` inside the repository, where `./...` would walk it.
 Every directory listed must exist: `go vet`/`go test` hard-fail on a missing one.
 
-**Lint runs through `bin/custom-gcl`**: golangci-lint built with the
-go-tricorder plugin by `task go:gcl:build` from `.custom-gcl.yml`. The stock
-`golangci-lint` cannot load `.golangci.yml`. **Never edit `.golangci.yml` or
-`.custom-gcl.yml` to quiet a finding; fix the code.** (Building it needs
-`golangci-lint` installed; `.custom-gcl.yml` points at a local go-tricorder
-checkout path.)
+**Lint is stock `golangci-lint`** (v2.15.0, `.golangci.yml`). The go-tricorder
+plugin and its `//nolint:tricorder` directives were removed until go-tricorder
+reaches v1. **Never edit `.golangci.yml` to quiet a finding; fix the code.**
 
 The service is configured only by environment variables (parsed in
 `internal/config/config.go`): `PORT` 8080, `ADMIN_PORT` 9090, `LOG_LEVEL`,
@@ -161,7 +157,7 @@ in `*_test.go`, excluding `service/`). Write the failing test first.
   `testdata/perf/baseline-$(uname -m).txt`; no baseline for an arch means no check.
 
 Merge gate: `task ci` clean — both languages' lint and tests, including
-`0 issues.` from `bin/custom-gcl` and `mypy --strict` for the legacy service.
+`0 issues.` from `golangci-lint` and `mypy --strict` for the legacy service.
 
 ### 2. Application smoke test — `task smoke`
 
@@ -236,8 +232,8 @@ detail.
 - **Two listeners.** API on `PORT` (8080), admin (`/metrics`) on `ADMIN_PORT`
   (9090). The image has no shell: the `HEALTHCHECK` runs `/radar healthcheck`.
 - **`GO_PKGS` stays explicit** (see Commands); `./...` walks `node_modules`.
-- **`bin/custom-gcl`, not `golangci-lint`.** Never edit `.golangci.yml` or
-  `.custom-gcl.yml` to quiet a finding.
+- **Stock `golangci-lint`** (go-tricorder is out until v1). Never edit
+  `.golangci.yml` to quiet a finding.
 - **A new basemap layer** is a change to `internal/basemap` (`go generate
   ./internal/basemap/`, pinned Natural Earth v5.1.2); the layers are embedded, so
   production never fetches shapefiles.

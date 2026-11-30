@@ -25,7 +25,7 @@ import (
 // errHas reports whether err's text contains want. The text is the contract
 // under test: it is what /ready shows an operator.
 func errHas(err error, want string) bool {
-	return err != nil && strings.Contains(err.Error(), want) //nolint:tricorder // errstrcmp: the failure detail text is the contract under test
+	return err != nil && strings.Contains(err.Error(), want)
 }
 
 func detailOf(t *testing.T, c Check) (string, error) {

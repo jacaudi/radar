@@ -419,7 +419,7 @@ func TestDiscoveryFlightLeaderDisconnect(t *testing.T) {
 const secret = "panic-secret-value"
 
 // boom is the injected panic.
-func boom() { panic(secret) } //nolint:tricorder // the test injects a panic into a flight to prove it is contained
+func boom() { panic(secret) }
 
 func TestPanicInAFlightBecomesInternal(t *testing.T) {
 	cases := map[string]func(pt *parts){

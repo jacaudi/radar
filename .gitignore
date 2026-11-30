@@ -16,8 +16,7 @@ viewer artifacts
 tools/viewer/frames/
 tools/viewer/node_modules/
 tools/viewer/*.png
-# Go: the custom golangci-lint binary built by `task go:gcl:build`, and
-# task's checksum cache for its sources/generates check.
+# Go: build outputs, and task's checksum cache.
 /bin/
 .task/
 

@@ -1,8 +1,8 @@
 # go-tricorder baseline: codifies go-standards (~/.config/reference/go-standards.md).
 # A superset of the github-actions-align fleet floor (config/fleet-floor.golangci.yml, D12);
 # every deviation from the floor carries a "deviation:" head comment (task floor:check).
-# Needs the custom binary built from .custom-gcl.yml; stock golangci-lint cannot load the
-# tricorder plugin. Consumers: set goimports local-prefixes to your module path.
+# Runs on stock golangci-lint; the go-tricorder analyzers return when go-tricorder reaches v1.
+# Consumers: set goimports local-prefixes to your module path.
 version: "2"
 
 run:
@@ -89,18 +89,8 @@ linters:
     - embeddedstructfieldcheck
     - perfsprint
     - godot
-    # go-tricorder's own analyzers
-    - tricorder
 
   settings:
-    # go-tricorder's analyzers (design §4.3). Keep the `disable: []` line bare: e2e rewrites it.
-    custom:
-      tricorder:
-        type: module
-        description: go-tricorder standards analyzers
-        original-url: github.com/jacaudi/go-tricorder
-        settings:
-          disable: []
 
     # go-standards §8.5 minimum set; fieldalignment and shadow are noise for this codebase style.
     govet:

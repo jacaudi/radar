@@ -15,7 +15,7 @@ import (
 )
 
 const (
-	sourceName     = "l3"
+	sourceName     = scan.SourceL3
 	productN0B     = "N0B"
 	productN0Q     = "N0Q"
 	datePrefixFmt  = "2006_01_02"

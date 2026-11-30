@@ -8,6 +8,8 @@ import (
 	"strconv"
 	"strings"
 	"unicode"
+
+	"github.com/jacaudi/radar/internal/scan"
 )
 
 // decimalDigit maps any Unicode decimal digit to its ASCII counterpart, as
@@ -183,7 +185,7 @@ func parseSources(raw string) ([]string, error) {
 		name := strings.ToLower(trim(part))
 		switch name {
 		case "":
-		case "l2", "l3":
+		case scan.SourceL2, scan.SourceL3:
 			if !slices.Contains(names, name) {
 				names = append(names, name)
 			}

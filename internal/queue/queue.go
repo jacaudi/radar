@@ -12,13 +12,12 @@ import (
 	"github.com/jacaudi/radar/internal/scan"
 )
 
-// Queue admits renders: a capacity semaphore of workers+depth rejects at once
-// when full, then a worker semaphore of workers bounds concurrency, waited on
+// Queue admits renders: an admitted count capped at workers+depth rejects at
+// once when full, then a worker semaphore of workers bounds concurrency, waited on
 // for at most the timeout, as in renderqueue.py:46-69 and 114-137.
 type Queue struct {
 	timeout  time.Duration
 	capacity int
-	slots    *semaphore.Weighted // admitted work: running plus waiting
 	workers  *semaphore.Weighted // running work
 
 	mu             sync.Mutex
@@ -44,7 +43,6 @@ func New(workers, depth int, timeout time.Duration) (*Queue, error) {
 	return &Queue{
 		timeout:    timeout,
 		capacity:   capacity,
-		slots:      semaphore.NewWeighted(int64(capacity)),
 		workers:    semaphore.NewWeighted(int64(workers)),
 		unsatSince: time.Now(), // renderqueue.py:72
 	}, nil
@@ -86,16 +84,14 @@ func (q *Queue) UnsaturatedSince() (since time.Time, ok bool) {
 // to the timeout for a worker. The returned release is idempotent and must be
 // called when the render ends; it gives back the worker and the slot.
 func (q *Queue) Admit(ctx context.Context) (release func(), err error) {
-	if !q.slots.TryAcquire(1) {
+	if !q.admit(false) {
 		return nil, &scan.Error{Code: scan.QueueFull, Detail: "render queue is saturated"}
 	}
-	q.onAdmit()
 
 	waitCtx, cancel := context.WithTimeout(ctx, q.timeout)
 	defer cancel()
 	if err := q.workers.Acquire(waitCtx, 1); err != nil {
 		q.onRelease()
-		q.slots.Release(1)
 		if ctx.Err() != nil {
 			return nil, &scan.Error{Code: scan.QueueFull, Detail: "request ended while waiting for a render worker", Err: err}
 		}
@@ -105,47 +101,51 @@ func (q *Queue) Admit(ctx context.Context) (release func(), err error) {
 	return q.releaser(), nil
 }
 
-// AdmitIdle admits one pre-render only when nothing at all is admitted. It
-// takes the whole capacity semaphore (which succeeds only when it is entirely
-// free), gives all but one slot back, and holds one worker, so on-demand
-// renders keep workers-1 workers and capacity-1 slots (design §6.11).
+// AdmitIdle admits one pre-render only when nothing at all is admitted, and
+// holds one worker, so on-demand renders keep workers-1 workers and capacity-1
+// slots (design §6.11). The decision is made on the admitted counter under the
+// queue's mutex, so a concurrent Admit is never rejected merely because an idle
+// admission is being decided.
 func (q *Queue) AdmitIdle() (release func(), ok bool) {
-	if !q.slots.TryAcquire(int64(q.capacity)) {
+	if !q.admit(true) {
 		return nil, false
 	}
-	q.slots.Release(int64(q.capacity - 1))
-	q.onAdmit()
-	// Nothing was admitted, so no worker is held (release returns the worker
-	// before the slot) and this cannot fail.
+	// Nothing else was admitted and release returns the worker before the
+	// count, so every worker is free and this does not fail; a concurrent
+	// Admit that already holds a worker is the only way it could, and then
+	// the admission is undone.
 	if !q.workers.TryAcquire(1) {
 		q.onRelease()
-		q.slots.Release(1)
 		return nil, false
 	}
 	q.onBusy()
 	return q.releaser(), true
 }
 
-// releaser returns the idempotent release for a slot and a worker.
+// releaser returns the idempotent release for an admission and its worker.
 func (q *Queue) releaser() func() {
 	return sync.OnceFunc(func() {
 		q.onIdle()
-		q.workers.Release(1) // before the slot: a free slot implies a free worker
+		q.workers.Release(1) // before the count: nothing admitted implies every worker free
 		q.onRelease()
-		q.slots.Release(1)
 	})
 }
 
-// onAdmit counts an admission and marks saturation when it reaches capacity
-// (renderqueue.py:156-161).
-func (q *Queue) onAdmit() {
+// admit counts an admission and marks saturation when it reaches capacity
+// (renderqueue.py:156-161). It refuses when the queue is full or, for an idle
+// admission, when anything at all is admitted.
+func (q *Queue) admit(idle bool) bool {
 	q.mu.Lock()
 	defer q.mu.Unlock()
+	if idle && q.admitted != 0 || q.admitted >= q.capacity {
+		return false
+	}
 	q.admitted++
 	if q.admitted >= q.capacity && q.saturatedSince.IsZero() {
 		q.saturatedSince = time.Now()
 		q.unsatSince = time.Time{}
 	}
+	return true
 }
 
 // onRelease uncounts an admission and marks the queue unsaturated when it

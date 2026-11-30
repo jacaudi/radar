@@ -16,8 +16,6 @@ const (
 	// radar down for maintenance costs one full search per 10 minutes rather
 	// than one per DISCOVERY_TTL_SECONDS (design §6.2).
 	staleTTL = 10 * time.Minute
-	// fallbackStale is scan.Ref.Fallback for a freshness-guard fallback.
-	fallbackStale = "stale"
 )
 
 // discKey identifies one discovery: the source name, the 3-char site code and
@@ -69,7 +67,7 @@ func (p *Pipeline) discover(ctx context.Context, source string, src Source, site
 		ref, _ := res.Val.(*scan.Ref)
 		return ref, nil
 	case <-ctx.Done():
-		return nil, fmt.Errorf("discovery: %w", ctx.Err())
+		return nil, &scan.Error{Code: scan.Internal, Detail: deadlineDetail, Err: fmt.Errorf("discovery: %w", ctx.Err())}
 	}
 }
 
@@ -109,7 +107,7 @@ func (p *Pipeline) storeDiscovery(key discKey, ref *scan.Ref) {
 	if ttl <= 0 {
 		return
 	}
-	if ref != nil && ref.Fallback == fallbackStale {
+	if ref != nil && ref.Fallback == scan.FallbackStale {
 		ttl = staleTTL
 	}
 	p.mu.Lock()
@@ -117,13 +115,45 @@ func (p *Pipeline) storeDiscovery(key discKey, ref *scan.Ref) {
 	p.disc[key] = discovered{ref: ref, at: p.now(), ttl: ttl}
 }
 
-// Discover runs one uncached discovery for the poller, which must never share
-// or fill the on-demand cache (design §6.9). It counts and hooks a fallback
-// exactly as an on-demand discovery does.
+// Discover runs one discovery for the poller, which must never share or fill
+// the on-demand cache (design §6.9). It counts and hooks a fallback exactly as
+// an on-demand discovery does, and is bounded by its own timeout. A radar that
+// answers with a stale fallback is remembered privately for staleTTL, so a
+// radar down for maintenance costs one full search per 10 minutes rather than
+// one per poll cycle (design §6.2 step 6).
 func (p *Pipeline) Discover(ctx context.Context, source string, site radar.Site, product string) (*scan.Ref, error) {
 	src, err := p.resolveSource(source)
 	if err != nil {
 		return nil, err
 	}
-	return p.latest(ctx, source, src, site, product)
+	key := discKey{source: source, site: site.Code, product: product}
+	if ref, ok := p.memoisedStale(key); ok {
+		return ref, nil
+	}
+	ctx, cancel := context.WithTimeout(ctx, p.pollTimeout)
+	defer cancel()
+	ref, err := p.latest(ctx, source, src, site, product)
+	if err != nil {
+		return nil, envelope(err)
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if ref != nil && ref.Fallback == scan.FallbackStale {
+		p.pollMemo[key] = discovered{ref: ref, at: p.now(), ttl: staleTTL}
+	} else {
+		delete(p.pollMemo, key)
+	}
+	return ref, nil
+}
+
+// memoisedStale returns the poller's remembered stale-fallback result for key
+// while it is younger than staleTTL.
+func (p *Pipeline) memoisedStale(key discKey) (*scan.Ref, bool) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	hit, ok := p.pollMemo[key]
+	if !ok || p.now().Sub(hit.at) >= hit.ttl {
+		return nil, false
+	}
+	return hit.ref, true
 }

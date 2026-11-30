@@ -14,12 +14,6 @@ import (
 	"github.com/jacaudi/radar/internal/scan"
 )
 
-// Values of scan.Ref.Fallback set by Latest.
-const (
-	FallbackRotation = "rotation" // the sampled search could not trust the ring
-	FallbackStale    = "stale"    // the sampled answer was too old to trust
-)
-
 const (
 	sampleCount  = 32 // slots sampled per round; also the batch size
 	maxSlot      = 999
@@ -27,7 +21,7 @@ const (
 	stampLen     = len("YYYYMMDD-HHMMSS")
 	stampLayout  = "20060102-150405"
 	productL2    = "base_reflectivity"
-	sourceName   = "l2"
+	sourceName   = scan.SourceL2
 	headerSuffix = "-S"
 	endSuffix    = "-E"
 )
@@ -84,8 +78,8 @@ func winningVolume(objs []s3.Object) *volume {
 }
 
 // Latest returns the newest Level II volume of site, or nil when the site has
-// none. Ref.Fallback is "" for the sampled search, FallbackRotation or
-// FallbackStale when it listed every slot instead. now is the freshness
+// none. Ref.Fallback is "" for the sampled search, scan.FallbackRotation or
+// scan.FallbackStale when it listed every slot instead. now is the freshness
 // guard's clock.
 func Latest(ctx context.Context, l Lister, site radar.Site, now time.Time) (*scan.Ref, error) {
 	f, err := locate(ctx, l, site, now)
@@ -121,7 +115,7 @@ func locate(ctx context.Context, l Lister, site radar.Site, now time.Time) (*fou
 		return nil, err
 	}
 	if fallback == "" && v != nil && v.uploaded().Before(now.Add(-staleAfter)) {
-		fallback = FallbackStale
+		fallback = scan.FallbackStale
 		if v, err = s.fanOut(ctx, ring); err != nil {
 			return nil, err
 		}
@@ -238,7 +232,7 @@ func (s searcher) newest(ctx context.Context, ring []int) (*volume, string, erro
 		}
 		next := narrow(interval, samples, best)
 		if len(samples) == 0 || (round == 1 && !singleDescentAt(samples, best)) || len(next) >= len(interval) {
-			return s.fallback(ctx, ring, FallbackRotation)
+			return s.fallback(ctx, ring, scan.FallbackRotation)
 		}
 		interval = next
 	}
@@ -312,7 +306,7 @@ func (s searcher) newestIn(ctx context.Context, ring, interval []int) (*volume, 
 		}
 	}
 	if top == nil {
-		return s.fallback(ctx, ring, FallbackRotation)
+		return s.fallback(ctx, ring, scan.FallbackRotation)
 	}
 	if !top.headerOnly() {
 		return top, "", nil

@@ -137,8 +137,12 @@ func (pl *poller) poll(ctx context.Context, t config.Target, st *state) error {
 		report(outcomeNoScan)
 		return nil
 	}
-	pl.p.Record(t, ref, pl.now(), false) // a successful discovery confirms the target
 	if !shouldRender(st, ref, pl.now(), pl.minRerender) {
+		// The published scan is still the newest: confirm it. A changed scan
+		// is confirmed only by publishing it (design §6.9 step 1), so a
+		// pre-render that keeps failing lets the published entry lapse and
+		// on-demand requests discover normally.
+		pl.p.Record(t, ref, pl.now(), false)
 		report(outcomeUnchanged)
 		return nil
 	}
@@ -147,6 +151,7 @@ func (pl *poller) poll(ctx context.Context, t config.Target, st *state) error {
 	renderStart := pl.now()
 	switch {
 	case cached:
+		renderStart = st.renderStart // the poller started no render
 	case inFlight:
 		report(outcomeInFlight)
 		return nil

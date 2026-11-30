@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/jacaudi/radar"
+	"github.com/jacaudi/radar/internal/scan"
 )
 
 // Bounds shared by validation and its messages. The two range bounds are the
@@ -144,7 +145,7 @@ func defaults() Config {
 		RenderQueueTimeout:   10 * time.Second,
 		RangeLimitKM:         230,
 		GeoJSONMinDBZ:        20,
-		ReadyRequireSources:  []string{"l2", "l3"},
+		ReadyRequireSources:  []string{scan.SourceL2, scan.SourceL3},
 		ReadyCache:           30 * time.Second,
 		ReadyFailOnQueueFull: true,
 		ReadyQueueSaturated:  15 * time.Second,
@@ -337,10 +338,10 @@ func parseTargets(raw string) ([]Target, error) {
 			return nil, fmt.Errorf("entry %q names an unknown site", part)
 		}
 		source, format := strings.ToLower(trim(fields[1])), strings.ToLower(trim(fields[2]))
-		if source != "l2" && source != "l3" {
+		if source != scan.SourceL2 && source != scan.SourceL3 {
 			return nil, fmt.Errorf("entry %q has unknown source %q, valid: [l2 l3]", part, source)
 		}
-		if format != "png" && format != "geojson" {
+		if format != scan.FormatPNG && format != scan.FormatGeoJSON {
 			return nil, fmt.Errorf("entry %q has unknown format %q, valid: [geojson png]", part, format)
 		}
 		t := Target{Site: site, Source: source, Format: format}

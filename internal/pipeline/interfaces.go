@@ -9,16 +9,14 @@ import (
 
 // Source names and defaults: the wire contract of the source query parameter.
 const (
-	SourceL2      = "l2"
-	SourceL3      = "l3"
-	DefaultSource = SourceL2
+	DefaultSource = scan.SourceL2
 	// DefaultFormat is the format a request that names none is served in.
-	DefaultFormat = "png"
+	DefaultFormat = scan.FormatPNG
 )
 
 // SourceNames lists the valid source names, in the order error details print
 // them.
-func SourceNames() []string { return []string{SourceL2, SourceL3} }
+func SourceNames() []string { return []string{scan.SourceL2, scan.SourceL3} }
 
 // Fetcher finds, downloads and decodes scans of one source. The Level II and
 // Level III sources satisfy it.

@@ -224,7 +224,7 @@ func TestPublishesAfterRender(t *testing.T) {
 	h := newHarness(t)
 	h.p.discover = func(string) (*scan.Ref, error) { return ref("TLX", "a", true, 3), nil }
 	h.cycles(1, []config.Target{target("TLX")}, 120*time.Second, func(int) {}, func(_ int, ev, out []string) {
-		eq(t, "events", ev, []string{"discover TLX", "record TLX a false", "render TLX", "record TLX a true"})
+		eq(t, "events", ev, []string{"discover TLX", "render TLX", "record TLX a true"})
 		eq(t, "outcomes", out, []string{"TLX:l2:png:published"})
 	})
 }
@@ -271,13 +271,11 @@ func TestSkippedBusy(t *testing.T) {
 	h.cycles(2, []config.Target{target("TLX")}, 120*time.Second, func(i int) { busy = i == 0 }, func(i int, ev, out []string) {
 		if i == 0 {
 			eq(t, "outcomes", out, []string{"TLX:l2:png:skipped_busy"})
-			if slices.Contains(ev, "record TLX a true") {
-				t.Errorf("published while busy: %q", ev)
-			}
+			eq(t, "events", ev, []string{"discover TLX", "render TLX"}) // no confirm, no publish
 			return
 		}
 		eq(t, "outcomes", out, []string{"TLX:l2:png:published"})
-		eq(t, "events", ev, []string{"discover TLX", "record TLX a false", "render TLX", "record TLX a true"})
+		eq(t, "events", ev, []string{"discover TLX", "render TLX", "record TLX a true"})
 	})
 }
 
@@ -292,11 +290,11 @@ func TestInFlightDefersPublish(t *testing.T) {
 	}, func(i int, ev, out []string) {
 		if i == 0 {
 			eq(t, "outcomes", out, []string{"TLX:l2:png:in_flight"})
-			eq(t, "events", ev, []string{"discover TLX", "record TLX a false"})
+			eq(t, "events", ev, []string{"discover TLX"})
 			return
 		}
 		eq(t, "outcomes", out, []string{"TLX:l2:png:published"})
-		eq(t, "events", ev, []string{"discover TLX", "record TLX a false", "record TLX a true"})
+		eq(t, "events", ev, []string{"discover TLX", "record TLX a true"})
 	})
 }
 
@@ -323,7 +321,8 @@ func TestRenderErrorReported(t *testing.T) {
 	boom := errors.New("render failed")
 	h.p.discover = func(string) (*scan.Ref, error) { return ref("TLX", "a", true, 3), nil }
 	h.p.renderIdl = func(scan.Ref) (bool, bool, error) { return false, false, boom }
-	h.cycles(1, []config.Target{target("TLX")}, 120*time.Second, func(int) {}, func(_ int, _, out []string) {
+	h.cycles(1, []config.Target{target("TLX")}, 120*time.Second, func(int) {}, func(_ int, ev, out []string) {
+		eq(t, "events", ev, []string{"discover TLX", "render TLX"}) // a failed render does not confirm
 		eq(t, "outcomes", out, []string{"TLX:l2:png:error"})
 	})
 	if len(h.rec.errs) != 1 || !errors.Is(h.rec.errs[0], boom) {
@@ -336,9 +335,33 @@ func TestCachedPublishesWithoutRender(t *testing.T) {
 	h.p.discover = func(string) (*scan.Ref, error) { return ref("TLX", "a", true, 3), nil }
 	h.p.status = func(scan.Ref) (bool, bool, bool) { return true, false, true }
 	h.cycles(1, []config.Target{target("TLX")}, 120*time.Second, func(int) {}, func(_ int, ev, out []string) {
-		eq(t, "events", ev, []string{"discover TLX", "record TLX a false", "record TLX a true"})
+		eq(t, "events", ev, []string{"discover TLX", "record TLX a true"})
 		eq(t, "outcomes", out, []string{"TLX:l2:png:published"})
 	})
+}
+
+// A cached scan is published without the poller starting a render, so the
+// throttle keeps measuring from the render the poller did start (design §6.9).
+func TestCachedBranchKeepsRenderStart(t *testing.T) {
+	h := newHarness(t) // render reports spans360 true
+	id, chunks := "a", 2
+	h.p.discover = func(string) (*scan.Ref, error) { return ref("TLX", id, false, chunks), nil }
+	want := []string{"published", "published", "unchanged", "unchanged", "published"}
+	h.cycles(5, []config.Target{target("TLX")}, 120*time.Second, func(i int) {
+		chunks = 2 + i
+		id = "a"
+		if i > 0 {
+			id = "b" // a new volume at t=30s, already cached: published, no render
+		}
+		h.p.status = func(scan.Ref) (bool, bool, bool) { return i == 1, false, i == 1 }
+	}, func(i int, ev, out []string) {
+		eq(t, fmt.Sprintf("cycle %d", i), out, []string{"TLX:l2:png:" + want[i]})
+		if i == 1 && slices.Contains(ev, "render TLX") {
+			t.Errorf("cycle 1 rendered: %q", ev)
+		}
+	})
+	// Cycle 4 (t=120s) is 120 s after the render of cycle 0, so it renders; had
+	// the cached cycle reset the start to 30 s it would be throttled.
 }
 
 func TestCompleteFlipRerenders(t *testing.T) {
@@ -356,8 +379,8 @@ func TestOneTargetAtATime(t *testing.T) {
 	h.cycles(2, []config.Target{target("TLX"), target("ATX")}, 120*time.Second, func(int) {}, func(i int, ev, _ []string) {
 		if i == 0 {
 			eq(t, "events", ev, []string{
-				"discover TLX", "record TLX a false", "render TLX", "record TLX a true",
-				"discover ATX", "record ATX a false", "render ATX", "record ATX a true",
+				"discover TLX", "render TLX", "record TLX a true",
+				"discover ATX", "render ATX", "record ATX a true",
 			})
 		}
 	})

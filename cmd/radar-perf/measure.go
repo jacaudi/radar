@@ -117,11 +117,11 @@ func buildPairs(cfg config.Config, dir string) ([]pair, error) {
 		name string
 		src  scanSource
 		pin  pinnedScan
-	}{{"l2", l2, l2pin}, {"l3", l3, l3pin}} {
+	}{{scan.SourceL2, l2, l2pin}, {scan.SourceL3, l3, l3pin}} {
 		for _, f := range []struct {
 			name string
 			rend renderer
-		}{{"png", pngRend}, {"geojson", geoRend}} {
+		}{{scan.FormatPNG, pngRend}, {scan.FormatGeoJSON, geoRend}} {
 			out = append(out, pair{name: s.name + "-" + f.name, src: s.src, pin: s.pin, rend: f.rend, cfg: cfg})
 		}
 	}

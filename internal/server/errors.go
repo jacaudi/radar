@@ -60,9 +60,7 @@ func classify(err error) *apiError {
 }
 
 func validCode(c scan.ErrorCode) bool {
-	return slices.Contains([]scan.ErrorCode{
-		scan.UnknownSite, scan.Unsupported, scan.NoRecentScan, scan.DecodeFailed, scan.QueueFull, scan.Internal,
-	}, c)
+	return slices.Contains(scan.ErrorCodes(), c)
 }
 
 // installOverrides replaces Huma's error constructor with the envelope's, once

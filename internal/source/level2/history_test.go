@@ -292,8 +292,8 @@ func TestHistoryAfterFallbackRanksFullListing(t *testing.T) {
 	if len(got) != 700 {
 		t.Fatalf("got %d refs, want 700", len(got))
 	}
-	if i := slices.IndexFunc(got, func(ref scan.Ref) bool { return ref.Fallback != FallbackRotation }); i >= 0 {
-		t.Fatalf("ref %d Fallback = %q, want %q", i, got[i].Fallback, FallbackRotation)
+	if i := slices.IndexFunc(got, func(ref scan.Ref) bool { return ref.Fallback != scan.FallbackRotation }); i >= 0 {
+		t.Fatalf("ref %d Fallback = %q, want %q", i, got[i].Fallback, scan.FallbackRotation)
 	}
 	if !slices.IsSortedFunc(got, func(a, b scan.Ref) int { return strings.Compare(a.Identity, b.Identity) }) {
 		t.Error("refs are not oldest first")
@@ -314,8 +314,8 @@ func TestHistoryStaleRankingUsesFullListing(t *testing.T) {
 		t.Fatal(err)
 	}
 	sameHistory(t, "History", got, want)
-	if len(got) == 0 || got[0].Fallback != FallbackStale {
-		t.Errorf("Fallback = %v, want %q", got, FallbackStale)
+	if len(got) == 0 || got[0].Fallback != scan.FallbackStale {
+		t.Errorf("Fallback = %v, want %q", got, scan.FallbackStale)
 	}
 }
 

@@ -336,3 +336,53 @@ func TestInvalidConstruction(t *testing.T) {
 		})
 	}
 }
+
+// TestAdmitIdleNeverSpuriouslyRejectsAdmit hammers Admit while AdmitIdle cycles
+// on an otherwise idle queue: at most 2 admits plus 1 idle admission are ever
+// outstanding, below the capacity of 4, so no Admit may see queue_full.
+func TestAdmitIdleNeverSpuriouslyRejectsAdmit(t *testing.T) {
+	t.Parallel()
+	q := mustNew(t, 2, 2, 5*time.Second)
+	stop := make(chan struct{})
+	var wg sync.WaitGroup
+	var mu sync.Mutex
+	var rejected []error
+
+	for range 2 {
+		wg.Go(func() {
+			for {
+				select {
+				case <-stop:
+					return
+				default:
+				}
+				release, err := q.Admit(t.Context())
+				if err != nil {
+					mu.Lock()
+					rejected = append(rejected, err)
+					mu.Unlock()
+					return
+				}
+				release()
+			}
+		})
+	}
+	wg.Go(func() {
+		for {
+			select {
+			case <-stop:
+				return
+			default:
+			}
+			if release, ok := q.AdmitIdle(); ok {
+				release()
+			}
+		}
+	})
+	time.Sleep(300 * time.Millisecond)
+	close(stop)
+	wg.Wait()
+	if len(rejected) > 0 {
+		t.Fatalf("Admit rejected %d times below capacity, first: %v", len(rejected), rejected[0])
+	}
+}

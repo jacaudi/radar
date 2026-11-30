@@ -38,7 +38,7 @@ func New(levels []float64, decimate int, vmin, vmax float64) *Renderer {
 }
 
 // Name is the renderer's format name.
-func (*Renderer) Name() string { return "geojson" }
+func (*Renderer) Name() string { return scan.FormatGeoJSON }
 
 // MediaType is the Content-Type of the payload.
 func (*Renderer) MediaType() string { return "application/geo+json" }

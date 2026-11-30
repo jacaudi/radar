@@ -66,7 +66,7 @@ func New(style config.Style, version string) (*Renderer, error) {
 }
 
 // Name is the renderer's format name.
-func (*Renderer) Name() string { return "png" }
+func (*Renderer) Name() string { return scan.FormatPNG }
 
 // MediaType is the Content-Type of the payload.
 func (*Renderer) MediaType() string { return "image/png" }

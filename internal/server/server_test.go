@@ -2,6 +2,7 @@ package server
 
 import (
 	"bytes"
+	"context"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -977,5 +978,40 @@ func await(t *testing.T, ch <-chan *httptest.ResponseRecorder) *httptest.Respons
 	case <-time.After(10 * time.Second):
 		t.Fatal("a request outlived its deadline")
 		return nil
+	}
+}
+
+// A client that hangs up mid-request is not a service failure: the outcome is
+// still counted as internal, but the error hook (a WARN in cmd/radar) is not
+// called for it.
+func TestClientDisconnectSkipsTheErrorHook(t *testing.T) {
+	e := newEnv(t)
+	entered, release := make(chan struct{}), make(chan struct{})
+	var once sync.Once
+	e.png.set(func(r *fakeRenderer) {
+		r.block = func() {
+			once.Do(func() { close(entered) })
+			<-release
+		}
+	})
+	defer close(release)
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan *httptest.ResponseRecorder, 1)
+	go func() {
+		rec := httptest.NewRecorder()
+		e.h.ServeHTTP(rec, httptest.NewRequestWithContext(ctx, http.MethodGet, "/v1/scan/ATX", http.NoBody))
+		done <- rec
+	}()
+	<-entered
+	cancel() // the client disconnects while the render runs
+	rec := await(t, done)
+	if rec.Code != http.StatusInternalServerError {
+		t.Fatalf("status = %d, want 500", rec.Code)
+	}
+	if errs, _ := e.hook.all(); len(errs) != 0 {
+		t.Errorf("the error hook was called for a client disconnect: %v", errs)
+	}
+	if !hasLine(e.scrape(t), "radar_requests_total{", `outcome="internal"`, "} 1") {
+		t.Error("the disconnect was not counted as an internal outcome")
 	}
 }

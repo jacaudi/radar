@@ -48,3 +48,8 @@ func (e *Error) Error() string { return e.Detail }
 
 // Unwrap returns the underlying cause, if any.
 func (e *Error) Unwrap() error { return e.Err }
+
+// ErrorCodes returns the six codes, in the order the API documents them.
+func ErrorCodes() []ErrorCode {
+	return []ErrorCode{UnknownSite, Unsupported, NoRecentScan, DecodeFailed, QueueFull, Internal}
+}

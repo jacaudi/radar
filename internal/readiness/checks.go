@@ -146,8 +146,8 @@ type smokeFormat struct {
 // the format that failed.
 func SmokeRender(cfg config.Config, p *png.Renderer, g *geojson.Renderer) Check {
 	return smokeRender(cfg, []smokeFormat{
-		{name: "png", floor: cfg.Style.ClutterMinDBZ, r: p},
-		{name: "geojson", floor: cfg.GeoJSONMinDBZ, r: g},
+		{name: scan.FormatPNG, floor: cfg.Style.ClutterMinDBZ, r: p},
+		{name: scan.FormatGeoJSON, floor: cfg.GeoJSONMinDBZ, r: g},
 	}, readSmoke)
 }
 

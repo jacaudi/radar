@@ -447,3 +447,20 @@ func TestPanicInAFlightBecomesInternal(t *testing.T) {
 		})
 	}
 }
+
+// Shutdown of the poller (its context) after admission must not abandon the
+// pre-render: it runs under the service root context with the render deadline.
+func TestRenderIdleSurvivesPollerContextCancel(t *testing.T) {
+	pt := newParts(t)
+	ref := discoverRef(t, pt)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	pt.l2.set(func(f *fakeFetcher) { f.onDownload = cancel }) // the poller stops mid-render
+	rendered, _, err := pt.p.RenderIdle(ctx, ref, "png")
+	if err != nil || !rendered {
+		t.Fatalf("RenderIdle = %v, %v; want true, nil", rendered, err)
+	}
+	if cached, _, _ := pt.p.Status(ref, "png"); !cached {
+		t.Error("the completed pre-render was not cached")
+	}
+}

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"math"
 	"net/http"
@@ -245,7 +246,11 @@ func (s *service) scan(ctx context.Context, in *scanInput) (*scanOutput, error) 
 func (s *service) fail(ctx context.Context, source, format string, err error) *apiError {
 	e := classify(err)
 	s.m.Request(source, format, string(e.Code)) //nolint:contextcheck // metrics.Instruments records under its own background context
-	if e.Code == scan.Internal {
+	// A client that hung up is counted but not reported: it is not a failure of
+	// the service. A deadline is, so only the request context's own Canceled
+	// is skipped.
+	disconnected := errors.Is(err, context.Canceled) && errors.Is(ctx.Err(), context.Canceled)
+	if e.Code == scan.Internal && !disconnected {
 		s.reportInternal(ctx, err)
 	}
 	return e

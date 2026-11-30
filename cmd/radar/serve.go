@@ -206,8 +206,8 @@ func build(ctx context.Context, cfg config.Config, logger *slog.Logger) (servePa
 	clientL3 := s3.New(cfg.S3BucketL3, cfg.AWSRegion)
 	l2, l3 := level2.New(clientL2), level3.New(clientL3)
 	sources := map[string]pipeline.Source{
-		pipeline.SourceL2: {Products: l2.Products(), DefaultProduct: l2.DefaultProduct(), Fetcher: l2},
-		pipeline.SourceL3: {Products: l3.Products(), DefaultProduct: l3.DefaultProduct(), Fetcher: l3},
+		scan.SourceL2: {Products: l2.Products(), DefaultProduct: l2.DefaultProduct(), Fetcher: l2},
+		scan.SourceL3: {Products: l3.Products(), DefaultProduct: l3.DefaultProduct(), Fetcher: l3},
 	}
 	renderers := map[string]pipeline.Renderer{pngRenderer.Name(): pngRenderer, geoRenderer.Name(): geoRenderer}
 	pl := pipeline.New(ctx, cfg, version, sources, renderers, payloads, renderQueue, inst,
@@ -220,9 +220,9 @@ func build(ctx context.Context, cfg config.Config, logger *slog.Logger) (servePa
 		readiness.SitesTable(),
 		readiness.BasemapData(),
 		readiness.SmokeRender(cfg, pngRenderer, geoRenderer),
-		readiness.SmokeDecodeL2(required(pipeline.SourceL2)),
-		readiness.S3("s3_l2", clientL2, required(pipeline.SourceL2)),
-		readiness.S3("s3_l3", clientL3, required(pipeline.SourceL3)),
+		readiness.SmokeDecodeL2(required(scan.SourceL2)),
+		readiness.S3("s3_l2", clientL2, required(scan.SourceL2)),
+		readiness.S3("s3_l3", clientL3, required(scan.SourceL3)),
 	},
 		readiness.WithReadyHook(func() { logger.InfoContext(ctx, "readiness bootstrap complete") }),
 		readiness.WithFailureHook(func(name string, err error) {

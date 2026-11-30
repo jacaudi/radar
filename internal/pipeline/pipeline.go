@@ -83,9 +83,12 @@ type Pipeline struct {
 	group     singleflight.Group // discovery flights
 	flights   *flights           // render flights
 
-	mu   sync.Mutex // guards disc and pub
-	disc map[discKey]discovered
-	pub  map[pubKey]published
+	mu       sync.Mutex // guards disc, pollMemo and pub
+	disc     map[discKey]discovered
+	pollMemo map[discKey]discovered // the poller's private stale-fallback memo, never the shared cache
+	pub      map[pubKey]published
+
+	pollTimeout time.Duration // bounds one poller discovery
 }
 
 // New wires a pipeline. ctx is the service root context: shared discovery
@@ -96,7 +99,7 @@ func New(ctx context.Context, cfg config.Config, version string, sources map[str
 	p := &Pipeline{
 		root: ctx, cfg: cfg, version: version, sources: sources, renderers: renderers,
 		cache: c, queue: q, m: m, now: time.Now, flights: newFlights(),
-		disc: make(map[discKey]discovered), pub: make(map[pubKey]published),
+		disc: make(map[discKey]discovered), pollMemo: make(map[discKey]discovered), pollTimeout: discoveryTimeout, pub: make(map[pubKey]published),
 	}
 	for _, o := range opts {
 		o(p)
@@ -260,6 +263,9 @@ func (p *Pipeline) RenderIdle(ctx context.Context, ref scan.Ref, format string) 
 	if !ok {
 		return false, false, &scan.Error{Code: scan.Unsupported, Detail: fmt.Sprintf("source %q is not configured", ref.Source)}
 	}
+	if err := ctx.Err(); err != nil {
+		return false, false, err
+	}
 	release, ok := p.queue.AdmitIdle()
 	if !ok {
 		return false, false, nil
@@ -270,7 +276,13 @@ func (p *Pipeline) RenderIdle(ctx context.Context, ref scan.Ref, format string) 
 	if e, hit := p.cache.Get(key); hit {
 		return true, e.Spans360, nil
 	}
-	e, err := p.renderWork(ctx, src, rend, ref, opts, floor, key)
+	// Once admitted the render is the service's, as an on-demand flight is: it
+	// runs under the root context with the flight deadline, so the poller
+	// stopping mid-render neither abandons it nor lets it run unbounded
+	// (design §6.1, D22).
+	rctx, cancel := context.WithTimeout(p.root, p.cfg.RenderQueueTimeout+renderFlightGrace) //nolint:contextcheck // pre-renders run under the service root context (design §6.1)
+	defer cancel()
+	e, err := p.renderWork(rctx, src, rend, ref, opts, floor, key)
 	if err != nil {
 		return false, false, err
 	}

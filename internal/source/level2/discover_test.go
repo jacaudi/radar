@@ -187,7 +187,7 @@ func TestLatestSynthetic(t *testing.T) {
 		for i, slot := range span(601, 999) {
 			r.put(slot, 400+i, "SIIIE")
 		}
-		checkLatest(t, r, 798, want{v: 798, fallback: FallbackRotation})
+		checkLatest(t, r, 798, want{v: 798, fallback: scan.FallbackRotation})
 	})
 	t.Run("short_newer_run_between_samples", func(t *testing.T) {
 		// Eleven newer volumes lie between samples 93 and 124 and are
@@ -197,7 +197,7 @@ func TestLatestSynthetic(t *testing.T) {
 		for i := range 11 {
 			r.set(100+i, 5000+i, "SIIIE")
 		}
-		checkLatest(t, r, 5010, want{v: 5010, fallback: FallbackStale})
+		checkLatest(t, r, 5010, want{v: 5010, fallback: scan.FallbackStale})
 	})
 	t.Run("empty_sampled_slot", func(t *testing.T) {
 		// Sample k=2 (slot 62) expired after the delimiter LIST.

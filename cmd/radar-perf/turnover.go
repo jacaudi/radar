@@ -21,6 +21,7 @@ import (
 	"github.com/jacaudi/radar/internal/render/geojson"
 	"github.com/jacaudi/radar/internal/render/png"
 	"github.com/jacaudi/radar/internal/s3"
+	"github.com/jacaudi/radar/internal/scan"
 	"github.com/jacaudi/radar/internal/source/level2"
 	"github.com/jacaudi/radar/internal/source/level3"
 )
@@ -124,8 +125,8 @@ func buildRig(ctx context.Context, targets string, errw io.Writer) (*rig, error)
 	geoRend := geojson.New(levels, cfg.GeoJSONDecimate, cfg.Style.VMin, cfg.Style.VMax)
 	l2, l3 := level2.New(s3.New(cfg.S3BucketL2, cfg.AWSRegion)), level3.New(s3.New(cfg.S3BucketL3, cfg.AWSRegion))
 	sources := map[string]pipeline.Source{
-		pipeline.SourceL2: {Products: l2.Products(), DefaultProduct: l2.DefaultProduct(), Fetcher: l2},
-		pipeline.SourceL3: {Products: l3.Products(), DefaultProduct: l3.DefaultProduct(), Fetcher: l3},
+		scan.SourceL2: {Products: l2.Products(), DefaultProduct: l2.DefaultProduct(), Fetcher: l2},
+		scan.SourceL3: {Products: l3.Products(), DefaultProduct: l3.DefaultProduct(), Fetcher: l3},
 	}
 	logger := slog.New(slog.NewTextHandler(errw, nil))
 	pl := pipeline.New(ctx, cfg, version, sources,
@@ -133,7 +134,7 @@ func buildRig(ctx context.Context, targets string, errw io.Writer) (*rig, error)
 		pipeline.WithFallbackHook(func(source, site, reason string) {
 			logger.WarnContext(ctx, "discovery fell back", "source", source, "site", site, "reason", reason)
 		}))
-	products := map[string]string{pipeline.SourceL2: l2.DefaultProduct(), pipeline.SourceL3: l3.DefaultProduct()}
+	products := map[string]string{scan.SourceL2: l2.DefaultProduct(), scan.SourceL3: l3.DefaultProduct()}
 	return &rig{cfg: cfg, pl: pl, cache: payloads, products: products}, nil
 }
 

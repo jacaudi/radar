@@ -47,6 +47,7 @@ type fakeFetcher struct {
 	downloadErr error
 	lastRef     scan.Ref
 	onLatest    func()
+	onLatestCtx func(context.Context)
 	onDownload  func()
 }
 
@@ -63,13 +64,19 @@ func (f *fakeFetcher) set(fn func(*fakeFetcher)) {
 	fn(f)
 }
 
-func (f *fakeFetcher) Latest(_ context.Context, site radar.Site, product string) (*scan.Ref, error) {
+func (f *fakeFetcher) Latest(ctx context.Context, site radar.Site, product string) (*scan.Ref, error) {
 	f.latest.Add(1)
 	f.mu.Lock()
-	hook := f.onLatest
+	hook, ctxHook := f.onLatest, f.onLatestCtx
 	f.mu.Unlock()
 	if hook != nil {
 		hook()
+	}
+	if ctxHook != nil {
+		ctxHook(ctx)
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 	}
 	if !slices.Contains(f.products, product) {
 		return nil, &scan.Error{Code: scan.Unsupported, Detail: "no"}
@@ -1199,5 +1206,92 @@ func TestFormats(t *testing.T) {
 	p := newParts(t)
 	if got := p.p.Formats(); !slices.Equal(got, []string{"geojson", "png"}) {
 		t.Errorf("Formats = %v, want [geojson png]", got)
+	}
+}
+
+// A radar down for maintenance answers with a stale fallback; the poller must
+// not repeat the full search every cycle (design §6.2 step 6).
+func TestDiscoverMemoisesStaleFallback(t *testing.T) {
+	pt := newParts(t, func(c *config.Config) { c.DiscoveryTTL = 30 * time.Second })
+	site, _ := radar.Lookup("ATX")
+	pt.l2.set(func(f *fakeFetcher) { f.fallback = "stale" })
+	discover := func() *scan.Ref {
+		t.Helper()
+		ref, err := pt.p.Discover(t.Context(), "l2", site, testProduct)
+		if err != nil || ref == nil {
+			t.Fatalf("Discover = %v, %v", ref, err)
+		}
+		return ref
+	}
+	discover()
+	pt.clock.advance(9 * time.Minute)
+	if ref := discover(); ref.Fallback != "stale" {
+		t.Errorf("memoised ref fallback = %q", ref.Fallback)
+	}
+	if got := pt.l2.latest.Load(); got != 1 {
+		t.Errorf("Latest calls = %d at 9 min, want 1", got)
+	}
+	pt.clock.advance(2 * time.Minute)
+	discover()
+	if got := pt.l2.latest.Load(); got != 2 {
+		t.Errorf("Latest calls = %d at 11 min, want 2", got)
+	}
+	// The memo is private: it neither reads nor fills the on-demand cache.
+	mustServe(t, pt.p, req())
+	if got := pt.l2.latest.Load(); got != 3 {
+		t.Errorf("Latest calls = %d after Serve, want 3: the poller must not fill the shared cache", got)
+	}
+}
+
+func TestDiscoverDoesNotMemoiseOrdinaryResults(t *testing.T) {
+	pt := newParts(t)
+	site, _ := radar.Lookup("ATX")
+	for range 2 {
+		if _, err := pt.p.Discover(t.Context(), "l2", site, testProduct); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := pt.l2.latest.Load(); got != 2 {
+		t.Errorf("Latest calls = %d, want 2", got)
+	}
+}
+
+// A request deadline during discovery is the same internal envelope a render
+// flight gives (flight.go ended), not a bare wrapped context error.
+func TestDiscoveryDeadlineIsInternalEnvelope(t *testing.T) {
+	pt := newParts(t)
+	release := make(chan struct{})
+	defer close(release)
+	pt.l2.set(func(f *fakeFetcher) { f.onLatest = func() { <-release } })
+	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Millisecond)
+	defer cancel()
+	_, err := pt.p.Serve(ctx, req())
+	se := wantCode(t, err, scan.Internal)
+	if se.Detail != "request deadline exceeded" {
+		t.Errorf("detail = %q", se.Detail)
+	}
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Errorf("cause lost: %v", err)
+	}
+}
+
+// The poller's own discovery is bounded too.
+func TestPollerDiscoveryHasItsOwnTimeout(t *testing.T) {
+	pt := newParts(t)
+	pt.p.pollTimeout = 20 * time.Millisecond
+	release := make(chan struct{})
+	defer close(release)
+	pt.l2.set(func(f *fakeFetcher) {
+		f.onLatestCtx = func(ctx context.Context) {
+			select {
+			case <-ctx.Done():
+			case <-release:
+			}
+		}
+	})
+	site, _ := radar.Lookup("ATX")
+	_, err := pt.p.Discover(t.Context(), "l2", site, testProduct)
+	if err == nil {
+		t.Fatal("a hung discovery returned no error")
 	}
 }

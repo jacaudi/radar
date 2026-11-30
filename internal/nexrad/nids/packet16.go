@@ -26,7 +26,7 @@ func packetBytes(b []byte) ([]byte, error) {
 		return nil, failf("bad symbology block header")
 	}
 	blen := i32(b[4:])
-	if blen < symHeaderLen || blen > int64(len(b)) {
+	if blen < symHeaderLen+layerHeaderLen+2+packetHdrLen || blen > int64(len(b)) {
 		return nil, failf("symbology block length %d outside the data", blen)
 	}
 	b = b[:blen]

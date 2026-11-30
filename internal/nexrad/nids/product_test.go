@@ -2,6 +2,7 @@ package nids
 
 import (
 	"bytes"
+	"compress/bzip2"
 	"compress/gzip"
 	"context"
 	"encoding/binary"
@@ -200,7 +201,66 @@ func TestHostileLengths(t *testing.T) {
 func FuzzDecode(f *testing.F) {
 	f.Add(readFixture(f, "n0q_2022.nids"))
 	f.Add(readFixture(f, "smoke_l3.nids")[:4000])
+	f.Add(uncompressed(f, readFixture(f, "n0q_2022.nids")))
 	f.Fuzz(func(t *testing.T, b []byte) {
 		_, _ = Decode(t.Context(), b)
 	})
+}
+
+// msgStart returns the offset of the message header (after the WMO and AWIPS
+// lines).
+func msgStart(raw []byte) int {
+	i := bytes.Index(raw, []byte("\r\r\n"))
+	return i + 3 + bytes.Index(raw[i+3:], []byte("\r\r\n")) + 3
+}
+
+// uncompressed rebuilds a fixture with its symbology block expanded: headers,
+// then the bzip2 output, message length fixed and the compression flag cleared.
+func uncompressed(tb testing.TB, raw []byte) []byte {
+	tb.Helper()
+	m := msgStart(raw)
+	length := int(binary.BigEndian.Uint32(raw[m+8:]))
+	body, err := io.ReadAll(bzip2.NewReader(bytes.NewReader(raw[m+headersLen : m+length])))
+	if err != nil {
+		tb.Fatal(err)
+	}
+	out := append(bytes.Clone(raw[:m+headersLen]), body...)
+	binary.BigEndian.PutUint32(out[m+8:], uint32(headersLen+len(body)))
+	binary.BigEndian.PutUint16(out[m+msgHeaderLen+82:], 0) // halfword 51: no compression
+	binary.BigEndian.PutUint32(out[m+msgHeaderLen+84:], 0) // halfwords 52-53
+	return out
+}
+
+func TestDecodeUncompressedMatchesCompressed(t *testing.T) {
+	raw := readFixture(t, "n0q_2022.nids")
+	want, err := Decode(t.Context(), raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := Decode(t.Context(), uncompressed(t, raw))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got.Radials) != len(want.Radials) || got.NGates != want.NGates {
+		t.Fatalf("uncompressed decode differs: %d x %d vs %d x %d",
+			len(got.Radials), got.NGates, len(want.Radials), want.NGates)
+	}
+}
+
+// TestHostileSymbologyLengths plants every symbology block length around the
+// minimum, and layer lengths, in an uncompressed product.
+func TestHostileSymbologyLengths(t *testing.T) {
+	base := uncompressed(t, readFixture(t, "n0q_2022.nids"))
+	sym := msgStart(base) + headersLen
+	for blen := range uint32(40) {
+		c := bytes.Clone(base)
+		binary.BigEndian.PutUint32(c[sym+4:], blen)
+		_, err := Decode(t.Context(), c)
+		requireDecodeFailed(t, err)
+	}
+	for _, llen := range []uint32{0, 1, 2, 7, 8, 13, 14, 0x7FFFFFFF, 0xFFFFFFFF} {
+		c := bytes.Clone(base)
+		binary.BigEndian.PutUint32(c[sym+12:], llen)
+		_, _ = Decode(t.Context(), c) // must return, whatever the verdict
+	}
 }

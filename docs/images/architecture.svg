@@ -100,7 +100,7 @@
 
   <rect class="box" x="460" y="178" width="166" height="96" rx="10"/>
   <text class="h" x="474" y="202">Render Queue</text>
-  <text class="b" x="474" y="222">At most 4 workers</text>
+  <text class="b" x="474" y="222">4 workers by default</text>
   <text class="b" x="474" y="238">Bounded wait queue</text>
   <text class="b" x="474" y="254">Full queue is rejected</text>
 

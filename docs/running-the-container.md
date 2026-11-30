@@ -100,7 +100,7 @@ docker run --rm -e CACHE_MAX_BYTES= radar:dev; echo "exit=$?"    # exit=1 (set b
 
 | Variable | Default | Meaning |
 |---|---|---|
-| `RENDER_WORKERS` | `min(4, CPUs)`, at least 1 | concurrent renders, at most 4 |
+| `RENDER_WORKERS` | `min(4, CPUs)`, at least 1 | concurrent renders; no upper limit when set |
 | `RENDER_QUEUE_DEPTH` | `2 × RENDER_WORKERS` | waiting renders admitted beyond the workers |
 | `RENDER_QUEUE_TIMEOUT` | `10` | seconds a request waits for a worker, 0.1–40 |
 | `GEOJSON_MIN_DBZ` | `20` | GeoJSON capture floor; `?min_dbz=` overrides it per request (GeoJSON only), range -32..95 |

@@ -234,3 +234,63 @@ func TestScrapeRacesRequests(t *testing.T) {
 	}
 	wg.Wait()
 }
+
+func TestDiscoveryDurationBucketsAreSecondScale(t *testing.T) {
+	inst, h := newMetrics(t)
+	inst.DiscoveryDuration("l2", 300*time.Millisecond)
+	body, _ := scrape(t, h)
+	for _, le := range []string{"0.05", "0.1", "0.25", "0.5", "1", "2", "5", "10", "30"} {
+		hasFamily := strings.Contains(body, `radar_discovery_duration_seconds_bucket{`)
+		if !hasFamily || !strings.Contains(body, `le="`+le+`"`) {
+			t.Errorf("discovery histogram lacks bucket le=%q", le)
+		}
+	}
+}
+
+var labelSet = regexp.MustCompile(`(?m)^(radar_[a-zA-Z0-9_]+)\{([^}]*)\}`)
+var labelKey = regexp.MustCompile(`([a-zA-Z_][a-zA-Z0-9_]*)="`)
+
+// labelKeys maps each radar_* family to its sorted label keys, ignoring le
+// and the otel_scope_* labels.
+func labelKeys(body string) map[string][]string {
+	sets := map[string]map[string]bool{}
+	for _, m := range labelSet.FindAllStringSubmatch(body, -1) {
+		fam := m[1]
+		for _, s := range []string{"_bucket", "_sum", "_count"} {
+			fam = strings.TrimSuffix(fam, s)
+		}
+		if sets[fam] == nil {
+			sets[fam] = map[string]bool{}
+		}
+		for _, k := range labelKey.FindAllStringSubmatch(m[2], -1) {
+			if k[1] != "le" && !strings.HasPrefix(k[1], "otel_scope_") {
+				sets[fam][k[1]] = true
+			}
+		}
+	}
+	out := map[string][]string{}
+	for fam, set := range sets {
+		out[fam] = slices.Sorted(maps.Keys(set))
+	}
+	return out
+}
+
+func TestLabelKeysMatchPython(t *testing.T) {
+	ref, err := os.ReadFile("../../testdata/reference/metrics_python.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	inst, h := newMetrics(t)
+	if err := inst.RegisterObservables(fullObservables(t)); err != nil {
+		t.Fatal(err)
+	}
+	inst.Request("l2", "png", "ok")
+	inst.RenderDuration("l2", "png", time.Second)
+	body, _ := scrape(t, h)
+	got := labelKeys(body)
+	for fam, want := range labelKeys(string(ref)) {
+		if !slices.Equal(got[fam], want) {
+			t.Errorf("%s label keys = %v, want %v", fam, got[fam], want)
+		}
+	}
+}

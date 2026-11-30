@@ -27,6 +27,12 @@ const scopeName = "radar"
 //nolint:gochecknoglobals // an immutable bucket table; a pure var expression (go-standards §5.4)
 var renderBuckets = []float64{0.5, 1, 2, 5, 10, 15, 20, 30, 45, 60, 90, 120}
 
+// discoveryBuckets are in seconds too: a discovery is a handful of S3 listings,
+// well under the SDK default first boundary of 5 s.
+//
+//nolint:gochecknoglobals // an immutable bucket table; a pure var expression (go-standards §5.4)
+var discoveryBuckets = []float64{0.05, 0.1, 0.25, 0.5, 1, 2, 5, 10, 30}
+
 // Instruments is the set of synchronous instruments plus the meter that
 // RegisterObservables adds the scrape-time gauges to. It is safe for
 // concurrent use.
@@ -101,10 +107,14 @@ func New() (*Instruments, http.Handler, error) {
 		sdkmetric.Instrument{Name: "radar_render_duration"},
 		sdkmetric.Stream{Aggregation: sdkmetric.AggregationExplicitBucketHistogram{Boundaries: renderBuckets}},
 	)
+	discoveryView := sdkmetric.NewView(
+		sdkmetric.Instrument{Name: "radar_discovery_duration"},
+		sdkmetric.Stream{Aggregation: sdkmetric.AggregationExplicitBucketHistogram{Boundaries: discoveryBuckets}},
+	)
 	provider := sdkmetric.NewMeterProvider(
 		sdkmetric.WithReader(exporter),
 		sdkmetric.WithResource(resource.NewSchemaless(semconv.ServiceName(scopeName))),
-		sdkmetric.WithView(renderView),
+		sdkmetric.WithView(renderView, discoveryView),
 	)
 	m := provider.Meter(scopeName)
 	b := &builder{meter: m}

@@ -8,6 +8,7 @@ import (
 	"image/color"
 	"image/png"
 	"math"
+	"sync/atomic"
 
 	"github.com/fogleman/gg"
 
@@ -34,6 +35,10 @@ type Renderer struct {
 	fonts   *fontSet
 	data    *basemap.Data
 	noCull  bool // test hook: draw every polygon, whether or not it can reach the view
+
+	// dropped counts the labels no render found room for; atomic, so
+	// concurrent renders may add to it.
+	dropped atomic.Int64
 }
 
 // New returns a Renderer for a deployment-wide style; version is the service
@@ -90,23 +95,33 @@ func (r *Renderer) Render(ctx context.Context, d *scan.DecodedScan, excluded []b
 	return buf.Bytes(), bbox, nil
 }
 
-// draw builds the whole figure. Draw order (design §6.7, owner decision 8):
-// water, land, lakes, radar, frame, colour bar, footer; the map is drawn on
-// its own image so nothing needs clipping and is then placed in the figure.
+// draw builds the whole figure and discards the report of what was placed.
 func (r *Renderer) draw(ctx context.Context, d *scan.DecodedScan, excluded []bool, opts scan.RenderOptions) (*image.RGBA, []float64, error) {
+	img, bbox, _, err := r.drawReport(ctx, d, excluded, opts)
+	return img, bbox, err
+}
+
+// drawReport builds the whole figure. Draw order (design §6.7, owner decision
+// 8): water, land, lakes, radar, counties, states, coastline, borders, lake
+// outlines, roads, city dots, peaks, radar marker, scale bar, north arrow,
+// labels, frame, colour bar, footer. The map is drawn on its own image, so
+// nothing needs clipping and the text comes after no clip is set (gg
+// composites the whole canvas through a clip mask on every DrawString); it is
+// then placed in the figure. The report lists what the annotations placed.
+func (r *Renderer) drawReport(ctx context.Context, d *scan.DecodedScan, excluded []bool, opts scan.RenderOptions) (*image.RGBA, []float64, *report, error) {
 	if err := ctx.Err(); err != nil {
-		return nil, nil, fmt.Errorf("png: %w", err)
+		return nil, nil, nil, fmt.Errorf("png: %w", err)
 	}
 	l, err := newLayout(opts, r.style)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	rays, gates := d.NRays(), d.NGates
 	if gates < 0 || len(d.REF) != rays*gates || (len(d.Elevation) != 0 && len(d.Elevation) != rays) {
-		return nil, nil, fmt.Errorf("png: sweep has %d rays, %d gates, %d REF values, %d elevations", rays, gates, len(d.REF), len(d.Elevation))
+		return nil, nil, nil, fmt.Errorf("png: sweep has %d rays, %d gates, %d REF values, %d elevations", rays, gates, len(d.REF), len(d.Elevation))
 	}
 	if len(excluded) != 0 && len(excluded) != len(d.REF) {
-		return nil, nil, fmt.Errorf("png: clutter mask has %d gates, sweep has %d", len(excluded), len(d.REF))
+		return nil, nil, nil, fmt.Errorf("png: clutter mask has %d gates, sweep has %d", len(excluded), len(d.REF))
 	}
 	centerLat, centerLon := d.RadarLat, d.RadarLon
 	if opts.CenterLat != nil {
@@ -123,18 +138,24 @@ func (r *Renderer) draw(ctx context.Context, d *scan.DecodedScan, excluded []boo
 	dc.Clear()
 	r.drawFills(dc, v)
 	if err := ctx.Err(); err != nil {
-		return nil, nil, fmt.Errorf("png: %w", err)
+		return nil, nil, nil, fmt.Errorf("png: %w", err)
 	}
 	if err := paintRadar(ctx, mapImg, v, d, excluded, r.style); err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
+	// Lines and annotations go over the radar (owner decision 8).
+	r.drawLines(dc, v)
+	if err := ctx.Err(); err != nil {
+		return nil, nil, nil, fmt.Errorf("png: %w", err)
+	}
+	rep := r.annotate(dc, v, d, centerLat, centerLon)
 
 	img := image.NewRGBA(image.Rect(0, 0, l.width, l.height))
 	fillWhite(img)
 	blit(img, mapImg, l.ax.Min)
 	fig := gg.NewContextForRGBA(img)
 	r.drawFurniture(fig, img, l, d)
-	return img, dataBBox(d), nil
+	return img, dataBBox(d), rep, nil
 }
 
 // fillWhite paints img opaque white.
@@ -264,9 +285,14 @@ func (v view) bounds() (window, bool) {
 	return w, true
 }
 
-func (w window) misses(p basemap.Polygon) bool {
+// misses reports whether polygon p lies wholly outside the window.
+func (w window) misses(p basemap.Polygon) bool { return w.missesPoints(p...) }
+
+// missesPoints reports whether the lon/lat box of the given point runs lies
+// wholly outside the window.
+func (w window) missesPoints(rings ...[][2]float64) bool {
 	minLon, minLat, maxLon, maxLat := math.Inf(1), math.Inf(1), math.Inf(-1), math.Inf(-1)
-	for _, ring := range p {
+	for _, ring := range rings {
 		for _, pt := range ring {
 			minLon, maxLon = min(minLon, pt[0]), max(maxLon, pt[0])
 			minLat, maxLat = min(minLat, pt[1]), max(maxLat, pt[1])

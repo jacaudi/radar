@@ -102,7 +102,6 @@ func paintRadar(ctx context.Context, dst *image.RGBA, v view, d *scan.DecodedSca
 	p := painter{
 		dst: dst, v: v, d: d, excluded: excluded, style: style,
 		table: table, edges: edges, elevation: elevation, lo: lo, hi: hi,
-		stepX: 2 * v.rx / float64(v.w), stepY: 2 * v.ry / float64(v.h),
 	}
 	// Rows are independent and each writes its own part of dst, so they
 	// interleave across workers: a cache-miss render is one request's latency,
@@ -126,25 +125,23 @@ func paintRadar(ctx context.Context, dst *image.RGBA, v view, d *scan.DecodedSca
 // painter holds what every row of the radar layer reads; it is never written
 // after construction, so rows may run concurrently.
 type painter struct {
-	dst          *image.RGBA
-	v            view
-	d            *scan.DecodedScan
-	excluded     []bool
-	style        config.Style
-	table        []int16
-	edges        []float64
-	elevation    []float64
-	lo, hi       float64 // the range the gate edges span
-	stepX, stepY float64 // metres per pixel
+	dst       *image.RGBA
+	v         view
+	d         *scan.DecodedScan
+	excluded  []bool
+	style     config.Style
+	table     []int16
+	edges     []float64
+	elevation []float64
+	lo, hi    float64 // the range the gate edges span
 }
 
 // row paints pixel row j.
 func (p *painter) row(j int) {
 	gates := p.d.NGates
-	y := p.v.ry - (float64(j)+0.5)*p.stepY
 	out := p.dst.Pix[j*p.dst.Stride : j*p.dst.Stride+p.v.w*4]
 	for i := range p.v.w {
-		lon, lat, ok := p.v.lcc.Inverse(-p.v.rx+(float64(i)+0.5)*p.stepX, y)
+		lon, lat, ok := p.v.lonLat(i, j)
 		if !ok {
 			continue
 		}

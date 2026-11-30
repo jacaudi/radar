@@ -12,6 +12,7 @@ Per reference id, `testdata/reference/<id>/`:
   mask_png.u8.gz, mask_geojson.u8.gz   gate_excluded after clip_to_range(230), min_dbz 15 / 20
   python.geojson.gz, bands.json        the GeoJSON renderer after the clip, and per-band areas
   placement.f64.gz, placement.json     katx only: gate-edge X,Y of sweep 6 in the LCC plane
+`--bands-only` recomputes bands.json from the committed python.geojson.gz and decoded.json.
 Once: lcc_grid.f64.gz, nwsref.json, nwsref_hex.json, metrics_python.txt, python_png/{katx,tlx-n0b,l2-storm}.png.
 """
 
@@ -36,8 +37,6 @@ import pyart  # noqa: E402
 import pyproj  # noqa: E402
 from fastapi.testclient import TestClient  # noqa: E402
 from pyart.io.nexrad_level3 import NEXRADLevel3File  # noqa: E402
-from shapely.geometry import shape  # noqa: E402
-from shapely.ops import transform  # noqa: E402
 
 from radar_service.app import build_app  # noqa: E402
 from radar_service.config import Config  # noqa: E402
@@ -133,6 +132,13 @@ def decode(
 
 
 def band_areas(collection: dict[str, Any], lat0: float, lon0: float) -> list[dict[str, Any]]:
+    """Each band's area in Py-ART's ground plane, km^2: |sum of the signed ring areas|.
+
+    Orientation, not the feature's own polygon grouping, decides what is a hole. matplotlib
+    emits outer rings counter-clockwise and holes clockwise, but geojsoncontour groups the rings
+    into Polygons wrongly (it labels some holes as outers and some outers as holes), so the area
+    of the grouped polygons is off. The signed sum does not depend on the grouping.
+    """
     to_plane = pyproj.Transformer.from_crs(
         "+proj=longlat +R=6370997 +no_defs",
         f"+proj=aeqd +R=6370997 +lat_0={lat0!r} +lon_0={lon0!r} +x_0=0 +y_0=0 +no_defs",
@@ -140,16 +146,32 @@ def band_areas(collection: dict[str, Any], lat0: float, lon0: float) -> list[dic
     )
     bands = []
     for feat in collection["features"]:
-        geom = transform(to_plane.transform, shape(feat["geometry"]))
+        signed = 0.0
+        for polygon in feat["geometry"]["coordinates"]:
+            for ring in polygon:
+                lon, lat = np.asarray(ring, dtype=float).T
+                x, y = to_plane.transform(lon, lat)
+                signed += 0.5 * float(np.sum(x * np.roll(y, -1) - np.roll(x, -1) * y))
         props = feat["properties"]
         bands.append(
             {
                 "dbz_min": props["dbz_min"],
                 "dbz_max": props["dbz_max"],
-                "area_km2": geom.area / 1e6,
+                "area_km2": abs(signed) / 1e6,
             }
         )
     return bands
+
+
+def rewrite_bands() -> None:
+    """Recompute every id's bands.json from its committed python.geojson.gz (no fixtures)."""
+    for rid in IDS:
+        out = REF / rid
+        decoded = json.loads((out / "decoded.json").read_text())
+        collection = json.loads(gzip.decompress((out / "python.geojson.gz").read_bytes()))
+        bands = band_areas(collection, decoded["lat"], decoded["lon"])
+        (out / "bands.json").write_text(json.dumps(bands, indent=2) + "\n")
+        print(f"{rid}: bands {len(bands)}", flush=True)
 
 
 def write_id(rid: str) -> None:
@@ -304,6 +326,9 @@ def write_metrics() -> None:
 
 
 def main() -> None:
+    if sys.argv[1:] == ["--bands-only"]:
+        rewrite_bands()
+        return
     REF.mkdir(parents=True, exist_ok=True)
     for rid in IDS:
         write_id(rid)

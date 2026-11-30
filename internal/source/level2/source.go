@@ -104,11 +104,9 @@ func (s *Source) Decode(ctx context.Context, raw []byte, ref scan.Ref) (*scan.De
 	if first == nil {
 		return nil, &scan.Error{Code: scan.DecodeFailed, Detail: "Level II sweep has no reflectivity"}
 	}
-	gates := 0
-	for _, r := range rays {
-		if r.REF != nil {
-			gates = max(gates, r.REF.Gates)
-		}
+	gates, err := sweepGates(rays)
+	if err != nil {
+		return nil, err
 	}
 	out := &scan.DecodedScan{
 		Site:             ref.Site,
@@ -136,6 +134,27 @@ func (s *Source) Decode(ctx context.Context, raw []byte, ref scan.Ref) (*scan.De
 		out.RHO = flatten(rays, gates, func(r archive2.Radial) *archive2.Moment { return r.RHO })
 	}
 	return out, nil
+}
+
+// maxSweepCells caps the padded rays×gates rectangle one sweep may lay out
+// (16 Mi cells, 64 MiB per float32 field). A real super-resolution sweep is
+// about 720×1832, 1.3 M cells; the cap leaves an order of magnitude above it.
+const maxSweepCells = 16 << 20
+
+// sweepGates is the widest REF gate count in the sweep, and refuses a sweep
+// whose padded rectangle exceeds maxSweepCells, so the allocation is bounded
+// by the rectangle and not only by the gates the radials carry.
+func sweepGates(rays []archive2.Radial) (int, error) {
+	gates := 0
+	for _, r := range rays {
+		if r.REF != nil {
+			gates = max(gates, r.REF.Gates)
+		}
+	}
+	if gates > 0 && len(rays) > maxSweepCells/gates {
+		return 0, &scan.Error{Code: scan.DecodeFailed, Detail: "Level II sweep is too large to render"}
+	}
+	return gates, nil
 }
 
 func firstWith(rays []archive2.Radial, pick func(archive2.Radial) *archive2.Moment) *archive2.Moment {

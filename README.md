@@ -17,9 +17,10 @@ in a bounded in-memory cache.
 > project, but the authorship pattern is not a single human contributor —
 > keep that in mind when evaluating fit for your environment.
 >
-> **Status.** The Go service is a rewrite on a draft pull request. The
-> Python service it replaces stays in `service/` until cut-over, and the
-> `Dockerfile` builds only the Go service.
+> **Status.** The Go rewrite is in
+> [draft PR #1](https://github.com/jacaudi/radar/pull/1), and the Python
+> service in `service/` remains until cut-over. The container image is not yet
+> published, so the Quick Start builds it locally.
 
 ## What It Does
 

@@ -16,6 +16,10 @@ const (
 	// radar down for maintenance costs one full search per 10 minutes rather
 	// than one per DISCOVERY_TTL_SECONDS (design §6.2).
 	staleTTL = 10 * time.Minute
+	// maxConcurrentDiscoveries bounds the on-demand discovery flights that run
+	// upstream at once across all keys; further flights wait for a slot within
+	// their own deadline.
+	maxConcurrentDiscoveries = 8
 )
 
 // discKey identifies one discovery: the source name, the 3-char site code and
@@ -51,6 +55,12 @@ func (p *Pipeline) discover(ctx context.Context, source string, src Source, site
 		return guard(func() (any, error) {
 			fctx, cancel := context.WithTimeout(p.root, discoveryTimeout)
 			defer cancel()
+			select {
+			case p.discSlots <- struct{}{}:
+				defer func() { <-p.discSlots }()
+			case <-fctx.Done():
+				return nil, &scan.Error{Code: scan.Internal, Detail: deadlineDetail, Err: fmt.Errorf("discovery: %w", fctx.Err())}
+			}
 			ref, err := p.latest(fctx, source, src, site, product)
 			if err != nil {
 				return nil, err

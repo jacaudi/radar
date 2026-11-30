@@ -82,6 +82,7 @@ type Pipeline struct {
 	hook      func(source, site, reason string)
 	group     singleflight.Group // discovery flights
 	flights   *flights           // render flights
+	discSlots chan struct{}      // one token per running on-demand discovery
 
 	mu       sync.Mutex // guards disc, pollMemo and pub
 	disc     map[discKey]discovered
@@ -99,7 +100,8 @@ func New(ctx context.Context, cfg config.Config, version string, sources map[str
 	p := &Pipeline{
 		root: ctx, cfg: cfg, version: version, sources: sources, renderers: renderers,
 		cache: c, queue: q, m: m, now: time.Now, flights: newFlights(),
-		disc: make(map[discKey]discovered), pollMemo: make(map[discKey]discovered), pollTimeout: discoveryTimeout, pub: make(map[pubKey]published),
+		discSlots: make(chan struct{}, maxConcurrentDiscoveries),
+		disc:      make(map[discKey]discovered), pollMemo: make(map[discKey]discovered), pollTimeout: discoveryTimeout, pub: make(map[pubKey]published),
 	}
 	for _, o := range opts {
 		o(p)

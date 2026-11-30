@@ -1,0 +1,121 @@
+# radar
+
+A NEXRAD weather-radar rendering service. One HTTP endpoint,
+`GET /v1/scan/{site}`, returns the newest scan for a US radar site as a PNG
+map or as GeoJSON reflectivity isobands, from either Level II or Level III
+data.
+
+It replaces two Python sidecars that grew independently, in `jacaudi/dras` and
+`jacaudi/stormglass`. It is a renderer, not a data archive: results live only
+in a bounded in-memory cache.
+
+> [!WARNING]
+> **Agentically generated.** This codebase was produced through agentic,
+> spec-driven development: each feature began as a written design and
+> implementation spec, then a coding agent executed the plan under human
+> review. Tests, code review, and CI gates apply as they would for any
+> project, but the authorship pattern is not a single human contributor —
+> keep that in mind when evaluating fit for your environment.
+>
+> **Status.** The Go service is a rewrite on a draft pull request. The
+> Python service it replaces stays in `service/` until cut-over, and the
+> `Dockerfile` builds only the Go service.
+
+## What It Does
+
+You ask for a site by its three-letter code or ICAO identifier (`ATX`,
+`KATX`, any case) and get the latest scan, drawn for you. The service finds the
+newest data in the public NOAA buckets, decodes it, renders it, and caches the
+result. The scan's metadata comes back in an `X-Radar-Metadata` header, and
+every error uses one JSON envelope.
+
+## Features
+
+- **Source and format matrix** — Level II (`l2`) or Level III (`l3`) data,
+  rendered as `png` or `geojson`, chosen per request.
+- **163 sites** — every WSR-88D site in `sites.json`, looked up by either
+  identifier form.
+- **Bounded rendering** — a fixed worker pool and queue. A full queue is
+  refused with a `queue_full` error instead of exhausting memory.
+- **Payload cache** — a size- and entry-bounded LRU. Concurrent misses for one
+  scan share a single render.
+- **Stable error envelope** — `{"error": <code>, "detail": <text>}` with one
+  of six codes.
+- **Liveness, readiness and metrics** — `/health`, `/ready` with a per-check
+  report, and Prometheus `/metrics` on a separate admin port.
+- **Prewarm** *(optional)* — pre-renders chosen sites when new scans appear.
+- **Environment-only configuration** — validated at startup. A bad value stops
+  the process instead of starting it degraded.
+- **Go client** — the `radarclient` package wraps the same API.
+- **Small image** — a static binary on distroless, for `linux/amd64` and
+  `linux/arm64`.
+
+## Quick Start
+
+The image is not published yet, so build it locally.
+
+**Prerequisites:** Docker or podman, and outbound HTTPS to the public NOAA S3
+buckets. No AWS credentials are needed.
+
+```bash
+git clone https://github.com/jacaudi/radar.git && cd radar
+docker build -t radar:dev .
+docker run -d --name radar-dev -p 8080:8080 -p 9090:9090 \
+  --stop-timeout 60 -e READY_FAIL_ON_QUEUE_FULL=false radar:dev
+```
+
+`READY_FAIL_ON_QUEUE_FULL=false` is for a single replica, which has no
+sibling to shed load to. Publish port 9090 (`/metrics`) only to your scraper.
+`podman` needs `--format docker` on `build`, or the image loses its
+`HEALTHCHECK`.
+
+Check that it works:
+
+```bash
+curl -s http://localhost:8080/health
+# {"status":"ok","version":"development","uptime_seconds":3.583}
+curl -s --max-time 120 -o katx.png \
+  "http://localhost:8080/v1/scan/KATX?source=l2&format=png"
+```
+
+Open `katx.png`: it is a radar map of the Seattle area. The interactive API
+docs are at <http://localhost:8080/docs>.
+
+## How It Works
+
+![HTTP clients call the HTTP server, which passes each request to a pipeline that reads the public NOAA buckets and the payload cache. On a miss the pipeline sends the work through the render queue to the decode and render stage, while the server reads the readiness monitor and an optional prewarm poller renders new scans when the queue is idle.](docs/images/architecture.svg)
+
+| Component | Job |
+|---|---|
+| HTTP Server | Serves the API on `PORT` (8080) and `/metrics` on `ADMIN_PORT` (9090). |
+| Pipeline | Resolves the site, finds the newest scan, checks the cache, renders on a miss. |
+| Render Queue | Admits renders up to `RENDER_WORKERS` plus `RENDER_QUEUE_DEPTH`. |
+| Decode & Render | Decodes Level II or III data and draws a PNG or GeoJSON. |
+| Payload Cache | Holds rendered results, up to `CACHE_MAX_BYTES` and `CACHE_MAX_ENTRIES`. |
+| Readiness Monitor | Runs dependency checks in the background for `/ready`. |
+| Prewarm Poller | *(optional)* Renders `PREWARM_TARGETS` when the queue is idle. |
+| Embedded Data | The Natural Earth basemap layers and the DejaVu fonts. |
+
+## Documentation
+
+- [Running the radar container](docs/running-the-container.md) — build, run,
+  configure, probe and operate the image.
+
+**Project**
+
+- [Issues](https://github.com/jacaudi/radar/issues) — bug reports and help.
+
+## Credits
+
+- [Py-ART](https://github.com/ARM-DOE/pyart) — the sweep selection, gate-edge
+  interpolation, beam model, clutter filtering and NWSRef colour table are
+  ported from it (see `NOTICE`).
+- `jacaudi/dras` and `jacaudi/stormglass` — the two Python sidecars this
+  service replaces; the HTTP retry transport is ported from dras.
+- [Huma](https://github.com/danielgtaylor/huma) — the HTTP API framework.
+- [DejaVu fonts](https://dejavu-fonts.github.io/) — the typefaces drawn on
+  the PNG maps.
+
+## License
+
+[MIT](LICENSE) © 2026 jacaudi

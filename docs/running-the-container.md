@@ -1,6 +1,7 @@
-# Running the radar container
+# Running the radar Container
 
-The image is the **Go service** (`cmd/radar`): a static binary on a distroless
+This task guide builds, runs, configures and operates the radar container
+image. The image is the **Go service** (`cmd/radar`): a static binary on a distroless
 `nonroot` base, serving the same `/v1/scan/{site}` contract and error envelope
 as the Python service it replaces. The Python service remains in `service/`
 until cut-over (the owner's sign-off on the golden PNGs and the performance
@@ -79,7 +80,7 @@ docker run --rm -e PORT=notanumber radar:dev; echo "exit=$?"     # exit=1
 docker run --rm -e CACHE_MAX_BYTES= radar:dev; echo "exit=$?"    # exit=1 (set but empty)
 ```
 
-### Server and data
+### Server and Data
 
 | Variable | Default | Meaning |
 |---|---|---|
@@ -95,7 +96,7 @@ docker run --rm -e CACHE_MAX_BYTES= radar:dev; echo "exit=$?"    # exit=1 (set b
 | `CACHE_MAX_ENTRIES` | `256` | payload cache entries |
 | `RANGE_LIMIT_KM` | `230` | range clip, 10–460 |
 
-### Rendering and queue
+### Rendering and Queue
 
 | Variable | Default | Meaning |
 |---|---|---|
@@ -115,7 +116,7 @@ PNG styling, all optional: `RENDER_DPI` (100), `RENDER_BORDER_PX` (15),
 `_SCALE_BAR`, `_NORTH_ARROW`, `_FOOTER`, `_RADAR_MARKER` and
 `RENDER_DECONFLICT_LABELS`, all true by default.
 
-### Readiness, prewarm and shutdown
+### Readiness, Prewarm and Shutdown
 
 | Variable | Default | Meaning |
 |---|---|---|
@@ -129,7 +130,7 @@ PNG styling, all optional: `RENDER_DPI` (100), `RENDER_BORDER_PX` (15),
 | `SHUTDOWN_DRAIN_SECONDS` | `5` | wait after going not-ready, before closing the listeners |
 | `SHUTDOWN_TIMEOUT_SECONDS` | `20` | how long in-flight requests get to finish |
 
-## 4. Exercise it with curl
+## 4. Exercise It with curl
 
 **Health** — touches no dependency:
 
@@ -184,7 +185,7 @@ curl -s "http://localhost:8080/v1/scan/KATX?format=geojson&width=1000"
 <http://localhost:8080/openapi.json> and the interactive docs at
 <http://localhost:8080/docs>.
 
-## 5. Operating it
+## 5. Operating It
 
 **Rate limits belong at the ingress.** The service sheds load only by queue
 admission (`queue_full`); it does not limit clients. Put per-client request-rate
@@ -242,7 +243,7 @@ restarts the container; if boot-time S3 flakiness is likely, narrow
 `READY_REQUIRE_SOURCES`, raise `failureThreshold`, or probe `/health` at
 startup and let the readiness probe alone withdraw the endpoint.
 
-### Container healthcheck, version
+### Container Healthcheck, Version
 
 The image's `HEALTHCHECK` runs `/radar healthcheck`, which GETs `/health` on
 `PORT` and exits non-zero on anything but 200 (the image has no curl).
@@ -278,7 +279,7 @@ whole request, so a cache hit and a cold render make a bimodal distribution;
 do not read p99 as render cost. Exclude the transient startup check by name:
 `radar_dependency_up{name!="bootstrap"} == 0`.
 
-## 6. Smoke test and viewer
+## 6. Smoke Test and Viewer
 
 ```bash
 task smoke    # build, run the image, check the wire (eight checks), then the map
@@ -288,8 +289,10 @@ task viewer   # 20 consecutive scans on an OpenStreetMap basemap
 See `tools/viewer/README.md`. `task perf` times the four cache-miss stages for
 the Go service; `task perf:compare` is the cut-over gate against Python.
 
-## 7. Tear down
+## 7. Tear Down
 
 ```bash
 docker rm -f radar-dev
 ```
+
+[← Back to README](../README.md)

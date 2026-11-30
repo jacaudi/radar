@@ -47,11 +47,14 @@ every error uses one JSON envelope.
 - **Prewarm** *(optional)* — pre-renders chosen sites when new scans appear.
 - **Environment-only configuration** — validated at startup. A bad value stops
   the process instead of starting it degraded.
-- **Go client** — the `radarclient` package wraps the same API.
+- **Go client** — the `radarclient` package wraps the same API, with typed
+  options and error values.
 - **Small image** — a static binary on distroless, for `linux/amd64` and
   `linux/arm64`.
 
 ## Quick Start
+
+### Run the Service
 
 The image is not published yet, so build it locally.
 
@@ -82,6 +85,23 @@ curl -s --max-time 120 -o katx.png \
 Open `katx.png`: it is a radar map of the Seattle area. The interactive API
 docs are at <http://localhost:8080/docs>.
 
+### Call It from Go
+
+The repository is private: set `GOPRIVATE=github.com/jacaudi/*` and have git
+credentials for GitHub, then `go get github.com/jacaudi/radar/radarclient`.
+
+```go
+c, err := radarclient.New(radarclient.Config{BaseURL: "http://localhost:8080"})
+if err != nil {
+	return err
+}
+scan, err := c.PNG(ctx, "KATX", radarclient.WithWidth(1200))
+if errors.Is(err, radarclient.ErrQueueFull) {
+	// the service is saturated: try again later
+}
+// scan.Data is the PNG, scan.Metadata the parsed X-Radar-Metadata.
+```
+
 ## How It Works
 
 ![HTTP clients call the HTTP server, which serves readiness and metrics. The pipeline uses the discovery cache, payload cache and render queue, finds scans through the Level II and Level III sources that read the public NOAA buckets, and draws them with the PNG and GeoJSON renderers.](docs/images/architecture.svg)
@@ -108,6 +128,8 @@ One `GET /v1/scan/{site}` takes this path through those components:
 
 - [Running the radar container](docs/running-the-container.md) — build, run,
   configure, probe and operate the image.
+- [Using the radarclient Go client](docs/radarclient.md) — install the
+  package, create a client, fetch scans and handle errors.
 
 **Project**
 

@@ -686,8 +686,10 @@ its targets **one at a time**. For each target:
 Once admitted, a pre-render runs under the service root context with the same
 deadline as an on-demand flight (`RENDER_QUEUE_TIMEOUT` + 60 s), not under the
 poller's context: stopping the poller at shutdown (§7) therefore lets an
-admitted pre-render finish and cache, and only admission is bounded by the
-poller (D22).
+admitted pre-render keep running like an on-demand flight, and only admission
+is bounded by the poller (D22). It finishes and caches only if it completes
+before the servers' `Shutdown` returns; the root context is cancelled then,
+which ends it (§7).
 
 If a cycle takes longer than the interval, the next cycle starts when it ends
 (no overlap, no catch-up burst).
@@ -806,8 +808,15 @@ Anonymous `GET` only, two operations: `ListObjectsV2` (XML; `prefix`,
 - **Shutdown** per go-standards §13.1 (Python had none): on SIGTERM, mark not
   ready; wait `SHUTDOWN_DRAIN_SECONDS` (default 5) so endpoints are withdrawn;
   stop the poller; stop accepting; let in-flight renders finish until
-  `SHUTDOWN_TIMEOUT_SECONDS` (default 20); exit. 5 + 20 stays under the default
-  30 s grace period.
+  `SHUTDOWN_TIMEOUT_SECONDS` (default 20); once both servers' `Shutdown`
+  returns, cancel the service root context, which ends any flight or
+  pre-render still running; exit. 5 + 20 stays under the default 30 s grace
+  period.
+- **Deployment requirement (security audit, 2026-11-30):** the API is
+  unauthenticated and its render capacity is shared, so the ingress or gateway
+  in front of `/v1/scan` must enforce per-client request-rate and
+  concurrent-connection limits; the service itself has no client identity to
+  limit on (owner-facing ruling in the ledger).
 - **Memory:** `GOMEMLIMIT` is set from the container limit (go-standards §9.3).
   The process reads its own cgroup limit (`memory.max`) at startup and calls
   `debug.SetMemoryLimit` at **85%** of it unless `GOMEMLIMIT` is already set, so
@@ -1148,7 +1157,7 @@ described the intended behaviour.
 | D19 | §9 | Huma's docs page is Scalar (code fixed) |
 | D20 | §6.9 | an empty discovery confirms nothing; a target is confirmed only when unchanged or published |
 | D21 | §6.9 | a cached publish keeps the previous render start (code fixed) |
-| D22 | §6.9, §7 | an admitted pre-render runs under the root context and finishes at shutdown (code fixed) |
+| D22 | §6.9, §7 | an admitted pre-render runs under the root context and may finish during shutdown; the root context is cancelled once the servers' `Shutdown` returns (code fixed) |
 | D23 | §11 item 5 | the perf comparison is 5 rounds of 5 runs per side; plan Task 31 |
 | D24 | §11 item 4 | the smoke has eight wire checks; plan Task 30 |
 | D25 | §5 | `cmd/radar-perf` is the third binary |

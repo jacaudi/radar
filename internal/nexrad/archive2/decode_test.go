@@ -400,9 +400,12 @@ func TestHostileRecordsHitTheBudget(t *testing.T) {
 		t.Fatalf("error = %v, want decode_failed", err)
 	}
 	// Without a budget this input decodes ~15 GB; the cap is 512 MiB of
-	// gates plus one record and read buffers.
-	if got := after.TotalAlloc - before.TotalAlloc; got > 1<<30 {
-		t.Errorf("hostile decode allocated %d MiB, want under 1024", got>>20)
+	// gates plus the records being unpacked when it trips: one per worker,
+	// each ~60 MB inflated and copied once (measured: 648 MiB with one
+	// worker, +~120 MiB per extra worker, 1004 MiB with four).
+	workers := runtime.GOMAXPROCS(0)
+	if limit := uint64(1<<30 + workers*128<<20); after.TotalAlloc-before.TotalAlloc > limit {
+		t.Errorf("hostile decode allocated %d MiB, want under %d", (after.TotalAlloc-before.TotalAlloc)>>20, limit>>20)
 	}
 }
 

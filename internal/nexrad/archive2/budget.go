@@ -42,16 +42,22 @@ type budget struct {
 
 func newBudget(l limits) *budget { return &budget{limits: l} }
 
-// inflatedLeft is how many more bytes may be inflated.
-func (b *budget) inflatedLeft() int64 { return max(b.limits.inflated-b.inflated.Load(), 0) }
-
-// chargeInflated records n inflated bytes.
-func (b *budget) chargeInflated(n int) error {
-	if b.inflated.Add(int64(n)) > b.limits.inflated {
-		return errInflatedBudget
+// reserveInflated charges up to want bytes before they are read and returns
+// how many it charged: want, or what is left of the budget, or 0 when none
+// is. The counter never passes the limit, however many readers reserve at
+// once. The caller returns what it did not use with refundInflated.
+func (b *budget) reserveInflated(want int64) int64 {
+	for {
+		cur := b.inflated.Load()
+		got := min(want, max(b.limits.inflated-cur, 0))
+		if got == 0 || b.inflated.CompareAndSwap(cur, cur+got) {
+			return got
+		}
 	}
-	return nil
 }
+
+// refundInflated gives back reserved bytes that were not read.
+func (b *budget) refundInflated(n int64) { b.inflated.Add(-n) }
 
 // chargeGates records n decoded gates, before they are allocated.
 func (b *budget) chargeGates(n int) error {

@@ -109,7 +109,7 @@ func TestShutdownSequence(t *testing.T) {
 			close(pollerStopped)
 			return nil
 		}},
-		CancelRoot: func() { events.add("root-cancelled"); close(rootCancelled) },
+		CancelRoot: sync.OnceFunc(func() { events.add("root-cancelled"); close(rootCancelled) }),
 	}
 	done := make(chan error, 1)
 	go func() { done <- serve(ctx, p) }()
@@ -163,6 +163,43 @@ func TestShutdownSequence(t *testing.T) {
 	if c, err := dialer.DialContext(t.Context(), "tcp", apiLn.Addr().String()); err == nil {
 		_ = c.Close()
 		t.Error("the API listener is still accepting after shutdown")
+	}
+}
+
+// TestShutdownBoundedByRootWork: a background loop busy with work that runs
+// under the service root context (a pre-render) does not hold the process past
+// the drain wait plus the shutdown timeout; the root is cancelled once the
+// servers have stopped.
+func TestShutdownBoundedByRootWork(t *testing.T) {
+	rootCtx, cancelRoot := context.WithCancel(context.WithoutCancel(t.Context()))
+	defer cancelRoot()
+	busy := make(chan struct{})
+	ctx, stop := context.WithCancel(t.Context())
+	defer stop()
+	done := make(chan error, 1)
+	apiLn, adminLn := loopback(t), loopback(t)
+	go func() {
+		done <- serve(ctx, serveParams{
+			API: http.NewServeMux(), APIListener: apiLn,
+			Admin: http.NewServeMux(), AdminListener: adminLn,
+			Drain: func() {}, Sleep: func(time.Duration) {},
+			ShutdownTimeout: time.Second, CancelRoot: cancelRoot,
+			Background: []func(context.Context) error{func(context.Context) error {
+				close(busy)
+				<-rootCtx.Done() // ignores the poller context, like a running pre-render
+				return nil
+			}},
+		})
+	}()
+	<-busy
+	stop()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Errorf("serve = %v, want nil", err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("serve did not return: root-context work outlived the shutdown bound")
 	}
 }
 

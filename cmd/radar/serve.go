@@ -115,6 +115,9 @@ func serve(ctx context.Context, p serveParams) error {
 				errs = append(errs, fmt.Errorf("shutdown: %w", err))
 			}
 		}
+		// Root-context work (flights, a pre-render in progress) is bounded by
+		// the drain plus the shutdown timeout, not by its own deadline.
+		p.CancelRoot()
 		return errors.Join(errs...)
 	})
 	return g.Wait()

@@ -353,6 +353,9 @@ func TestPanicsBecomeInternalWithoutLeaking(t *testing.T) {
 		if strings.Contains(rec.Body.String(), "secret-bucket") {
 			t.Errorf("leaked: %s", rec.Body.String())
 		}
+		if n := len(errsOf(e)); n != 1 {
+			t.Errorf("hook calls = %d, want 1", n)
+		}
 	})
 	t.Run("handler", func(t *testing.T) {
 		stub := &readyStub{panicv: "secret-bucket panicked"}
@@ -379,6 +382,8 @@ func TestBadParametersAreRejectedInTheSixCodeEnvelope(t *testing.T) {
 		"center_lat=200", "center_lon=-500", "height=199", "height=4001", "min_dbz=-33", "min_dbz=96",
 		"product=" + strings.Repeat("p", 33), "view=" + strings.Repeat("v", 33), "width=abc", "range_km=far",
 		"width=", "height=", "range_km=", "center_lat=", "center_lon=", "min_dbz=", "source=", "format=", "encoding=",
+		"range_km=nan", "center_lat=NaN", "center_lon=nan", "format=geojson&min_dbz=nan", "range_km=0x1p6",
+		"range_km=inf", "center_lat=-Inf", "format=geojson&min_dbz=+infinity",
 	} {
 		t.Run(q[:min(len(q), 20)], func(t *testing.T) {
 			e := newEnv(t)

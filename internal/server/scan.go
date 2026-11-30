@@ -5,8 +5,11 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"math"
 	"net/http"
 	"slices"
+	"strconv"
+	"strings"
 	"time"
 
 	"github.com/danielgtaylor/huma/v2"
@@ -71,7 +74,27 @@ func (in *scanInput) Resolve(ctx huma.Context) []error {
 			errs = append(errs, &huma.ErrorDetail{Location: "query." + k, Message: "expected number"})
 		}
 	}
+	// Huma parses floats with strconv.ParseFloat, which accepts NaN and hex
+	// floats, and its bound check is false for NaN; FastAPI rejects both.
+	for _, k := range floatParams() {
+		if in.present[k] && in.raw[k] != "" && !finiteDecimal(in.raw[k]) {
+			errs = append(errs, &huma.ErrorDetail{Location: "query." + k, Message: "expected a finite number"})
+		}
+	}
 	return errs
+}
+
+// floatParams are the query parameters Huma parses as floats.
+func floatParams() []string { return []string{"range_km", "center_lat", "center_lon", "min_dbz"} }
+
+// finiteDecimal reports whether v is a finite decimal literal. A value that
+// does not parse at all passes: Huma reports it.
+func finiteDecimal(v string) bool {
+	if strings.ContainsAny(v, "xXpP") {
+		return false
+	}
+	f, err := strconv.ParseFloat(v, 64)
+	return err != nil || !math.IsNaN(f) && !math.IsInf(f, 0)
 }
 
 // choice is the value of an enumerated parameter: what the caller sent, even

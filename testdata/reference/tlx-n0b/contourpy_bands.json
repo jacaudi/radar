@@ -1,0 +1,73 @@
+{
+ "nrays": 720,
+ "ngates": 1840,
+ "wrap": true,
+ "bands": [
+  {
+   "lower": 20,
+   "upper": 25,
+   "polygons": 21,
+   "area": 31.417145928373884
+  },
+  {
+   "lower": 25,
+   "upper": 30,
+   "polygons": 18,
+   "area": 12.642912043483193
+  },
+  {
+   "lower": 30,
+   "upper": 35,
+   "polygons": 3,
+   "area": 0.9399420281174571
+  },
+  {
+   "lower": 35,
+   "upper": 40,
+   "polygons": 0,
+   "area": 0.0
+  },
+  {
+   "lower": 40,
+   "upper": 45,
+   "polygons": 0,
+   "area": 0.0
+  },
+  {
+   "lower": 45,
+   "upper": 50,
+   "polygons": 0,
+   "area": 0.0
+  },
+  {
+   "lower": 50,
+   "upper": 55,
+   "polygons": 0,
+   "area": 0.0
+  },
+  {
+   "lower": 55,
+   "upper": 60,
+   "polygons": 0,
+   "area": 0.0
+  },
+  {
+   "lower": 60,
+   "upper": 65,
+   "polygons": 0,
+   "area": 0.0
+  },
+  {
+   "lower": 65,
+   "upper": 70,
+   "polygons": 0,
+   "area": 0.0
+  },
+  {
+   "lower": 70,
+   "upper": 75,
+   "polygons": 0,
+   "area": 0.0
+  }
+ ]
+}

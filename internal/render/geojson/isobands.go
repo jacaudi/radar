@@ -40,12 +40,20 @@ const (
 	kindPoint    = 0 // the grid point itself
 	kindGateEdge = 1 // crossing on the edge (r,g)-(r,g+1); +1 for the upper level
 	kindRayEdge  = 3 // crossing on the edge (r,g)-(r+1,g); +1 for the upper level
+	kindDiagonal = 5 // crossing on a corner triangle's diagonal; +1 for the upper level
 	kindBits     = 3
 	kindMask     = 1<<kindBits - 1
 	lvlLo        = 0 // the band's lower level
 	lvlHi        = 1 // the band's upper level
 	minWrapRays  = 3
 	sides        = 4 // sides of a cell
+
+	// Cell kinds: no part of the cell is contoured, the whole quad, or (cellTri
+	// plus the index of the corner without data) the triangle of the other
+	// three corners.
+	cellNone = 0
+	cellQuad = 1
+	cellTri  = 2
 )
 
 // edge is one directed piece of band boundary with the band on its left.
@@ -53,18 +61,24 @@ type edge struct{ from, to int }
 
 // grid is the sweep being contoured.
 type grid struct {
-	vals   []float32 // NaN where there is no data
-	nr, ng int
-	wrap   bool
-	levels []float64
-	cellOK []bool // per cell (ray row, gate), ng-1 per row
-	rows   int    // cell rows: nr, or nr-1 without a seam
+	vals     []float32 // NaN where there is no data
+	nr, ng   int
+	wrap     bool
+	levels   []float64
+	cellKind []int8 // per cell (ray row, gate), ng-1 per row
+	rows     int    // cell rows: nr, or nr-1 without a seam
 }
 
 // Isobands contours values (nrays x ngates, row per ray) into the bands
-// between consecutive levels (ascending), in index space. NaN and excluded
-// gates are no data: a cell with any such corner is skipped. When wrap, ray
-// nrays-1 is adjacent to ray 0. Bands without any area are omitted.
+// between consecutive levels (ascending), in index space. Every finite value
+// takes part, including those below the first level.
+//
+// NaN and excluded gates are no data, masked as contourpy does with
+// corner_mask=True: a cell with exactly one such corner contributes the
+// triangle of its other three corners, contoured linearly (its diagonal
+// crossings interpolate between the two corners it joins); a cell with two or
+// more is skipped. When wrap, ray nrays-1 is adjacent to ray 0. Bands without
+// any area are omitted.
 func Isobands(ctx context.Context, values []float32, nrays, ngates int, excluded []bool, levels []float64, wrap bool) ([]Band, error) {
 	if err := checkInput(len(values), nrays, ngates, len(excluded), levels); err != nil {
 		return nil, err
@@ -126,29 +140,57 @@ func checkInput(nvalues, nrays, ngates, nexcluded int, levels []float64) error {
 	return nil
 }
 
-// okAt reports whether the cell (r, c) exists and has four data corners.
-func (g *grid) okAt(r, c int) bool {
+// kindAt is the kind of the cell (r, c): cellNone where it does not exist.
+func (g *grid) kindAt(r, c int) int8 {
 	if c < 0 || c >= g.ng-1 {
-		return false
+		return cellNone
 	}
 	if r < 0 || r >= g.rows {
 		if !g.wrap {
-			return false
+			return cellNone
 		}
 		r = (r + g.rows) % g.rows
 	}
-	return g.cellOK[r*(g.ng-1)+c]
+	return g.cellKind[r*(g.ng-1)+c]
 }
 
-// markCells fills cellOK: a cell is valid when all four corners hold data.
+// covers reports whether the cell (r, c) takes part along its side: a quad
+// along all four, a corner triangle along the two sides that do not touch its
+// masked corner.
+func (g *grid) covers(r, c, side int) bool {
+	switch k := g.kindAt(r, c); k {
+	case cellNone:
+		return false
+	case cellQuad:
+		return true
+	default:
+		m := int(k - cellTri)
+		return side == (m+1)%sides || side == (m+2)%sides
+	}
+}
+
+// markCells classifies every cell: a quad when all four corners hold data, a
+// triangle of the other three when exactly one does not (contourpy's
+// corner_mask=True), nothing when two or more do not.
 func (g *grid) markCells() {
 	nc := g.ng - 1
-	g.cellOK = make([]bool, g.rows*nc)
+	g.cellKind = make([]int8, g.rows*nc)
 	for r := range g.rows {
 		r1 := (r + 1) % g.nr
 		for c := range nc {
-			g.cellOK[r*nc+c] = !isNaN(g.vals[r*g.ng+c]) && !isNaN(g.vals[r*g.ng+c+1]) &&
-				!isNaN(g.vals[r1*g.ng+c]) && !isNaN(g.vals[r1*g.ng+c+1])
+			bad, which := 0, 0
+			for i, idx := range [sides]int{r*g.ng + c, r*g.ng + c + 1, r1*g.ng + c + 1, r1*g.ng + c} {
+				if isNaN(g.vals[idx]) {
+					bad++
+					which = i
+				}
+			}
+			switch bad {
+			case 0:
+				g.cellKind[r*nc+c] = cellQuad
+			case 1:
+				g.cellKind[r*nc+c] = cellTri + int8(which)
+			}
 		}
 	}
 }
@@ -167,9 +209,9 @@ func (g *grid) bandRange(vmin, vmax float64) (first, last int) {
 	return first, last
 }
 
-// traceCells walks every valid cell once and returns, per band, the directed
-// boundary pieces inside that cell and along the edge of the valid area.
-// Pieces along an edge shared by two valid cells would appear twice in
+// traceCells walks every cell once and returns, per band, the directed
+// boundary pieces inside that cell and along the edge of the covered area.
+// Pieces along a side shared by two covering cells would appear twice in
 // opposite directions, so they are never emitted.
 func (g *grid) traceCells(ctx context.Context) ([][]edge, error) {
 	g.markCells()
@@ -179,22 +221,19 @@ func (g *grid) traceCells(ctx context.Context) ([][]edge, error) {
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		r1 := (r + 1) % g.nr
 		for c := range nc {
-			if !g.cellOK[r*nc+c] {
+			k := g.cellKind[r*nc+c]
+			if k == cellNone {
 				continue
 			}
-			v := [sides]float64{
-				float64(g.vals[r*g.ng+c]), float64(g.vals[r*g.ng+c+1]),
-				float64(g.vals[r1*g.ng+c+1]), float64(g.vals[r1*g.ng+c]),
+			cg := g.polygon(r, c, k)
+			vmin, vmax := math.Inf(1), math.Inf(-1)
+			for _, x := range cg.v[:cg.n] {
+				vmin, vmax = min(vmin, x), max(vmax, x)
 			}
-			first, last := g.bandRange(min(v[0], v[1], v[2], v[3]), max(v[0], v[1], v[2], v[3]))
-			if first > last {
-				continue
-			}
-			bnd := [sides]bool{!g.okAt(r-1, c), !g.okAt(r, c+1), !g.okAt(r+1, c), !g.okAt(r, c-1)}
+			first, last := g.bandRange(vmin, vmax)
 			for j := first; j <= last; j++ {
-				edges[j] = g.cell(edges[j], j, r, r1, c, v, bnd)
+				edges[j] = cg.appendBand(edges[j], g.levels[j], g.levels[j+1], j == 0)
 			}
 		}
 	}
@@ -203,43 +242,68 @@ func (g *grid) traceCells(ctx context.Context) ([][]edge, error) {
 
 func isNaN(v float32) bool { return math.IsNaN(float64(v)) }
 
-// cellGeom is one cell as seen by one band.
+// cellGeom is the part of a cell that takes part in contouring: a quad, or a
+// triangle when a corner has no data. The vertices run counter-clockwise and
+// side i joins vertex i to vertex i+1.
 type cellGeom struct {
-	v        [sides]float64 // corners, counter-clockwise from (r, c)
-	in       [2][sides]bool // [level][corner]: on the band's side of that level
-	centreIn [2]bool        // the same for the mean of the corners
-	corner   [sides]int     // vertex keys of the corners
-	cross    [sides]int     // key of the lower-level crossing on each side, in the canonical direction
+	n      int            // vertices: 4 or 3
+	v      [sides]float64 // values
+	corner [sides]int     // vertex keys of the corners
+	cross  [sides]int     // key of the lower-level crossing on each side; +1 is the upper level
+	bnd    [sides]bool    // the side borders no covering cell, so the band's run along it is boundary
+	// Per band:
+	in       [2][sides]bool // [level][vertex]: on the band's side of that level
+	centreIn [2]bool        // the same for the mean of the corners (a quad's saddle)
 }
 
-// cell appends the boundary pieces of band j inside the cell with corners v
-// to es. bnd marks the sides that border no valid cell; along those the band's
-// run is part of the boundary too.
-func (g *grid) cell(es []edge, j, r, r1, c int, v [sides]float64, bnd [sides]bool) []edge {
-	lo, hi := g.levels[j], g.levels[j+1]
-	inclusive := j == 0
-	cg := cellGeom{v: v}
+// polygon builds the geometry of the cell (r, c) of kind k.
+func (g *grid) polygon(r, c int, k int8) cellGeom {
+	r1 := (r + 1) % g.nr
+	ng := g.ng
+	p00, p01 := (r*ng+c)<<kindBits, (r*ng+c+1)<<kindBits
+	p11, p10 := (r1*ng+c+1)<<kindBits, (r1*ng+c)<<kindBits
+	v := [sides]float64{
+		float64(g.vals[r*ng+c]), float64(g.vals[r*ng+c+1]),
+		float64(g.vals[r1*ng+c+1]), float64(g.vals[r1*ng+c]),
+	}
+	corner := [sides]int{p00 + kindPoint, p01 + kindPoint, p11 + kindPoint, p10 + kindPoint}
+	// Each side is keyed by its start in the canonical direction (towards
+	// higher gate or ray), so both cells sharing it name the same vertex.
+	cross := [sides]int{p00 + kindGateEdge, p01 + kindRayEdge, p10 + kindGateEdge, p00 + kindRayEdge}
+	bnd := [sides]bool{!g.covers(r-1, c, 2), !g.covers(r, c+1, 3), !g.covers(r+1, c, 0), !g.covers(r, c-1, 1)}
+	if k == cellQuad {
+		return cellGeom{n: sides, v: v, corner: corner, cross: cross, bnd: bnd}
+	}
+	// The triangle of the three corners after the masked one m. Its third
+	// side, the diagonal, always borders the masked area.
+	m := int(k - cellTri)
+	a, b, d := (m+1)%sides, (m+2)%sides, (m+3)%sides
+	return cellGeom{
+		n:      3,
+		v:      [sides]float64{v[a], v[b], v[d]},
+		corner: [sides]int{corner[a], corner[b], corner[d]},
+		cross:  [sides]int{cross[a], cross[b], p00 + kindDiagonal},
+		bnd:    [sides]bool{bnd[a], bnd[b], true},
+	}
+}
+
+// appendBand appends the boundary pieces of the band lo..hi inside the cell,
+// directed with the band on the left. inclusive makes the band contain lo.
+func (cg *cellGeom) appendBand(es []edge, lo, hi float64, inclusive bool) []edge {
 	allIn := true
-	for i, x := range v {
+	for i, x := range cg.v[:cg.n] {
 		cg.in[lvlLo][i] = x > lo || inclusive && x == lo
 		cg.in[lvlHi][i] = x <= hi
 		allIn = allIn && cg.in[lvlLo][i] && cg.in[lvlHi][i]
 	}
-	if allIn && !slices.Contains(bnd[:], true) {
+	if allIn && !slices.Contains(cg.bnd[:cg.n], true) {
 		return es
 	}
-	centre := (v[0] + v[1] + v[2] + v[3]) / sides
+	centre := (cg.v[0] + cg.v[1] + cg.v[2] + cg.v[3]) / sides
 	cg.centreIn = [2]bool{centre > lo || inclusive && centre == lo, centre <= hi}
-	ng := g.ng
-	p00, p01 := (r*ng+c)<<kindBits, (r*ng+c+1)<<kindBits
-	p11, p10 := (r1*ng+c+1)<<kindBits, (r1*ng+c)<<kindBits
-	cg.corner = [sides]int{p00 + kindPoint, p01 + kindPoint, p11 + kindPoint, p10 + kindPoint}
-	// Each side is keyed by its start in the canonical direction (towards
-	// higher gate or ray), so both cells sharing it name the same vertex.
-	cg.cross = [sides]int{p00 + kindGateEdge, p01 + kindRayEdge, p10 + kindGateEdge, p00 + kindRayEdge}
 	es = cg.appendContours(es)
-	for i, b := range bnd {
-		if b {
+	for i := range cg.n {
+		if cg.bnd[i] {
 			es = cg.appendRun(es, i)
 		}
 	}
@@ -255,23 +319,23 @@ func (cg *cellGeom) appendContours(es []edge) []edge {
 	}
 	for lvl := range 2 {
 		var list [sides]crossing
-		n := 0
-		for i := range sides {
-			if cg.in[lvl][i] != cg.in[lvl][(i+1)%sides] {
-				list[n] = crossing{cg.cross[i] + lvl, cg.in[lvl][i]}
-				n++
+		ncross := 0
+		for i := range cg.n {
+			if cg.in[lvl][i] != cg.in[lvl][(i+1)%cg.n] {
+				list[ncross] = crossing{cg.cross[i] + lvl, cg.in[lvl][i]}
+				ncross++
 			}
 		}
-		for p := range n {
+		for p := range ncross {
 			if !list[p].leaving {
 				continue
 			}
 			// Four crossings is a saddle: the centre decides whether the band
 			// side is joined through the middle (leave -> next enter) or
 			// split into corner pieces (leave -> previous enter).
-			partner := (p + 1) % n
-			if n == sides && !cg.centreIn[lvl] {
-				partner = (p + n - 1) % n
+			partner := (p + 1) % ncross
+			if ncross == sides && !cg.centreIn[lvl] {
+				partner = (p + ncross - 1) % ncross
 			}
 			es = append(es, edge{list[p].key, list[partner].key})
 		}
@@ -284,7 +348,7 @@ func (cg *cellGeom) appendContours(es []edge) []edge {
 // passes them, the next corner; a stretch between two of those points is
 // inside when both levels are on the band's side.
 func (cg *cellGeom) appendRun(es []edge, i int) []edge {
-	next := (i + 1) % sides
+	next := (i + 1) % cg.n
 	pts := [sides]int{cg.corner[i]}
 	var flips [sides]int
 	np := 1
@@ -313,7 +377,7 @@ func (cg *cellGeom) appendRun(es []edge, i int) []edge {
 }
 
 // point returns the index-space position of a vertex key on the band between
-// lo and hi. A crossing is linear between the two corners of its grid edge.
+// lo and hi. A crossing is linear between the two corners of its side.
 func (g *grid) point(key int, lo, hi float64) (x, y float64) {
 	idx, kind := key>>kindBits, key&kindMask
 	r, c := idx/g.ng, idx%g.ng
@@ -325,10 +389,37 @@ func (g *grid) point(key int, lo, hi float64) (x, y float64) {
 		lvl = hi
 	}
 	a := float64(g.vals[idx])
-	if kind <= kindGateEdge+1 {
+	switch {
+	case kind <= kindGateEdge+1:
 		t := min(max((lvl-a)/(float64(g.vals[idx+1])-a), 0), 1)
 		return float64(c) + t, float64(r)
+	case kind <= kindRayEdge+1:
+		t := min(max((lvl-a)/(float64(g.vals[((r+1)%g.nr)*g.ng+c])-a), 0), 1)
+		return float64(c), float64(r) + t
 	}
-	t := min(max((lvl-a)/(float64(g.vals[((r+1)%g.nr)*g.ng+c])-a), 0), 1)
-	return float64(c), float64(r) + t
+	// The diagonal of a corner triangle joins the corners on either side of
+	// the masked corner m.
+	m := int(g.cellKind[r*(g.ng-1)+c] - cellTri)
+	ax, ay := cornerPos(m+1, c, r)
+	bx, by := cornerPos(m+3, c, r)
+	r1 := (r + 1) % g.nr
+	va := float64(g.vals[[sides]int{r*g.ng + c, r*g.ng + c + 1, r1*g.ng + c + 1, r1*g.ng + c}[(m+1)%sides]])
+	vb := float64(g.vals[[sides]int{r*g.ng + c, r*g.ng + c + 1, r1*g.ng + c + 1, r1*g.ng + c}[(m+3)%sides]])
+	t := min(max((lvl-va)/(vb-va), 0), 1)
+	return ax + t*(bx-ax), ay + t*(by-ay)
+}
+
+// cornerPos is the index-space position of corner i (mod 4) of the cell at
+// gate c, ray r.
+func cornerPos(i, c, r int) (x, y float64) {
+	x, y = float64(c), float64(r)
+	switch i % sides {
+	case 1:
+		x++
+	case 2:
+		x, y = x+1, y+1
+	case 3:
+		y++
+	}
+	return x, y
 }

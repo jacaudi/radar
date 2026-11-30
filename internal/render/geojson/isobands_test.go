@@ -132,22 +132,21 @@ func TestInterpolationIsLinear(t *testing.T) {
 	}
 }
 
-func TestMaskedCornerSkipsTheWholeCell(t *testing.T) {
+func TestMaskedCornerLeavesATriangleInEachCellAroundIt(t *testing.T) {
 	const nr, ng = 4, 4
 	v := fill(nr, ng, 22)
-	v[1*ng+1] = nan32 // spoils the four cells around it
+	v[1*ng+1] = nan32
 	bands := mustIsobands(t, v, nr, ng, nil, []float64{20, 25}, false)
-	// 9 cells, the 4 around (1,1) are skipped, 5 remain... of which the
-	// corner ones (0,0) is masked too: cells touching (1,1) are (0,0),(0,1),
-	// (1,0),(1,1); the other 5 remain.
-	if got := bandArea(findBand(t, bands, 20, 25)); math.Abs(got-5) > 1e-9 {
-		t.Fatalf("area %v, want 5", got)
+	// 9 cells: the 5 away from (1,1) are whole, the 4 around it are triangles
+	// of half a cell each.
+	if got := bandArea(findBand(t, bands, 20, 25)); math.Abs(got-7) > 1e-9 {
+		t.Fatalf("got area %v, want 7", got)
 	}
 	ex := make([]bool, nr*ng)
 	ex[1*ng+1] = true
 	bands = mustIsobands(t, fill(nr, ng, 22), nr, ng, ex, []float64{20, 25}, false)
-	if got := bandArea(findBand(t, bands, 20, 25)); math.Abs(got-5) > 1e-9 {
-		t.Fatalf("excluded: area %v, want 5", got)
+	if got := bandArea(findBand(t, bands, 20, 25)); math.Abs(got-7) > 1e-9 {
+		t.Fatalf("excluded: got area %v, want 7", got)
 	}
 }
 
@@ -524,20 +523,24 @@ func BenchmarkIsobandsStorm(b *testing.B) {
 	}
 }
 
-func TestDiagonalCellsTouchingAtAPointAreTwoPolygons(t *testing.T) {
-	// Cells (0,0) and (1,1) are valid, (0,1) and (1,0) are not: the two
-	// squares meet only at grid point (1,1) and must not form one ring.
-	const n = 3
-	v := fill(n, n, 22)
-	v[0*n+2] = nan32
-	v[2*n+0] = nan32
-	bands := mustIsobands(t, v, n, n, nil, []float64{20, 25}, false)
-	if len(bands) != 1 || len(bands[0].Polygons) != 2 {
-		t.Fatalf("got %+v, want two polygons", bands)
+func TestTraceLoopsSplitsAtAPinch(t *testing.T) {
+	// One walk 5-0-1-2-0-3-4-5 passes vertex 0 twice: two loops, each
+	// visiting every vertex once.
+	es := []edge{{5, 0}, {0, 1}, {1, 2}, {2, 0}, {0, 3}, {3, 4}, {4, 5}}
+	loops, err := traceLoops(es)
+	if err != nil {
+		t.Fatal(err)
 	}
-	for _, p := range bands[0].Polygons {
-		if len(p.Outer) != 5 || math.Abs(ringArea(p.Outer)-1) > 1e-9 {
-			t.Errorf("got %v, want a unit square", p.Outer)
+	if len(loops) != 2 {
+		t.Fatalf("got %v, want two loops", loops)
+	}
+	for _, l := range loops {
+		seen := map[int]bool{}
+		for _, v := range l {
+			if seen[v] {
+				t.Errorf("loop %v visits %d twice", l, v)
+			}
+			seen[v] = true
 		}
 	}
 }
@@ -548,4 +551,154 @@ func sameBands(a, b []Band) bool {
 			return slices.Equal(p.Outer, q.Outer) && slices.EqualFunc(p.Holes, q.Holes, slices.Equal[Ring])
 		})
 	})
+}
+
+func TestCornerMaskKeepsTheTriangleOfThreeValidCorners(t *testing.T) {
+	// One quad, constant 22, with each corner masked in turn: the triangle of
+	// the other three corners remains, half the quad.
+	for corner := range 4 {
+		v := fill(2, 2, 22)
+		v[corner] = nan32
+		bands := mustIsobands(t, v, 2, 2, nil, []float64{20, 25}, false)
+		if len(bands) != 1 || len(bands[0].Polygons) != 1 {
+			t.Errorf("corner %d: got %+v, want one triangle", corner, bands)
+			continue
+		}
+		if got := bandArea(bands[0]); math.Abs(got-0.5) > 1e-9 {
+			t.Errorf("corner %d: got area %v, want 0.5", corner, got)
+		}
+		if got := len(bands[0].Polygons[0].Outer); got != 4 {
+			t.Errorf("corner %d: got %d points, want a closed triangle of 4", corner, got)
+		}
+	}
+	// Excluded corners are masked the same way.
+	ex := make([]bool, 4)
+	ex[2] = true
+	bands := mustIsobands(t, fill(2, 2, 22), 2, 2, ex, []float64{20, 25}, false)
+	if len(bands) != 1 || math.Abs(bandArea(bands[0])-0.5) > 1e-9 {
+		t.Errorf("excluded corner: got %+v, want a triangle of area 0.5", bands)
+	}
+}
+
+func TestCornerMaskNeedsExactlyOneInvalidCorner(t *testing.T) {
+	for _, bad := range [][]int{{0, 1}, {0, 3}, {0, 2}, {0, 1, 2}} {
+		v := fill(2, 2, 22)
+		for _, i := range bad {
+			v[i] = nan32
+		}
+		if bands := mustIsobands(t, v, 2, 2, nil, []float64{20, 25}, false); len(bands) != 0 {
+			t.Errorf("masked %v: got %+v, want nothing", bad, bands)
+		}
+	}
+}
+
+func TestCornerTriangleInterpolatesAlongTheDiagonal(t *testing.T) {
+	// Corner (0,0) masked; (0,1)=10, (1,1)=30, (1,0)=10. The triangle's
+	// diagonal runs from (0,1) to (1,0), both 10, so the 20 contour is the
+	// segment between the crossings on the two real sides, each halfway:
+	// the band 20-25 is the tip at (1,1): the corner triangle with legs 0.5
+	// and 0.25 of the way to 25: the 25 crossing is 0.75 of the way.
+	v := []float32{nan32, 10, 10, 30}
+	bands := mustIsobands(t, v, 2, 2, nil, []float64{20, 25}, false)
+	if len(bands) != 1 {
+		t.Fatalf("got %+v, want one band", bands)
+	}
+	// Tip region v>20 is a right triangle with legs 0.5 (area .125); the part
+	// above 25 is legs 0.25 (area .03125): band = .125 - .03125 = .09375.
+	if got := bandArea(bands[0]); math.Abs(got-0.09375) > 1e-9 {
+		t.Errorf("got area %v, want 0.09375", got)
+	}
+}
+
+func TestValuesBelowTheFirstLevelTakePart(t *testing.T) {
+	// A ramp 10, 20, 30 along the gates: the 20 contour sits on gate 1, so
+	// the band 20-25 is x in [1, 1.5]; the sub-20 gate is a real value, not
+	// no data, and the band does not start at gate 1 by accident.
+	const nr, ng = 3, 3
+	v := make([]float32, nr*ng)
+	for r := range nr {
+		for g := range ng {
+			v[r*ng+g] = 10 + 10*float32(g)
+		}
+	}
+	bands := mustIsobands(t, v, nr, ng, nil, []float64{20, 25, 30}, false)
+	if got := bandArea(findBand(t, bands, 20, 25)); math.Abs(got-0.5*(nr-1)) > 1e-9 {
+		t.Errorf("20-25: got area %v, want %v", got, 0.5*(nr-1))
+	}
+	// With the sub-20 column masked instead, nothing of that edge remains.
+	for r := range nr {
+		v[r*ng] = nan32
+	}
+	bands = mustIsobands(t, v, nr, ng, nil, []float64{20, 25, 30}, false)
+	if got := bandArea(findBand(t, bands, 20, 25)); math.Abs(got-0.5*(nr-1)) > 1e-9 {
+		t.Errorf("masked column: got area %v, want %v", got, 0.5*(nr-1))
+	}
+}
+
+// signedArea is ∮ x dy over r: the area of a closed ring (counter-clockwise
+// positive) and, for a ring winding the radar, the area between it and x = 0.
+func signedArea(r Ring) float64 {
+	a := 0.0
+	for i := 1; i < len(r); i++ {
+		a += (r[i-1][0] + r[i][0]) / 2 * (r[i][1] - r[i-1][1])
+	}
+	return a
+}
+
+// contourpyAreaTolerance is the allowed relative gap between a band's area
+// here and contourpy's with corner_mask=True on the same grid.
+const contourpyAreaTolerance = 0.001
+
+func TestBandAreasMatchContourpyCornerMask(t *testing.T) {
+	levels := []float64{20, 25, 30, 35, 40, 45, 50, 55, 60, 65, 70, 75}
+	for _, id := range []string{"l2-storm", "l2-progress", "tlx-n0b"} {
+		t.Run(id, func(t *testing.T) {
+			var want struct {
+				NRays  int  `json:"nrays"`
+				NGates int  `json:"ngates"`
+				Wrap   bool `json:"wrap"`
+				Bands  []struct {
+					Lower    float64 `json:"lower"`
+					Upper    float64 `json:"upper"`
+					Polygons int     `json:"polygons"`
+					Area     float64 `json:"area"`
+				} `json:"bands"`
+			}
+			if err := json.Unmarshal(readRef(t, id+"/contourpy_bands.json"), &want); err != nil {
+				t.Fatal(err)
+			}
+			rs, ok := loadRef(t, id)
+			if !ok {
+				t.Fatal("no reference scan")
+			}
+			if rs.nr != want.NRays || rs.ng != want.NGates || rs.wrap != want.Wrap {
+				t.Fatalf("got %dx%d wrap=%v, want %dx%d wrap=%v", rs.nr, rs.ng, rs.wrap, want.NRays, want.NGates, want.Wrap)
+			}
+			got := mustIsobands(t, rs.ref, rs.nr, rs.ng, rs.excluded, levels, rs.wrap)
+			worst := 0.0
+			for _, w := range want.Bands {
+				b := findBand(t, got, w.Lower, w.Upper)
+				area := 0.0
+				for _, p := range b.Polygons {
+					area += signedArea(p.Outer)
+					for _, h := range p.Holes {
+						area += signedArea(h)
+					}
+				}
+				gap := 0.0
+				if w.Area != 0 {
+					gap = math.Abs(area-w.Area) / math.Abs(w.Area)
+				} else if area != 0 {
+					gap = 1
+				}
+				worst = max(worst, gap)
+				t.Logf("%v-%v: contourpy %d polygons, area %.3f; got %d polygons, area %.3f (gap %.5f%%)",
+					w.Lower, w.Upper, w.Polygons, w.Area, len(b.Polygons), area, gap*100)
+				if gap > contourpyAreaTolerance {
+					t.Errorf("%v-%v: got area %v, want %v within %v", w.Lower, w.Upper, area, w.Area, contourpyAreaTolerance)
+				}
+			}
+			t.Logf("worst relative gap %.6f%%", worst*100)
+		})
+	}
 }

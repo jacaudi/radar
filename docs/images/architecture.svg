@@ -1,5 +1,5 @@
-<svg viewBox="0 0 880 474" xmlns="http://www.w3.org/2000/svg" role="img"
-     aria-label="Architecture: HTTP clients send GET /v1/scan/{site} to the radar container on port 8080. Inside it, the HTTP server hands each request to the pipeline, which checks the payload cache and reads the public NOAA S3 buckets. On a cache miss the pipeline admits the request to the render queue, which feeds the decode and render stage; that stage reads the embedded basemap and fonts. The server also reads the readiness monitor, and an optional prewarm poller renders new scans when the queue is idle.">
+<svg viewBox="0 0 880 824" xmlns="http://www.w3.org/2000/svg" role="img"
+     aria-label="Architecture: HTTP clients call the HTTP server, which serves readiness and metrics. The server, the prewarm poller and the pipeline form the core: the pipeline uses the discovery cache, payload cache and render queue, records metrics, finds and fetches scans through the Level II and Level III sources, which list and get from the public NOAA buckets, and renders them through the PNG and GeoJSON renderers, where the PNG renderer reads the embedded basemap and fonts.">
   <defs>
     <marker id="head-client" viewBox="0 0 10 10" refX="0" refY="5" markerWidth="10" markerHeight="10" markerUnits="userSpaceOnUse" orient="auto-start-reverse">
       <path d="M0,0 L10,5 L0,10 Z" fill="var(--client)"/>
@@ -10,6 +10,9 @@
     <marker id="head-render" viewBox="0 0 10 10" refX="0" refY="5" markerWidth="10" markerHeight="10" markerUnits="userSpaceOnUse" orient="auto-start-reverse">
       <path d="M0,0 L10,5 L0,10 Z" fill="var(--render)"/>
     </marker>
+    <marker id="head-db" viewBox="0 0 10 10" refX="0" refY="5" markerWidth="10" markerHeight="10" markerUnits="userSpaceOnUse" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 Z" fill="var(--db)"/>
+    </marker>
     <marker id="head-neutral" viewBox="0 0 10 10" refX="0" refY="5" markerWidth="10" markerHeight="10" markerUnits="userSpaceOnUse" orient="auto-start-reverse">
       <path d="M0,0 L10,5 L0,10 Z" fill="var(--neutral)"/>
     </marker>
@@ -17,23 +20,21 @@
       :root {
         --text: #1f2328; --muted: #57606a; --bg: #ffffff;
         --zone-fill: #f6f8fa; --zone-stroke: #b6bcc4;
-        --box-fill: #ffffff; --box-stroke: #8c959f;
+        --box-fill: #ffffff; --box-stroke: #8c959f; --neutral: #6e7781;
         --client: #1a7f37; --client-fill: #e6f8ec;
         --server: #0969da; --server-fill: #eaf5ff;
         --render: #8250df; --render-fill: #f8f0ff;
         --db: #bc4c00; --db-fill: #fff4e5;
-        --neutral: #6e7781;
       }
       @media (prefers-color-scheme: dark) {
         :root {
           --text: #e6edf3; --muted: #9198a1; --bg: #0d1117;
           --zone-fill: #161b22; --zone-stroke: #3d4450;
-          --box-fill: #161b22; --box-stroke: #6e7681;
+          --box-fill: #161b22; --box-stroke: #6e7681; --neutral: #8b949e;
           --client: #56d364; --client-fill: #10261a;
           --server: #58a6ff; --server-fill: #0c1f33;
           --render: #d2a8ff; --render-fill: #1e1329;
           --db: #f0883e; --db-fill: #2a1708;
-          --neutral: #8b949e;
         }
       }
       text { font-family: -apple-system, "Segoe UI", Helvetica, Arial, sans-serif; fill: var(--text); }
@@ -42,6 +43,8 @@
       .h { font-size: 14px; font-weight: 700; }
       .b { font-size: 11px; fill: var(--muted); }
       .lbl { font-size: 12px; fill: var(--muted); }
+      .mid { text-anchor: middle; }
+      .end { text-anchor: end; }
       .zone { fill: var(--zone-fill); stroke: var(--zone-stroke); stroke-width: 1.5; stroke-dasharray: 5 4; }
       .box { fill: var(--box-fill); stroke: var(--box-stroke); stroke-width: 1.5; }
       .client-box { fill: var(--client-fill); stroke: var(--client); stroke-width: 1.75; }
@@ -50,101 +53,125 @@
       .db-box { fill: var(--db-fill); stroke: var(--db); stroke-width: 1.75; }
       .icon-db { fill: none; stroke: var(--db); stroke-width: 1.5; stroke-linejoin: round; }
       .arrow { fill: none; stroke-width: 2; stroke-linecap: butt; }
-      .a-client { stroke: var(--client); marker-start: url(#head-client); marker-end: url(#head-client); }
-      .a-server { stroke: var(--server); marker-start: url(#head-server); marker-end: url(#head-server); }
-      .a-server-1 { stroke: var(--server); marker-end: url(#head-server); }
-      .a-render-1 { stroke: var(--render); marker-end: url(#head-render); }
-      .a-neutral-1 { stroke: var(--neutral); marker-end: url(#head-neutral); }
-      .end { text-anchor: end; }
+      .a-client { stroke: var(--client); marker-end: url(#head-client); }
+      .a2-client { stroke: var(--client); marker-start: url(#head-client); marker-end: url(#head-client); }
+      .a-server { stroke: var(--server); marker-end: url(#head-server); }
+      .a2-server { stroke: var(--server); marker-start: url(#head-server); marker-end: url(#head-server); }
+      .a-render { stroke: var(--render); marker-end: url(#head-render); }
+      .a2-render { stroke: var(--render); marker-start: url(#head-render); marker-end: url(#head-render); }
+      .a-db { stroke: var(--db); marker-end: url(#head-db); }
+      .a2-db { stroke: var(--db); marker-start: url(#head-db); marker-end: url(#head-db); }
+      .a-neutral { stroke: var(--neutral); marker-end: url(#head-neutral); }
+      .a2-neutral { stroke: var(--neutral); marker-start: url(#head-neutral); marker-end: url(#head-neutral); }
     </style>
   </defs>
 
-  <rect x="0" y="0" width="880" height="474" fill="var(--bg)"/>
+  <rect x="0" y="0" width="880" height="824" fill="var(--bg)"/>
 
-  <!-- Outside the container -->
-  <rect class="client-box" x="48" y="24" width="166" height="60" rx="10"/>
-  <text class="h" x="62" y="48">HTTP Clients</text>
-  <text class="b" x="62" y="66">curl or radarclient</text>
-
-  <rect class="db-box" x="254" y="24" width="166" height="60" rx="10"/>
+  <rect class="client-box" x="357" y="24" width="166" height="52" rx="10"/>
+  <text class="h" x="371" y="44">HTTP Clients</text>
+  <text class="b" x="371" y="61">curl or radarclient</text>
+  <rect class="zone" x="24" y="100" width="832" height="136" rx="14"/>
+  <text class="zone-title" x="48" y="128">Entry Points</text>
+  <rect class="zone" x="24" y="268" width="832" height="248" rx="14"/>
+  <text class="zone-title" x="48" y="296">Core Services</text>
+  <rect class="zone" x="24" y="548" width="410" height="136" rx="14"/>
+  <text class="zone-title" x="48" y="576">Data Sources</text>
+  <rect class="zone" x="446" y="548" width="410" height="252" rx="14"/>
+  <text class="zone-title" x="470" y="576">Rendering</text>
+  <line class="arrow a2-client" x1="440" y1="90" x2="440" y2="134"/>
+  <text class="lbl" x="450" y="94">GET /v1/scan/{site}</text>
+  <rect class="box" x="48" y="148" width="166" height="64" rx="10"/>
+  <text class="h" x="62" y="168">Readiness Monitor</text>
+  <text class="b" x="62" y="185">Checks run in the</text>
+  <text class="b" x="62" y="201">background</text>
+  <rect class="server-box" x="357" y="148" width="166" height="64" rx="10"/>
+  <text class="h" x="371" y="168">HTTP Server</text>
+  <text class="b" x="371" y="185">API on :8080</text>
+  <text class="b" x="371" y="201">Admin on :9090</text>
+  <rect class="box" x="666" y="148" width="166" height="64" rx="10"/>
+  <text class="h" x="680" y="168">Metrics</text>
+  <text class="b" x="680" y="185">Prometheus</text>
+  <text class="b" x="680" y="201">instruments</text>
+  <line class="arrow a-server" x1="357" y1="180" x2="228" y2="180"/>
+  <text class="lbl mid" x="285" y="172">serves /ready</text>
+  <line class="arrow a-server" x1="523" y1="180" x2="652" y2="180"/>
+  <text class="lbl mid" x="594" y="172">serves /metrics</text>
+  <rect class="server-box" x="48" y="316" width="784" height="56" rx="10"/>
+  <text class="h" x="62" y="336">Pipeline</text>
+  <text class="b" x="62" y="353">Resolves the site from a 163-site table, finds the newest scan, checks the cache, admits renders and caches results</text>
+  <line class="arrow a2-server" x1="440" y1="226" x2="440" y2="302"/>
+  <text class="lbl" x="450" y="262">scan requests</text>
+  <line class="arrow a-server" x1="749" y1="316" x2="749" y2="226"/>
+  <text class="lbl" x="759" y="262">records</text>
+  <rect class="box" x="48" y="428" width="166" height="64" rx="10"/>
+  <text class="h" x="62" y="448">Discovery Cache</text>
+  <text class="b" x="62" y="465">Newest scan per site,</text>
+  <text class="b" x="62" y="481">kept for a TTL</text>
+  <rect class="box" x="254" y="428" width="166" height="64" rx="10"/>
+  <text class="h" x="268" y="448">Payload Cache</text>
+  <text class="b" x="268" y="465">LRU of rendered</text>
+  <text class="b" x="268" y="481">scans</text>
+  <rect class="box" x="460" y="428" width="166" height="64" rx="10"/>
+  <text class="h" x="474" y="448">Render Queue</text>
+  <text class="b" x="474" y="465">Workers plus a</text>
+  <text class="b" x="474" y="481">bounded wait</text>
+  <rect class="box" x="666" y="428" width="166" height="64" rx="10"/>
+  <text class="h" x="680" y="448">Prewarm Poller</text>
+  <text class="b" x="680" y="465">Optional; renders</text>
+  <text class="b" x="680" y="481">when the queue is idle</text>
+  <line class="arrow a2-server" x1="131" y1="386" x2="131" y2="414"/>
+  <text class="lbl" x="141" y="405">lookups</text>
+  <line class="arrow a2-server" x1="337" y1="386" x2="337" y2="414"/>
+  <text class="lbl" x="347" y="405">hit, store</text>
+  <line class="arrow a-server" x1="543" y1="372" x2="543" y2="414"/>
+  <text class="lbl" x="553" y="405">admits</text>
+  <line class="arrow a-neutral" x1="749" y1="428" x2="749" y2="386"/>
+  <text class="lbl" x="759" y="405">pre-renders</text>
+  <line class="arrow a2-server" x1="234" y1="386" x2="234" y2="534"/>
+  <text class="lbl" x="244" y="538">find, fetch</text>
+  <line class="arrow a2-server" x1="646" y1="386" x2="646" y2="534"/>
+  <text class="lbl" x="656" y="538">render</text>
+  <rect class="render-box" x="48" y="596" width="166" height="64" rx="10"/>
+  <text class="h" x="62" y="616">Level II Source</text>
+  <text class="b" x="62" y="633">Chunks bucket,</text>
+  <text class="b" x="62" y="649">archive2 decoder</text>
+  <rect class="render-box" x="244" y="596" width="166" height="64" rx="10"/>
+  <text class="h" x="258" y="616">Level III Source</text>
+  <text class="b" x="258" y="633">N0B and N0Q,</text>
+  <text class="b" x="258" y="649">nids decoder</text>
+  <rect class="render-box" x="470" y="596" width="166" height="64" rx="10"/>
+  <text class="h" x="484" y="616">PNG Renderer</text>
+  <text class="b" x="484" y="633">PPI map with</text>
+  <text class="b" x="484" y="649">basemap layers</text>
+  <rect class="render-box" x="666" y="596" width="166" height="64" rx="10"/>
+  <text class="h" x="680" y="616">GeoJSON Renderer</text>
+  <text class="b" x="680" y="633">Reflectivity</text>
+  <text class="b" x="680" y="649">isobands</text>
+  <rect class="box" x="470" y="712" width="362" height="64" rx="10"/>
+  <text class="h" x="484" y="732">Embedded Data</text>
+  <text class="b" x="484" y="749">Natural Earth basemap layers and DejaVu fonts,</text>
+  <text class="b" x="484" y="765">compiled into the binary</text>
+  <line class="arrow a-render" x1="553" y1="660" x2="553" y2="698"/>
+  <text class="lbl" x="563" y="702">reads</text>
+  <rect class="db-box" x="48" y="712" width="166" height="64" rx="10"/>
   <g>
-    <ellipse class="icon-db" cx="397" cy="37" rx="9" ry="3"/>
-    <path class="icon-db" d="M388,37 V49 A9,3 0 0 0 406,49 V37 M388,43 A9,3 0 0 0 406,43"/>
+    <ellipse class="icon-db" cx="191" cy="725" rx="9" ry="3"/>
+    <path class="icon-db" d="M182,725 V737 A9,3 0 0 0 200,737 V725 M182,731 A9,3 0 0 0 200,731"/>
   </g>
-  <text class="h" x="268" y="48">NOAA Buckets</text>
-  <text class="b" x="268" y="66">Public, read unsigned</text>
-
-  <!-- Container zone -->
-  <rect class="zone" x="24" y="112" width="832" height="338" rx="14"/>
-  <text class="zone-title end" x="832" y="140">radar Container</text>
-  <text class="sub end" x="832" y="158">Arrows follow one cache-miss request.</text>
-
-  <!-- Arrows into the container, above the zone fill -->
-  <line class="arrow a-client" x1="131" y1="98" x2="131" y2="164"/>
-  <text class="lbl" x="141" y="140">GET /v1/scan/{site}</text>
-  <line class="arrow a-server" x1="337" y1="98" x2="337" y2="164"/>
-  <text class="lbl" x="347" y="140">list and get</text>
-
-  <!-- Row 1 -->
-  <rect class="server-box" x="48" y="178" width="166" height="96" rx="10"/>
-  <text class="h" x="62" y="202">HTTP Server</text>
-  <text class="b" x="62" y="222">Huma API on :8080</text>
-  <text class="b" x="62" y="238">/metrics on :9090</text>
-  <text class="b" x="62" y="254">/health and /ready</text>
-
-  <rect class="server-box" x="254" y="178" width="166" height="96" rx="10"/>
-  <text class="h" x="268" y="202">Pipeline</text>
-  <text class="b" x="268" y="222">Resolves the site</text>
-  <text class="b" x="268" y="238">Finds the newest scan</text>
-  <text class="b" x="268" y="254">Hits cache or renders</text>
-
-  <rect class="box" x="460" y="178" width="166" height="96" rx="10"/>
-  <text class="h" x="474" y="202">Render Queue</text>
-  <text class="b" x="474" y="222">4 workers by default</text>
-  <text class="b" x="474" y="238">Bounded wait queue</text>
-  <text class="b" x="474" y="254">Full queue is rejected</text>
-
-  <rect class="render-box" x="666" y="178" width="166" height="96" rx="10"/>
-  <text class="h" x="680" y="202">Decode &amp; Render</text>
-  <text class="b" x="680" y="222">Level II and III decode</text>
-  <text class="b" x="680" y="238">PNG or GeoJSON output</text>
-  <text class="b" x="680" y="254">Pure Go, no cgo</text>
-
-  <line class="arrow a-server-1" x1="214" y1="226" x2="240" y2="226"/>
-  <line class="arrow a-server-1" x1="420" y1="226" x2="446" y2="226"/>
-  <line class="arrow a-neutral-1" x1="626" y1="226" x2="652" y2="226"/>
-
-  <!-- Row 2 -->
-  <rect class="box" x="48" y="330" width="166" height="96" rx="10"/>
-  <text class="h" x="62" y="354">Readiness Monitor</text>
-  <text class="b" x="62" y="374">Background checks</text>
-  <text class="b" x="62" y="390">/ready reads a snapshot</text>
-  <text class="b" x="62" y="406">No I/O per probe</text>
-
-  <rect class="box" x="254" y="330" width="166" height="96" rx="10"/>
-  <text class="h" x="268" y="354">Payload Cache</text>
-  <text class="b" x="268" y="374">LRU of rendered scans</text>
-  <text class="b" x="268" y="390">256 MiB, 256 entries</text>
-  <text class="b" x="268" y="406">Defaults; both tunable</text>
-
-  <rect class="box" x="460" y="330" width="166" height="96" rx="10"/>
-  <text class="h" x="474" y="354">Prewarm Poller</text>
-  <text class="b" x="474" y="374">Off by default</text>
-  <text class="b" x="474" y="390">Set PREWARM_TARGETS</text>
-  <text class="b" x="474" y="406">Polls every 30 s</text>
-
-  <rect class="box" x="666" y="330" width="166" height="96" rx="10"/>
-  <text class="h" x="680" y="354">Embedded Data</text>
-  <text class="b" x="680" y="374">Natural Earth layers</text>
-  <text class="b" x="680" y="390">DejaVu fonts</text>
-  <text class="b" x="680" y="406">Compiled in</text>
-
-  <line class="arrow a-server-1" x1="131" y1="274" x2="131" y2="316"/>
-  <text class="lbl" x="141" y="300">/ready</text>
-  <line class="arrow a-server" x1="337" y1="288" x2="337" y2="316"/>
-  <text class="lbl" x="347" y="306">hit or store</text>
-  <line class="arrow a-neutral-1" x1="543" y1="330" x2="543" y2="288"/>
-  <text class="lbl" x="553" y="306">when idle</text>
-  <line class="arrow a-render-1" x1="749" y1="274" x2="749" y2="316"/>
-  <text class="lbl" x="759" y="300">basemap</text>
+  <text class="h" x="62" y="732">NOAA Level II</text>
+  <text class="b" x="62" y="749">Public bucket,</text>
+  <text class="b" x="62" y="765">read unsigned</text>
+  <rect class="db-box" x="244" y="712" width="166" height="64" rx="10"/>
+  <g>
+    <ellipse class="icon-db" cx="387" cy="725" rx="9" ry="3"/>
+    <path class="icon-db" d="M378,725 V737 A9,3 0 0 0 396,737 V725 M378,731 A9,3 0 0 0 396,731"/>
+  </g>
+  <text class="h" x="258" y="732">NOAA Level III</text>
+  <text class="b" x="258" y="749">Public bucket,</text>
+  <text class="b" x="258" y="765">read unsigned</text>
+  <line class="arrow a2-render" x1="131" y1="674" x2="131" y2="698"/>
+  <text class="lbl" x="141" y="702">list, get</text>
+  <line class="arrow a2-render" x1="327" y1="674" x2="327" y2="698"/>
+  <text class="lbl" x="337" y="702">list, get</text>
 </svg>

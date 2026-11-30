@@ -84,18 +84,25 @@ docs are at <http://localhost:8080/docs>.
 
 ## How It Works
 
-![HTTP clients call the HTTP server, which passes each request to a pipeline that reads the public NOAA buckets and the payload cache. On a miss the pipeline sends the work through the render queue to the decode and render stage, while the server reads the readiness monitor and an optional prewarm poller renders new scans when the queue is idle.](docs/images/architecture.svg)
+![HTTP clients call the HTTP server, which serves readiness and metrics. The pipeline uses the discovery cache, payload cache and render queue, finds scans through the Level II and Level III sources that read the public NOAA buckets, and draws them with the PNG and GeoJSON renderers.](docs/images/architecture.svg)
 
 | Component | Job |
 |---|---|
 | HTTP Server | Serves the API on `PORT` (8080) and `/metrics` on `ADMIN_PORT` (9090). |
-| Pipeline | Resolves the site, finds the newest scan, checks the cache, renders on a miss. |
-| Render Queue | Admits renders up to `RENDER_WORKERS` plus `RENDER_QUEUE_DEPTH`. |
-| Decode & Render | Decodes Level II or III data and draws a PNG or GeoJSON. |
-| Payload Cache | Holds rendered results, up to `CACHE_MAX_BYTES` and `CACHE_MAX_ENTRIES`. |
 | Readiness Monitor | Runs dependency checks in the background for `/ready`. |
+| Metrics | Prometheus instruments, exposed on the admin port. |
+| Pipeline | Resolves the site, finds the newest scan, checks the cache, renders on a miss. |
+| Discovery Cache | Remembers the newest scan per site for `DISCOVERY_TTL_SECONDS`. |
+| Payload Cache | Holds rendered results, up to `CACHE_MAX_BYTES` and `CACHE_MAX_ENTRIES`. |
+| Render Queue | Admits renders up to `RENDER_WORKERS` plus `RENDER_QUEUE_DEPTH`. |
 | Prewarm Poller | *(optional)* Renders `PREWARM_TARGETS` when the queue is idle. |
+| Level II and III Sources | Find, download and decode scans from the NOAA buckets. |
+| PNG and GeoJSON Renderers | Draw a decoded scan as a map image or as isobands. |
 | Embedded Data | The Natural Earth basemap layers and the DejaVu fonts. |
+
+One `GET /v1/scan/{site}` takes this path through those components:
+
+![A request is validated, the latest scan is found, and the payload cache is checked. A hit is answered from the cache; a miss joins a render flight, waits for a worker (or fails with 503 queue_full), then downloads, decodes, clips, masks, renders, caches and answers with an X-Radar-Metadata header. Bad input ends in 400, a missing scan in 404 and an undecodable scan in 502.](docs/images/request-flow.svg)
 
 ## Documentation
 

@@ -1,0 +1,136 @@
+<svg viewBox="0 0 880 752" xmlns="http://www.w3.org/2000/svg" role="img"
+     aria-label="Request flow for GET /v1/scan/{site}: the request is validated, the latest scan is found, and the payload cache is checked. A hit is answered at once from the cache. A miss joins a shared render flight and asks the render queue for a worker, and a full queue ends in 503 queue_full. With a worker it downloads and decodes the scan, clips and masks it, renders it, caches the result and answers 200 with the X-Radar-Metadata header. An unknown site or option ends in 400, a missing scan in 404, and an undecodable scan in 502.">
+  <defs>
+    <marker id="head-client" viewBox="0 0 10 10" refX="0" refY="5" markerWidth="10" markerHeight="10" markerUnits="userSpaceOnUse" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 Z" fill="var(--client)"/>
+    </marker>
+    <marker id="head-server" viewBox="0 0 10 10" refX="0" refY="5" markerWidth="10" markerHeight="10" markerUnits="userSpaceOnUse" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 Z" fill="var(--server)"/>
+    </marker>
+    <marker id="head-render" viewBox="0 0 10 10" refX="0" refY="5" markerWidth="10" markerHeight="10" markerUnits="userSpaceOnUse" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 Z" fill="var(--render)"/>
+    </marker>
+    <marker id="head-error" viewBox="0 0 10 10" refX="0" refY="5" markerWidth="10" markerHeight="10" markerUnits="userSpaceOnUse" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 Z" fill="var(--error)"/>
+    </marker>
+    <marker id="head-neutral" viewBox="0 0 10 10" refX="0" refY="5" markerWidth="10" markerHeight="10" markerUnits="userSpaceOnUse" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 Z" fill="var(--neutral)"/>
+    </marker>
+    <style>
+      :root {
+        --text: #1f2328; --muted: #57606a; --bg: #ffffff;
+        --zone-fill: #f6f8fa; --zone-stroke: #b6bcc4;
+        --box-fill: #ffffff; --box-stroke: #8c959f; --neutral: #6e7781;
+        --client: #1a7f37; --client-fill: #e6f8ec;
+        --server: #0969da; --server-fill: #eaf5ff;
+        --render: #8250df; --render-fill: #f8f0ff;
+        --error: #cf222e; --error-fill: #ffebe9;
+      }
+      @media (prefers-color-scheme: dark) {
+        :root {
+          --text: #e6edf3; --muted: #9198a1; --bg: #0d1117;
+          --zone-fill: #161b22; --zone-stroke: #3d4450;
+          --box-fill: #161b22; --box-stroke: #6e7681; --neutral: #8b949e;
+          --client: #56d364; --client-fill: #10261a;
+          --server: #58a6ff; --server-fill: #0c1f33;
+          --render: #d2a8ff; --render-fill: #1e1329;
+          --error: #ff7b72; --error-fill: #2d1214;
+        }
+      }
+      text { font-family: -apple-system, "Segoe UI", Helvetica, Arial, sans-serif; fill: var(--text); }
+      .zone-title { font-size: 16px; font-weight: 700; }
+      .sub { font-size: 12px; font-style: italic; fill: var(--muted); }
+      .h { font-size: 14px; font-weight: 700; }
+      .b { font-size: 11px; fill: var(--muted); }
+      .lbl { font-size: 12px; fill: var(--muted); }
+      .mid { text-anchor: middle; }
+      .end { text-anchor: end; }
+      .zone { fill: var(--zone-fill); stroke: var(--zone-stroke); stroke-width: 1.5; stroke-dasharray: 5 4; }
+      .box { fill: var(--box-fill); stroke: var(--box-stroke); stroke-width: 1.5; }
+      .client-box { fill: var(--client-fill); stroke: var(--client); stroke-width: 1.75; }
+      .server-box { fill: var(--server-fill); stroke: var(--server); stroke-width: 1.75; }
+      .render-box { fill: var(--render-fill); stroke: var(--render); stroke-width: 1.75; }
+      .error-box { fill: var(--error-fill); stroke: var(--error); stroke-width: 1.75; }
+      .icon-db { fill: none; stroke: var(--db); stroke-width: 1.5; stroke-linejoin: round; }
+      .arrow { fill: none; stroke-width: 2; stroke-linecap: butt; }
+      .a-client { stroke: var(--client); marker-end: url(#head-client); }
+      .a2-client { stroke: var(--client); marker-start: url(#head-client); marker-end: url(#head-client); }
+      .a-server { stroke: var(--server); marker-end: url(#head-server); }
+      .a2-server { stroke: var(--server); marker-start: url(#head-server); marker-end: url(#head-server); }
+      .a-render { stroke: var(--render); marker-end: url(#head-render); }
+      .a2-render { stroke: var(--render); marker-start: url(#head-render); marker-end: url(#head-render); }
+      .a-error { stroke: var(--error); marker-end: url(#head-error); }
+      .a2-error { stroke: var(--error); marker-start: url(#head-error); marker-end: url(#head-error); }
+      .a-neutral { stroke: var(--neutral); marker-end: url(#head-neutral); }
+      .a2-neutral { stroke: var(--neutral); marker-start: url(#head-neutral); marker-end: url(#head-neutral); }
+    </style>
+  </defs>
+
+  <rect x="0" y="0" width="880" height="752" fill="var(--bg)"/>
+
+  <rect class="server-box" x="24" y="24" width="280" height="48" rx="10"/>
+  <text class="h" x="38" y="44">Validate the Request</text>
+  <text class="b" x="38" y="61">Site, source, format and product</text>
+  <line class="arrow a-server" x1="164" y1="72" x2="164" y2="92"/>
+  <text class="lbl" x="174" y="92">valid</text>
+  <rect class="error-box" x="576" y="24" width="280" height="48" rx="10"/>
+  <text class="h" x="590" y="44">400 unknown_site or unsupported</text>
+  <text class="b" x="590" y="61">Rejected before any I/O</text>
+  <line class="arrow a-server" x1="304" y1="48" x2="562" y2="48"/>
+  <text class="lbl mid" x="440" y="40">invalid</text>
+  <rect class="server-box" x="24" y="106" width="280" height="48" rx="10"/>
+  <text class="h" x="38" y="126">Find the Latest Scan</text>
+  <text class="b" x="38" y="143">Prewarm result, discovery cache, or S3 list</text>
+  <line class="arrow a-server" x1="164" y1="154" x2="164" y2="174"/>
+  <text class="lbl" x="174" y="174">found</text>
+  <rect class="error-box" x="576" y="106" width="280" height="48" rx="10"/>
+  <text class="h" x="590" y="126">404 no_recent_scan</text>
+  <text class="b" x="590" y="143">The site has no recent scan</text>
+  <line class="arrow a-server" x1="304" y1="130" x2="562" y2="130"/>
+  <text class="lbl mid" x="440" y="122">none found</text>
+  <rect class="server-box" x="24" y="188" width="280" height="48" rx="10"/>
+  <text class="h" x="38" y="208">Look Up the Payload Cache</text>
+  <text class="b" x="38" y="225">Keyed by scan, format and options</text>
+  <line class="arrow a-server" x1="164" y1="236" x2="164" y2="256"/>
+  <text class="lbl" x="174" y="256">miss</text>
+  <rect class="client-box" x="576" y="188" width="280" height="48" rx="10"/>
+  <text class="h" x="590" y="208">Respond from Cache</text>
+  <text class="b" x="590" y="225">200, skips the queue, age recomputed</text>
+  <line class="arrow a-server" x1="304" y1="212" x2="562" y2="212"/>
+  <text class="lbl mid" x="440" y="204">hit</text>
+  <rect class="server-box" x="24" y="270" width="280" height="48" rx="10"/>
+  <text class="h" x="38" y="290">Join the Render Flight</text>
+  <text class="b" x="38" y="307">Concurrent misses share one render</text>
+  <line class="arrow a-server" x1="164" y1="318" x2="164" y2="338"/>
+  <rect class="box" x="24" y="352" width="280" height="48" rx="10"/>
+  <text class="h" x="38" y="372">Admit to the Render Queue</text>
+  <text class="b" x="38" y="389">Waits at most RENDER_QUEUE_TIMEOUT</text>
+  <line class="arrow a-neutral" x1="164" y1="400" x2="164" y2="420"/>
+  <text class="lbl" x="174" y="420">admitted</text>
+  <rect class="error-box" x="576" y="352" width="280" height="48" rx="10"/>
+  <text class="h" x="590" y="372">503 queue_full</text>
+  <text class="b" x="590" y="389">Full, or no worker in time; has Retry-After</text>
+  <line class="arrow a-neutral" x1="304" y1="376" x2="562" y2="376"/>
+  <text class="lbl mid" x="440" y="368">full or timed out</text>
+  <rect class="render-box" x="24" y="434" width="280" height="48" rx="10"/>
+  <text class="h" x="38" y="454">Download and Decode</text>
+  <text class="b" x="38" y="471">From S3, while holding a worker</text>
+  <line class="arrow a-render" x1="164" y1="482" x2="164" y2="502"/>
+  <text class="lbl" x="174" y="502">decoded</text>
+  <rect class="error-box" x="576" y="434" width="280" height="48" rx="10"/>
+  <text class="h" x="590" y="454">502 decode_failed</text>
+  <text class="b" x="590" y="471">The scan could not be decoded</text>
+  <line class="arrow a-render" x1="304" y1="458" x2="562" y2="458"/>
+  <text class="lbl mid" x="440" y="450">undecodable</text>
+  <rect class="render-box" x="24" y="516" width="280" height="48" rx="10"/>
+  <text class="h" x="38" y="536">Clip and Mask</text>
+  <text class="b" x="38" y="553">Range limit, then the clutter filter</text>
+  <line class="arrow a-render" x1="164" y1="564" x2="164" y2="584"/>
+  <rect class="render-box" x="24" y="598" width="280" height="48" rx="10"/>
+  <text class="h" x="38" y="618">Render</text>
+  <text class="b" x="38" y="635">PNG or GeoJSON, by format</text>
+  <line class="arrow a-render" x1="164" y1="646" x2="164" y2="666"/>
+  <rect class="server-box" x="24" y="680" width="280" height="48" rx="10"/>
+  <text class="h" x="38" y="700">Cache and Respond</text>
+  <text class="b" x="38" y="717">200 with the X-Radar-Metadata header</text>
+</svg>

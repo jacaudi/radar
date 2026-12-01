@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"os"
 	"runtime"
 	"time"
 
@@ -40,7 +39,7 @@ type pair struct {
 	cfg  config.Config
 }
 
-func newPerfMeasureCmd() *cobra.Command {
+func newPerfMeasureCmd(lookup func(string) (string, bool)) *cobra.Command {
 	var (
 		runs int
 		dir  string
@@ -57,7 +56,7 @@ tools/reference/perf_python.py prints the same lines for the Python service.`,
 			if runs < 1 {
 				return usageError(fmt.Sprintf("--runs must be at least 1, got %d", runs))
 			}
-			return runMeasure(cmd.Context(), dir, runs, cmd.OutOrStdout())
+			return runMeasure(cmd.Context(), lookup, dir, runs, cmd.OutOrStdout())
 		},
 	}
 	addDirFlag(cmd, &dir)
@@ -65,8 +64,8 @@ tools/reference/perf_python.py prints the same lines for the Python service.`,
 	return cmd
 }
 
-func runMeasure(ctx context.Context, dir string, runs int, w io.Writer) error {
-	cfg, err := config.FromValues(os.LookupEnv, runtime.GOMAXPROCS(0))
+func runMeasure(ctx context.Context, lookup func(string) (string, bool), dir string, runs int, w io.Writer) error {
+	cfg, err := loadConfig(lookup, runtime.GOMAXPROCS(0))
 	if err != nil {
 		return fmt.Errorf("config: %w", err)
 	}

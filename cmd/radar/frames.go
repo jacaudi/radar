@@ -18,7 +18,6 @@ import (
 
 	"github.com/jacaudi/radar"
 	"github.com/jacaudi/radar/internal/clutter"
-	"github.com/jacaudi/radar/internal/config"
 	"github.com/jacaudi/radar/internal/render"
 	"github.com/jacaudi/radar/internal/render/geojson"
 	"github.com/jacaudi/radar/internal/s3"
@@ -41,7 +40,7 @@ type framesOptions struct {
 	frames          int
 }
 
-func newFramesCmd() *cobra.Command {
+func newFramesCmd(lookup func(string) (string, bool)) *cobra.Command {
 	var o framesOptions
 	cmd := &cobra.Command{
 		Use:   "frames",
@@ -54,7 +53,7 @@ service, which exercises the wire contract.`,
 		Example: `  radar frames --site KSGF --frames 20
   radar frames --site KSGF --frames 1 --from http://localhost:8080`,
 		Args: noArgs,
-		RunE: func(cmd *cobra.Command, _ []string) error { return runFrames(cmd, o) },
+		RunE: func(cmd *cobra.Command, _ []string) error { return runFrames(cmd, lookup, o) },
 	}
 	f := cmd.Flags()
 	f.StringVar(&o.site, "site", "KSGF", "radar site, 3- or 4-letter code")
@@ -64,7 +63,7 @@ service, which exercises the wire contract.`,
 	return cmd
 }
 
-func runFrames(cmd *cobra.Command, o framesOptions) error {
+func runFrames(cmd *cobra.Command, lookup func(string) (string, bool), o framesOptions) error {
 	ctx, w := cmd.Context(), cmd.OutOrStdout()
 	site, ok := radar.Lookup(o.site)
 	if !ok {
@@ -76,7 +75,7 @@ func runFrames(cmd *cobra.Command, o framesOptions) error {
 	if o.frames < 1 {
 		return usageError(fmt.Sprintf("--frames must be at least 1, got %d", o.frames))
 	}
-	cfg, err := config.FromValues(os.LookupEnv, runtime.GOMAXPROCS(0))
+	cfg, err := loadConfig(lookup, runtime.GOMAXPROCS(0))
 	if err != nil {
 		return fmt.Errorf("config: %w", err)
 	}

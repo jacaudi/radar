@@ -13,7 +13,7 @@ func addDirFlag(cmd *cobra.Command, dir *string) {
 	cmd.Flags().StringVar(dir, "dir", defaultDir, "directory of the pinned scans")
 }
 
-func newPerfCmd() *cobra.Command {
+func newPerfCmd(lookup func(string) (string, bool)) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "perf",
 		Short: "Pin scans, measure the cache-miss stages, watch cache turnover and gate regressions",
@@ -27,6 +27,6 @@ Run from the repository root; with no command, print this help.`,
 		Args: noArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error { return cmd.Help() },
 	}
-	cmd.AddCommand(newPerfFetchCmd(), newPerfMeasureCmd(), newPerfTurnoverCmd(), newPerfCompareCmd())
+	cmd.AddCommand(newPerfFetchCmd(lookup), newPerfMeasureCmd(lookup), newPerfTurnoverCmd(lookup), newPerfCompareCmd())
 	return cmd
 }

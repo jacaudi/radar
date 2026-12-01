@@ -143,3 +143,27 @@ func TestHelpGroups(t *testing.T) {
 		})
 	}
 }
+
+// Every command that needs the configuration reads it through the injected
+// lookup and the same loader as serve, so a bad value fails each one with
+// serve's own validation error.
+func TestCommandsLoadConfigLikeServe(t *testing.T) {
+	bad := map[string]string{"PORT": "0x10"}
+	_, serveErr := execute(t, nil, bad, serveCommand)
+	if serveErr == nil {
+		t.Fatal("serve accepted PORT=0x10")
+	}
+	for _, args := range [][]string{
+		{"perf", "fetch"},
+		{"perf", "measure"},
+		{"perf", "turnover"},
+		{"frames"},
+	} {
+		t.Run(strings.Join(args, "_"), func(t *testing.T) {
+			_, err := execute(t, args, bad, serveCommand)
+			if err == nil || !strings.Contains(err.Error(), serveErr.Error()) {
+				t.Errorf("err = %v, want one containing %q", err, serveErr)
+			}
+		})
+	}
+}

@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
-	"os"
 	"runtime"
 	"sync"
 	"time"
@@ -31,7 +30,7 @@ const (
 	defaultTargets = "KATX:l2:png,TLX:l3:geojson"
 )
 
-func newPerfTurnoverCmd() *cobra.Command {
+func newPerfTurnoverCmd(lookup func(string) (string, bool)) *cobra.Command {
 	var (
 		minutes int
 		targets string
@@ -48,7 +47,7 @@ minute, plus how many renders the poller published.`,
 			if minutes < 1 {
 				return usageError(fmt.Sprintf("--minutes must be at least 1, got %d", minutes))
 			}
-			return runTurnover(cmd.Context(), minutes, targets, cmd.OutOrStdout(), cmd.ErrOrStderr())
+			return runTurnover(cmd.Context(), lookup, minutes, targets, cmd.OutOrStdout(), cmd.ErrOrStderr())
 		},
 	}
 	cmd.Flags().IntVar(&minutes, "minutes", defaultMinutes, "how long to run")
@@ -91,14 +90,14 @@ type rig struct {
 	products map[string]string
 }
 
-func buildRig(ctx context.Context, targets string, errw io.Writer) (*rig, error) {
-	lookup := func(key string) (string, bool) {
+func buildRig(ctx context.Context, lookup func(string) (string, bool), targets string, errw io.Writer) (*rig, error) {
+	withTargets := func(key string) (string, bool) {
 		if key == "PREWARM_TARGETS" {
 			return targets, true
 		}
-		return os.LookupEnv(key)
+		return lookup(key)
 	}
-	cfg, err := config.FromValues(lookup, runtime.GOMAXPROCS(0))
+	cfg, err := loadConfig(withTargets, runtime.GOMAXPROCS(0))
 	if err != nil {
 		return nil, fmt.Errorf("config: %w", err)
 	}
@@ -138,8 +137,8 @@ func buildRig(ctx context.Context, targets string, errw io.Writer) (*rig, error)
 	return &rig{cfg: cfg, pl: pl, cache: payloads, products: products}, nil
 }
 
-func runTurnover(ctx context.Context, minutes int, targets string, w, errw io.Writer) error {
-	r, err := buildRig(ctx, targets, errw)
+func runTurnover(ctx context.Context, lookup func(string) (string, bool), minutes int, targets string, w, errw io.Writer) error {
+	r, err := buildRig(ctx, lookup, targets, errw)
 	if err != nil {
 		return err
 	}

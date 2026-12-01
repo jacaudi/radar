@@ -15,7 +15,6 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/jacaudi/radar"
-	"github.com/jacaudi/radar/internal/config"
 	"github.com/jacaudi/radar/internal/s3"
 	"github.com/jacaudi/radar/internal/scan"
 	"github.com/jacaudi/radar/internal/source/level2"
@@ -26,7 +25,7 @@ import (
 // complete one: the newest is often still arriving.
 const historyDepth = 3
 
-func newPerfFetchCmd() *cobra.Command {
+func newPerfFetchCmd(lookup func(string) (string, bool)) *cobra.Command {
 	var dir string
 	cmd := &cobra.Command{
 		Use:   "fetch",
@@ -36,14 +35,16 @@ product from live storage into the data directory, with refs.json naming them.
 Both sides of the Go-versus-Python comparison then decode and render these bytes.`,
 		Example: "  radar perf fetch --dir testdata/perf",
 		Args:    cobra.NoArgs,
-		RunE:    func(cmd *cobra.Command, _ []string) error { return runFetch(cmd.Context(), dir, cmd.OutOrStdout()) },
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			return runFetch(cmd.Context(), lookup, dir, cmd.OutOrStdout())
+		},
 	}
 	addDirFlag(cmd, &dir)
 	return cmd
 }
 
-func runFetch(ctx context.Context, dir string, w io.Writer) error {
-	cfg, err := config.FromValues(os.LookupEnv, runtime.GOMAXPROCS(0))
+func runFetch(ctx context.Context, lookup func(string) (string, bool), dir string, w io.Writer) error {
+	cfg, err := loadConfig(lookup, runtime.GOMAXPROCS(0))
 	if err != nil {
 		return fmt.Errorf("config: %w", err)
 	}

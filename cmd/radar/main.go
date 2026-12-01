@@ -106,7 +106,7 @@ Exit codes: 0 success, 1 failure, 2 usage error.`,
 		&cobra.Group{ID: groupDev, Title: "Developer tools:"},
 	)
 	root.AddCommand(inGroup(groupService, newServeCmd(runServe), newHealthcheckCmd(lookup), newVersionCmd())...)
-	root.AddCommand(inGroup(groupDev, newPerfCmd(), newFramesCmd())...)
+	root.AddCommand(inGroup(groupDev, newPerfCmd(lookup), newFramesCmd(lookup))...)
 	return root
 }
 

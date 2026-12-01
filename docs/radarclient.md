@@ -6,12 +6,7 @@ Go with the `radarclient` package. The import path is
 
 ## Install
 
-The repository is private, so `go get` needs access to it. Point Go at git
-instead of the public module proxy, and make sure git has credentials for
-GitHub (an SSH key or a token):
-
 ```bash
-go env -w GOPRIVATE='github.com/jacaudi/*'
 go get github.com/jacaudi/radar/radarclient
 ```
 

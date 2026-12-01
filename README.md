@@ -87,8 +87,7 @@ docs are at <http://localhost:8080/docs>.
 
 ### Call It from Go
 
-The repository is private: set `GOPRIVATE=github.com/jacaudi/*` and have git
-credentials for GitHub, then `go get github.com/jacaudi/radar/radarclient`.
+Fetch the client with `go get github.com/jacaudi/radar/radarclient`.
 
 ```go
 c, err := radarclient.New(radarclient.Config{BaseURL: "http://localhost:8080"})

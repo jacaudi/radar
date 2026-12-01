@@ -27,31 +27,23 @@ every error uses one JSON envelope.
 
 ## Features
 
-- **Source and format matrix** — Level II (`l2`) or Level III (`l3`) data,
-  rendered as `png` or `geojson`, chosen per request.
-- **163 sites** — every WSR-88D site in `sites.json`, looked up by either
-  identifier form.
-- **Bounded rendering** — a fixed worker pool and queue. A full queue is
-  refused with a `queue_full` error instead of exhausting memory.
-- **Payload cache** — a size- and entry-bounded LRU. Concurrent misses for one
-  scan share a single render.
-- **Stable error envelope** — `{"error": <code>, "detail": <text>}` with one
-  of six codes.
-- **Liveness, readiness and metrics** — `/health`, `/ready` with a per-check
-  report, and Prometheus `/metrics` on a separate admin port.
+- **Sources and formats** — Level II (`l2`) or Level III (`l3`) data as `png`
+  or `geojson`, chosen per request.
+- **Every WSR-88D site** — all 163, by three-letter code or ICAO identifier.
+- **Holds up under load** — a bounded queue turns overload into `queue_full`,
+  a bounded cache serves repeats, and concurrent misses share one render.
+- **Operations-ready** — `/health`, a per-check `/ready` and Prometheus
+  `/metrics` on a separate admin port; one stable JSON error envelope of six
+  codes; environment-only configuration, checked at startup.
 - **Prewarm** *(optional)* — pre-renders chosen sites when new scans appear.
-- **Environment-only configuration** — validated at startup. A bad value stops
-  the process instead of starting it degraded.
-- **Go client** — the `radarclient` package wraps the same API, with typed
-  options and error values.
+- **Go client** — the `radarclient` package, with typed options and error
+  values.
 - **Small image** — a static binary on distroless, for `linux/amd64` and
   `linux/arm64`.
 
 ## Quick Start
 
 ### Run the Service
-
-The image is not published yet, so build it locally.
 
 **Prerequisites:** Docker or podman, and outbound HTTPS to the public NOAA S3
 buckets. No AWS credentials are needed.

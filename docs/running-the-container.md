@@ -1,11 +1,9 @@
 # Running the radar Container
 
 This task guide builds, runs, configures and operates the radar container
-image. The image is the **Go service** (`cmd/radar`): a static binary on a distroless
-`nonroot` base, serving the same `/v1/scan/{site}` contract and error envelope
-as the Python service it replaces. The Python service remains in `service/`
-until cut-over (the owner's sign-off on the golden PNGs and the performance
-gate); the root `Dockerfile` no longer builds it.
+image. The image is the **Go service** (`cmd/radar`): a static binary on a
+distroless `nonroot` base, serving the `/v1/scan/{site}` contract and its error
+envelope.
 
 ## 0. Prerequisites
 
@@ -148,9 +146,7 @@ curl -s --max-time 120 -D - -o katx.png \
 ```
 
 Expect an `image/png` of about 300 KB, 1000×1238 at the defaults. A cache miss
-took about 1.8 s on the reference scans, against about 17.6 s for the Python
-service; a hit is milliseconds. The Level II **download** stage is still
-slower than Python's, which is part of the pending cut-over decision.
+took about 1.8 s on the reference scans; a hit is milliseconds.
 
 The requested `height` (default 1100) is the map's. The colour bar (0.50 in)
 and footer (0.88 in) are added beneath it, and scale with `RENDER_DPI`.
@@ -219,8 +215,7 @@ replica so siblings absorb traffic, while a restart would destroy every
 in-flight render. **Single-replica deployments set
 `READY_FAIL_ON_QUEUE_FULL=false`**, since there is no sibling to shed to.
 
-Startup is much faster than the Python image (no Py-ART or cartopy imports),
-but the smoke checks and the first S3 checks still take seconds:
+The smoke checks and the first S3 checks take seconds at startup:
 
 ```yaml
 startupProbe:
@@ -286,8 +281,9 @@ task smoke    # build, run the image, check the wire (eight checks), then the ma
 task viewer   # 20 consecutive scans on an OpenStreetMap basemap
 ```
 
-See `tools/viewer/README.md`. `task perf` times the four cache-miss stages for
-the Go service; `task perf:compare` is the cut-over gate against Python.
+See `tools/viewer/README.md`. `task perf` times the four cache-miss stages on
+the pinned scans; `task perf:check` reruns the Go benchmarks and fails on a
+slowdown above 10% against the committed baseline.
 
 ## 7. Tear Down
 

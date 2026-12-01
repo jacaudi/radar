@@ -10,7 +10,7 @@ import (
 )
 
 // The DejaVu faces matplotlib draws with, embedded so the image does not
-// depend on fonts installed where it runs. Their licence is in NOTICE.
+// depend on fonts installed where it runs. Their licence is in .github/licenses/NOTICE.
 //
 //go:embed fonts/DejaVuSans.ttf fonts/DejaVuSans-Bold.ttf
 var fontFS embed.FS

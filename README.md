@@ -123,7 +123,7 @@ One `GET /v1/scan/{site}` takes this path through those components:
 
 - [Py-ART](https://github.com/ARM-DOE/pyart) — the sweep selection, gate-edge
   interpolation, beam model, clutter filtering and NWSRef colour table are
-  ported from it (see `NOTICE`).
+  ported from it (see [NOTICE](.github/licenses/NOTICE)).
 - `jacaudi/dras` and `jacaudi/stormglass` — the two Python sidecars this
   service replaces; the HTTP retry transport is ported from dras.
 - [Huma](https://github.com/danielgtaylor/huma) — the HTTP API framework.
@@ -136,3 +136,9 @@ One `GET /v1/scan/{site}` takes this path through those components:
 ## License
 
 [MIT](LICENSE) © 2026 jacaudi
+
+Third-party notices: [NOTICE](.github/licenses/NOTICE) covers code and data
+radar includes or derives from (Py-ART, Natural Earth, DejaVu), and
+[THIRD_PARTY_LICENSES](.github/licenses/THIRD_PARTY_LICENSES) collects the
+licences of every Go module the binary links. Both ship in the container image
+at `/NOTICE` and `/THIRD_PARTY_LICENSES`.

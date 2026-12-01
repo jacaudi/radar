@@ -22,8 +22,9 @@ task build                # this machine's architecture, tagged radar:dev
 task build:multiarch      # linux/amd64 + linux/arm64
 ```
 
-`task build` first runs `task licenses`, which writes `THIRD_PARTY_LICENSES`
-(copied into the image beside `NOTICE`). The build context is the repository
+`task build` first runs `task licenses`, which writes
+`.github/licenses/THIRD_PARTY_LICENSES` (copied into the image as
+`/THIRD_PARTY_LICENSES`, beside `/NOTICE`). The build context is the repository
 root. The builder stage always runs on the build host and cross-compiles
 (`CGO_ENABLED=0`), so a multi-arch build never emulates the Go toolchain; the
 Go builder image must be 1.26.10 or newer (`GOTOOLCHAIN=local`, so an older one

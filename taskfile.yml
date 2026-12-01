@@ -108,22 +108,23 @@ tasks:
     cmds:
       - |
         set -eu
+        out=.github/licenses/THIRD_PARTY_LICENSES
         main=$(go list -m)
-        : > THIRD_PARTY_LICENSES
+        : > "$out"
         go list -deps -f '{{"{{"}}with .Module{{"}}"}}{{"{{"}}.Path{{"}}"}} {{"{{"}}.Dir{{"}}"}}{{"{{"}}end{{"}}"}}' ./cmd/radar | LC_ALL=C sort -u |
         while read -r path dir; do
           [ "$path" = "$main" ] && continue
           for f in "$dir"/LICENSE* "$dir"/LICENCE* "$dir"/COPYING* "$dir"/NOTICE*; do
             [ -f "$f" ] || continue
-            printf '== %s (%s) ==\n' "$path" "$(basename "$f")" >> THIRD_PARTY_LICENSES
-            cat "$f" >> THIRD_PARTY_LICENSES
-            printf '\n' >> THIRD_PARTY_LICENSES
+            printf '== %s (%s) ==\n' "$path" "$(basename "$f")" >> "$out"
+            cat "$f" >> "$out"
+            printf '\n' >> "$out"
           done
         done
         # The binary also links the Go standard library, under Go's own licence.
-        printf '== Go standard library (LICENSE) ==\n' >> THIRD_PARTY_LICENSES
-        cat "$(go env GOROOT)/LICENSE" >> THIRD_PARTY_LICENSES
-        printf '\n' >> THIRD_PARTY_LICENSES
+        printf '== Go standard library (LICENSE) ==\n' >> "$out"
+        cat "$(go env GOROOT)/LICENSE" >> "$out"
+        printf '\n' >> "$out"
 
   build:
     desc: Build the container image for this machine's architecture

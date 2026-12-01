@@ -87,7 +87,7 @@ task fmt           # py:fmt then go:fmt
 task sync          # py:sync (uv sync) then go:sync (go mod download)
 task build         # container image for this machine's arch (runs `licenses` first)
 task build:multiarch  # linux/amd64 + linux/arm64
-task licenses      # regenerate THIRD_PARTY_LICENSES for the binary's modules
+task licenses      # regenerate .github/licenses/THIRD_PARTY_LICENSES for the binary's modules
 task smoke         # application smoke test — see Testing below
 task viewer        # animated map of N consecutive scans (FRAMES=20), served locally
 task perf          # stage timings, Go (RUNS=10)

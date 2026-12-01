@@ -29,7 +29,7 @@ RUN --mount=type=cache,target=/go/pkg/mod --mount=type=cache,target=/root/.cache
 
 FROM gcr.io/distroless/static-debian13:nonroot
 COPY --from=builder /radar /radar
-COPY NOTICE THIRD_PARTY_LICENSES /
+COPY .github/licenses/NOTICE .github/licenses/THIRD_PARTY_LICENSES /
 
 EXPOSE 8080 9090
 

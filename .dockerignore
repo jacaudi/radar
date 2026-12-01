@@ -5,6 +5,7 @@
 .worktrees/
 .superpowers/
 .github/
+!.github/licenses/
 .claude/
 README.md
 chart/

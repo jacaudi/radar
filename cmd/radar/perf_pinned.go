@@ -12,9 +12,6 @@ import (
 )
 
 const (
-	fileMode = 0o644
-	dirMode  = 0o755
-
 	refsFile = "refs.json"
 	l2File   = "l2.bin"
 	l3File   = "l3.nids"
@@ -73,7 +70,7 @@ type pinnedScan struct {
 func loadPinned(dir string) (l2, l3 pinnedScan, err error) {
 	raw, err := os.ReadFile(filepath.Join(dir, refsFile)) //nolint:gosec // dir is the operator's --dir flag, a developer tool
 	if err != nil {
-		return l2, l3, fmt.Errorf("read pinned refs (run `radar-perf fetch` first): %w", err)
+		return l2, l3, fmt.Errorf("read pinned refs (run `radar perf fetch` first): %w", err)
 	}
 	var doc refsDoc
 	if err := json.Unmarshal(raw, &doc); err != nil {

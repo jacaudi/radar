@@ -26,7 +26,7 @@ import (
 // complete one: the newest is often still arriving.
 const historyDepth = 3
 
-func fetchCommand() *cobra.Command {
+func newPerfFetchCmd() *cobra.Command {
 	var dir string
 	cmd := &cobra.Command{
 		Use:   "fetch",
@@ -34,7 +34,7 @@ func fetchCommand() *cobra.Command {
 		Long: `Download the newest complete KTLX Level II volume and the latest TLX N0B
 product from live storage into the data directory, with refs.json naming them.
 Both sides of the Go-versus-Python comparison then decode and render these bytes.`,
-		Example: "  radar-perf fetch --dir testdata/perf",
+		Example: "  radar perf fetch --dir testdata/perf",
 		Args:    cobra.NoArgs,
 		RunE:    func(cmd *cobra.Command, _ []string) error { return runFetch(cmd.Context(), dir, cmd.OutOrStdout()) },
 	}

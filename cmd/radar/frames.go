@@ -10,22 +10,90 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"time"
 
+	"github.com/spf13/cobra"
+
 	"github.com/jacaudi/radar"
 	"github.com/jacaudi/radar/internal/clutter"
+	"github.com/jacaudi/radar/internal/config"
 	"github.com/jacaudi/radar/internal/render"
+	"github.com/jacaudi/radar/internal/render/geojson"
+	"github.com/jacaudi/radar/internal/s3"
 	"github.com/jacaudi/radar/internal/scan"
+	"github.com/jacaudi/radar/internal/source/level2"
 )
 
 const (
 	geoMediaType = "application/geo+json"
 	timeLayout   = "2006-01-02T15:04:05Z"
-	fileMode     = 0o644
-	dirMode      = 0o755
 	bytesPerMB   = 1e6
+
+	// fetchTimeout bounds one frame fetched from a running service.
+	fetchTimeout = 180 * time.Second
 )
+
+// framesOptions are the frames command's flags.
+type framesOptions struct {
+	site, from, out string
+	frames          int
+}
+
+func newFramesCmd() *cobra.Command {
+	var o framesOptions
+	cmd := &cobra.Command{
+		Use:   "frames",
+		Short: "Build the viewer's frame set: N consecutive scans as GeoJSON plus a manifest",
+		Long: `Build the viewer's frame set: N consecutive scans as GeoJSON plus a frames.json manifest.
+
+Without --from the scans are downloaded and rendered in process, as the radar
+service renders them. With --from one frame is fetched over HTTP from a running
+service, which exercises the wire contract.`,
+		Example: `  radar frames --site KSGF --frames 20
+  radar frames --site KSGF --frames 1 --from http://localhost:8080`,
+		Args: noArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error { return runFrames(cmd, o) },
+	}
+	f := cmd.Flags()
+	f.StringVar(&o.site, "site", "KSGF", "radar site, 3- or 4-letter code")
+	f.IntVar(&o.frames, "frames", 20, "number of consecutive scans to render")
+	f.StringVar(&o.from, "from", "", "fetch one frame from a running service at this base URL")
+	f.StringVar(&o.out, "out", "tools/viewer/frames", "output directory")
+	return cmd
+}
+
+func runFrames(cmd *cobra.Command, o framesOptions) error {
+	ctx, w := cmd.Context(), cmd.OutOrStdout()
+	site, ok := radar.Lookup(o.site)
+	if !ok {
+		return usageError(fmt.Sprintf("unknown site %q", o.site))
+	}
+	if o.from != "" {
+		return fromService(ctx, &http.Client{Timeout: fetchTimeout}, o.from, site, o.out, w)
+	}
+	if o.frames < 1 {
+		return usageError(fmt.Sprintf("--frames must be at least 1, got %d", o.frames))
+	}
+	cfg, err := config.FromValues(os.LookupEnv, runtime.GOMAXPROCS(0))
+	if err != nil {
+		return fmt.Errorf("config: %w", err)
+	}
+	levels := make([]float64, 0, len(cfg.DBZLevelValues()))
+	for _, v := range cfg.DBZLevelValues() {
+		levels = append(levels, float64(v))
+	}
+	l2 := level2.New(s3.New(cfg.S3BucketL2, cfg.AWSRegion))
+	p := localParams{
+		History: l2, Fetch: l2,
+		Render:  geojson.New(levels, cfg.GeoJSONDecimate, cfg.Style.VMin, cfg.Style.VMax),
+		Product: l2.DefaultProduct(), RangeKM: cfg.RangeLimitKM,
+		FloorDBZ: cfg.GeoJSONMinDBZ, MinRHO: cfg.Style.ClutterMinRhoHV,
+		Despeckle: cfg.Style.DespeckleSize, ClutterFilter: cfg.Style.ClutterFilter,
+	}
+	return inProcess(ctx, p, site, o.frames, o.out, w)
+}
 
 // historyLister is the part of a scan source that names recent volumes.
 type historyLister interface {

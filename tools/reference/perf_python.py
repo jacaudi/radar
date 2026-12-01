@@ -1,6 +1,6 @@
 """Time the Python service's four cache-miss stages on the pinned scans.
 
-The counterpart of `radar-perf measure`: it prints the same benchmark lines
+The counterpart of `radar perf measure`: it prints the same benchmark lines
 (`BenchmarkMiss/<source>-<format>/<stage> 1 <ns> ns/op`) for the same four
 source x format pairs, on the same recorded bytes (testdata/perf/), so
 `go tool benchstat` can compare the two files.

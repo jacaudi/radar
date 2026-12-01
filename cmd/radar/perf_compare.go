@@ -24,14 +24,14 @@ const (
 	minCols  = 7
 )
 
-func compareCommand() *cobra.Command {
+func newPerfCompareCmd() *cobra.Command {
 	return &cobra.Command{
 		Use:   "compare",
 		Short: "Read `go tool benchstat -format csv` on stdin; exit 1 when a row is significantly more than 10% slower",
 		Long: `Read the CSV that "go tool benchstat -format csv <baseline> <new>" prints on
 standard input. Exit 1, listing the rows, when any row is more than 10% slower
 with p < 0.05; improvements, insignificant changes and the geomean never fail.`,
-		Example: "  go tool benchstat -format csv baseline.txt new.txt | radar-perf compare",
+		Example: "  go tool benchstat -format csv baseline.txt new.txt | radar perf compare",
 		Args:    cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			bad, err := failures(cmd.InOrStdin())

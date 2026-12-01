@@ -59,6 +59,11 @@ func TestUsageErrorsExit2(t *testing.T) {
 		{"version", "--bogus"},
 		{"version", "extra"},
 		{"healthcheck", "extra"},
+		{"perf", "bogus"},
+		{"perf", "measure", "--runs", "0"},
+		{"perf", "turnover", "--minutes", "0"},
+		{"frames", "--site", "NOPE"},
+		{"frames", "--frames", "0"},
 	} {
 		t.Run(strings.Join(args, "_"), func(t *testing.T) {
 			f := &fakeServe{}
@@ -105,7 +110,8 @@ func TestHelpGroups(t *testing.T) {
 		t.Fatal(err)
 	}
 	groups := map[string][]string{
-		"Service:": {"serve", "healthcheck", "version"},
+		"Service:":         {"serve", "healthcheck", "version"},
+		"Developer tools:": {"perf", "frames"},
 	}
 	for heading, cmds := range groups {
 		body := section(help, heading)
@@ -116,4 +122,24 @@ func TestHelpGroups(t *testing.T) {
 		}
 	}
 
+	for _, tc := range []struct {
+		args []string
+		want []string
+	}{
+		{[]string{"perf"}, []string{"measure", "fetch", "turnover", "compare"}},
+		{[]string{"perf", "--help"}, []string{"measure", "fetch", "turnover", "compare"}},
+		{[]string{"frames", "--help"}, []string{"--site", "--frames", "--from", "--out"}},
+	} {
+		t.Run(strings.Join(tc.args, "_"), func(t *testing.T) {
+			got, err := execute(t, tc.args, nil, (&fakeServe{}).serve)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, w := range tc.want {
+				if !strings.Contains(got, w) {
+					t.Errorf("help does not mention %s:\n%s", w, got)
+				}
+			}
+		})
+	}
 }

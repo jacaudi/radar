@@ -40,7 +40,7 @@ type pair struct {
 	cfg  config.Config
 }
 
-func measureCommand() *cobra.Command {
+func newPerfMeasureCmd() *cobra.Command {
 	var (
 		runs int
 		dir  string
@@ -51,7 +51,7 @@ func measureCommand() *cobra.Command {
 		Long: `Time discovery (live), download (live), decode and render of the pinned scans for
 the four source × format pairs, and print one benchmark line per stage and run.
 tools/reference/perf_python.py prints the same lines for the Python service.`,
-		Example: "  radar-perf measure --runs 10",
+		Example: "  radar perf measure --runs 10",
 		Args:    cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			if runs < 1 {

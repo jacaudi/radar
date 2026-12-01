@@ -24,6 +24,12 @@ const (
 	exitUsage   = 2
 
 	groupService = "service"
+	groupDev     = "dev"
+
+	// fileMode and dirMode are the permissions of what the developer tools
+	// write.
+	fileMode = 0o644
+	dirMode  = 0o755
 )
 
 // usageError is a command line the program does not accept.
@@ -97,8 +103,10 @@ Exit codes: 0 success, 1 failure, 2 usage error.`,
 	root.SetFlagErrorFunc(func(_ *cobra.Command, err error) error { return usageError(err.Error()) })
 	root.AddGroup(
 		&cobra.Group{ID: groupService, Title: "Service:"},
+		&cobra.Group{ID: groupDev, Title: "Developer tools:"},
 	)
 	root.AddCommand(inGroup(groupService, newServeCmd(runServe), newHealthcheckCmd(lookup), newVersionCmd())...)
+	root.AddCommand(inGroup(groupDev, newPerfCmd(), newFramesCmd())...)
 	return root
 }
 

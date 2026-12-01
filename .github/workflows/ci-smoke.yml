@@ -56,7 +56,7 @@ jobs:
           password: ${{ steps.app-token.outputs.token || secrets.GITHUB_TOKEN }}
 
       # Not just Task: smoke:client runs `go test` and smoke:viewer runs
-      # `go run ./cmd/radar-frames`, Node and uv (for `uvx python -m http.server`).
+      # `go run ./cmd/radar frames`, Node and uv (for `uvx python -m http.server`).
       - name: Set up toolchains
         uses: ./.github/actions/setup
         with:

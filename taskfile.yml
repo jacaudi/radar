@@ -246,7 +246,7 @@ tasks:
       - |
         set -e
         echo "== viewer =="
-        go run ./cmd/radar-frames --site {{.SITE}} --frames 1 --from http://localhost:{{.PORT}} --out {{.VIEWER_DIR}}/frames
+        go run ./cmd/radar frames --site {{.SITE}} --frames 1 --from http://localhost:{{.PORT}} --out {{.VIEWER_DIR}}/frames
       - |
         set -e
         cd {{.VIEWER_DIR}}
@@ -260,7 +260,7 @@ tasks:
     vars:
       RUNS: '{{.RUNS | default "10"}}'
     cmds:
-      - go run ./cmd/radar-perf measure --runs {{.RUNS}}
+      - go run ./cmd/radar perf measure --runs {{.RUNS}}
 
   perf:python:
     desc: The same stage timings for the Python service (the cut-over comparison's other side)
@@ -294,7 +294,7 @@ tasks:
         set -eu -o pipefail
         base="testdata/perf/baseline-$(uname -m).txt"
         if [ -f "$base" ]; then
-          go tool benchstat -format csv "$base" /mnt/scratch/radar-perf/new.txt | go run ./cmd/radar-perf compare
+          go tool benchstat -format csv "$base" /mnt/scratch/radar-perf/new.txt | go run ./cmd/radar perf compare
         else
           echo "no baseline for $(uname -m)"
         fi
@@ -304,7 +304,7 @@ tasks:
     vars:
       FRAMES: '{{.FRAMES | default "20"}}'
     cmds:
-      - go run ./cmd/radar-frames --site {{.SITE}} --frames {{.FRAMES}} --out {{.VIEWER_DIR}}/frames
+      - go run ./cmd/radar frames --site {{.SITE}} --frames {{.FRAMES}} --out {{.VIEWER_DIR}}/frames
       - cd {{.VIEWER_DIR}} && (uvx python -m http.server {{.VIEWER_PORT}} --bind 127.0.0.1 >/dev/null 2>&1 &)
       - sleep 1
       - echo "viewer -> http://127.0.0.1:{{.VIEWER_PORT}}/"

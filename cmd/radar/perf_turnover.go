@@ -31,7 +31,7 @@ const (
 	defaultTargets = "KATX:l2:png,TLX:l3:geojson"
 )
 
-func turnoverCommand() *cobra.Command {
+func newPerfTurnoverCmd() *cobra.Command {
 	var (
 		minutes int
 		targets string
@@ -42,7 +42,7 @@ func turnoverCommand() *cobra.Command {
 		Long: `Run the service's pipeline and pre-render poller in process against live
 storage, and print the payload cache's bytes, entries and evictions once a
 minute, plus how many renders the poller published.`,
-		Example: "  radar-perf turnover --minutes 10 --targets KATX:l2:png,TLX:l3:geojson",
+		Example: "  radar perf turnover --minutes 10 --targets KATX:l2:png,TLX:l3:geojson",
 		Args:    cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			if minutes < 1 {

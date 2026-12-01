@@ -1,10 +1,13 @@
-// Package radar embeds the WSR-88D site table and exposes lookups over it.
-//
-// The embed lives here, at the repository root, for two reasons that are not
-// independent. sites.json must stay at the root because
-// service/pyproject.toml:37-38 force-includes it from there into the Python
-// wheel; and //go:embed cannot reach a parent directory ("Patterns may not
-// contain '.' or '..'"), so a radarclient/ package cannot embed it. package
-// radarclient in radarclient/ imports this package and re-exports NearestSite
-// and IsValidSite, so a consumer still imports exactly one package.
+// Package radar is the table of the 163 NEXRAD WSR-88D sites, embedded in
+// the binary. A site identifier is accepted in either form, the 3-char code
+// ("TLX") or the 4-char ICAO ("KTLX"), case-insensitively: Lookup resolves
+// one to its Site, IsValidSite checks one, and NormalizeSite canonicalizes
+// one. NearestSite finds the site closest to a point. Package radarclient
+// re-exports NearestSite, IsValidSite and NormalizeSite, so a client
+// consumer imports only that package.
 package radar
+
+// The package sits at the repository root because sites.json does: the
+// legacy Python service's wheel includes it from there (until cut-over), and
+// //go:embed cannot reach a parent directory, so a package in a
+// subdirectory could not embed it.

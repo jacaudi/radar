@@ -1,0 +1,257 @@
+package server
+
+import (
+	"context"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"math"
+	"net/http"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/danielgtaylor/huma/v2"
+
+	"github.com/jacaudi/radar/internal/pipeline"
+	"github.com/jacaudi/radar/internal/scan"
+)
+
+// numericParams are the query parameters that parse as numbers.
+func numericParams() []string {
+	return []string{"width", "height", "range_km", "center_lat", "center_lon", "min_dbz"}
+}
+
+// pngOnlyParams are the query parameters that only mean something for the PNG
+// renderer. Presence in the raw query string, not value, makes them supplied
+// (app.py:40-42).
+func pngOnlyParams() []string {
+	return []string{"width", "height", "range_km", "center_lat", "center_lon", "view"}
+}
+
+// scanInput is GET /v1/scan/{site}. The tags carry the bounds and defaults of
+// app.py:181-201; the defaults equal scan.DefaultRenderOptions, which a test
+// pins. source, format and encoding are checked in the handler so their
+// failures keep the order of app.py:202-211.
+type scanInput struct {
+	Site      string  `path:"site" doc:"A radar site: 3-letter code or ICAO identifier, any case, surrounding space ignored"`
+	Source    string  `query:"source" default:"l2" doc:"Data source: l2 (Level II) or l3 (Level III)"`
+	Product   string  `query:"product" maxLength:"32" doc:"Product; the source's default when omitted"`
+	Format    string  `query:"format" default:"png" doc:"Output format: png or geojson"`
+	Encoding  string  `query:"encoding" default:"raw" doc:"raw returns the payload under its own media type; base64 wraps payload and metadata in JSON"`
+	Width     int     `query:"width" default:"1000" minimum:"200" maximum:"4000" doc:"PNG width in pixels"`
+	Height    int     `query:"height" default:"1100" minimum:"200" maximum:"4000" doc:"PNG height in pixels"`
+	RangeKM   float64 `query:"range_km" default:"150" minimum:"10" maximum:"460" doc:"PNG range in kilometres"`
+	CenterLat float64 `query:"center_lat" minimum:"-90" maximum:"90" doc:"PNG view centre latitude; any point on Earth, but views outside the basemap coverage boxes render without basemap layers"`
+	CenterLon float64 `query:"center_lon" minimum:"-180" maximum:"180" doc:"PNG view centre longitude; see center_lat"`
+	View      string  `query:"view" maxLength:"32" doc:"A named PNG view, such as metro"`
+	MinDBZ    float64 `query:"min_dbz" minimum:"-32" maximum:"95" doc:"GeoJSON reflectivity floor in dBZ"`
+
+	// present is the set of query keys the caller sent; see Resolve.
+	present map[string]bool
+	raw     map[string]string
+}
+
+// Resolve records which query keys the caller sent and what they sent. Huma
+// fills every unsupplied parameter with its default (or zero) and treats an
+// empty value as unsupplied, so only the raw query can tell ?width=1000 from
+// nothing (app.py:213-218) and ?width= from nothing (a failed int parse in
+// app.py). The optional floats center_lat, center_lon and min_dbz use it for
+// "not supplied" too: Huma has no optional-parameter type without reflect,
+// which library code may not import.
+func (in *scanInput) Resolve(ctx huma.Context) []error {
+	u := ctx.URL()
+	q := u.Query()
+	in.present = make(map[string]bool, len(q))
+	in.raw = make(map[string]string, len(q))
+	for k, v := range q {
+		in.present[k], in.raw[k] = true, v[0]
+	}
+	var errs []error
+	for _, k := range numericParams() {
+		if in.present[k] && in.raw[k] == "" {
+			errs = append(errs, &huma.ErrorDetail{Location: "query." + k, Message: "expected number"})
+		}
+	}
+	// Huma parses floats with strconv.ParseFloat, which accepts NaN and hex
+	// floats, and its bound check is false for NaN; FastAPI rejects both.
+	for _, k := range floatParams() {
+		if in.present[k] && in.raw[k] != "" && !finiteDecimal(in.raw[k]) {
+			errs = append(errs, &huma.ErrorDetail{Location: "query." + k, Message: "expected a finite number"})
+		}
+	}
+	return errs
+}
+
+// floatParams are the query parameters Huma parses as floats.
+func floatParams() []string { return []string{"range_km", "center_lat", "center_lon", "min_dbz"} }
+
+// finiteDecimal reports whether v is a finite decimal literal. A value that
+// does not parse at all passes: Huma reports it.
+func finiteDecimal(v string) bool {
+	if strings.ContainsAny(v, "xXpP") {
+		return false
+	}
+	f, err := strconv.ParseFloat(v, 64)
+	return err != nil || !math.IsNaN(f) && !math.IsInf(f, 0)
+}
+
+// choice is the value of an enumerated parameter: what the caller sent, even
+// when that is empty, else Huma's default.
+func (in *scanInput) choice(name, dflt string) string {
+	if in.present[name] {
+		return in.raw[name]
+	}
+	return dflt
+}
+
+// supplied lists the PNG-only parameters the caller sent.
+func (in *scanInput) supplied() []string {
+	var out []string
+	for _, k := range pngOnlyParams() {
+		if in.present[k] {
+			out = append(out, k)
+		}
+	}
+	return out
+}
+
+// optional is v when the caller sent the parameter and nil otherwise.
+func (in *scanInput) optional(name string, v float64) *float64 {
+	if !in.present[name] {
+		return nil
+	}
+	return &v
+}
+
+// scanOutput is the raw encoding: the payload bytes under their own media
+// type, with the metadata in a header (app.py:277-281). The base64 encoding
+// uses the same shape with an application/json body.
+type scanOutput struct {
+	ContentType string `header:"Content-Type"`
+	Metadata    string `header:"X-Radar-Metadata"`
+	Body        []byte
+}
+
+// base64Body is the base64 encoding's JSON body; the members keep this order
+// (app.py:269-274).
+type base64Body struct {
+	Data     string        `json:"data"`
+	Metadata scan.Metadata `json:"metadata"`
+}
+
+// encoding is the query parameter's two values.
+type encoding int
+
+const (
+	encodingRaw encoding = iota
+	encodingBase64
+)
+
+func (e encoding) String() string {
+	if e == encodingBase64 {
+		return "base64"
+	}
+	return "raw"
+}
+
+func parseEncoding(v string) (encoding, bool) {
+	switch v {
+	case "raw":
+		return encodingRaw, true
+	case "base64":
+		return encodingBase64, true
+	}
+	return 0, false
+}
+
+func (s *service) registerScan(api huma.API) {
+	huma.Register(api, huma.Operation{
+		OperationID: "getScan",
+		Method:      http.MethodGet,
+		Path:        "/v1/scan/{site}",
+		Summary:     "The latest scan of a radar site",
+		Description: "Renders the site's most recent scan as a PNG image or as GeoJSON isobands. " +
+			"The metadata envelope travels in the X-Radar-Metadata header; with encoding=base64 it " +
+			"is also the metadata member of a JSON body.",
+		Responses: map[string]*huma.Response{
+			"200": {
+				Description: "The rendered scan",
+				Headers:     map[string]*huma.Param{"X-Radar-Metadata": {Description: "The metadata envelope as one line of JSON", Schema: &huma.Schema{Type: "string"}}},
+				Content: map[string]*huma.MediaType{
+					"image/png":            {Schema: &huma.Schema{Type: "string", Format: "binary"}},
+					"application/geo+json": {Schema: &huma.Schema{Type: "string", Format: "binary"}},
+					"application/json":     {Schema: &huma.Schema{Type: "object", Description: "encoding=base64: {data, metadata}"}},
+				},
+			},
+		},
+	}, s.scan)
+}
+
+// scan is GET /v1/scan/{site}.
+func (s *service) scan(ctx context.Context, in *scanInput) (*scanOutput, error) {
+	source, format := in.choice("source", in.Source), in.choice("format", in.Format)
+	enc, ok := parseEncoding(in.choice("encoding", in.Encoding))
+	if !ok {
+		return nil, newAPIError(scan.Unsupported, "encoding must be raw or base64")
+	}
+	if !slices.Contains(pipeline.SourceNames(), source) {
+		return nil, newAPIError(scan.Unsupported, fmt.Sprintf("source must be one of %v", pipeline.SourceNames()))
+	}
+	if formats := s.p.Formats(); !slices.Contains(formats, format) {
+		return nil, newAPIError(scan.Unsupported, fmt.Sprintf("format must be one of %v", formats))
+	}
+
+	ctx, cancel := context.WithTimeout(ctx, s.st.deadline)
+	defer cancel()
+	started := time.Now()
+	res, err := s.p.Serve(ctx, pipeline.Request{
+		Site: in.Site, Source: source, Product: in.Product, Format: format,
+		Opts: scan.RenderOptions{
+			Width: in.Width, Height: in.Height, RangeKM: in.RangeKM,
+			CenterLat: in.optional("center_lat", in.CenterLat), CenterLon: in.optional("center_lon", in.CenterLon), View: in.View,
+		},
+		SuppliedPNGParams: in.supplied(),
+		MinDBZ:            in.optional("min_dbz", in.MinDBZ),
+	})
+	if err != nil {
+		return nil, s.fail(ctx, source, format, err)
+	}
+
+	// The header and the body are built before the request is counted ok: a
+	// metadata that cannot be encoded is a failed request, not a served one.
+	header, err := res.Metadata.Header()
+	if err != nil {
+		return nil, s.fail(ctx, source, format, err)
+	}
+	out := &scanOutput{ContentType: res.MediaType, Metadata: header, Body: res.Payload}
+	if enc == encodingBase64 {
+		body, err := json.Marshal(base64Body{Data: base64.StdEncoding.EncodeToString(res.Payload), Metadata: res.Metadata})
+		if err != nil {
+			return nil, s.fail(ctx, source, format, fmt.Errorf("server: encode base64 body: %w", err))
+		}
+		out.ContentType, out.Body = "application/json", body
+	}
+	s.m.Request(source, format, "ok")                       //nolint:contextcheck // metrics.Instruments records under its own background context
+	s.m.RenderDuration(source, format, time.Since(started)) //nolint:contextcheck // as above
+	return out, nil
+}
+
+// fail counts the request under its error code and maps err to the envelope.
+// The code is the outcome label: there is no separate S3 counter, because an
+// S3 failure and an oversized payload are both internal (app.py:242-252). An
+// internal outcome goes to the error hook with its cause.
+func (s *service) fail(ctx context.Context, source, format string, err error) error {
+	e := classify(err)
+	s.m.Request(source, format, string(e.Code)) //nolint:contextcheck // metrics.Instruments records under its own background context
+	// A client that hung up is counted but not reported: it is not a failure of
+	// the service. A deadline is, so only the request context's own Canceled
+	// is skipped.
+	disconnected := errors.Is(err, context.Canceled) && errors.Is(ctx.Err(), context.Canceled)
+	if e.Code == scan.Internal && !disconnected {
+		s.reportInternal(ctx, err)
+	}
+	return e
+}

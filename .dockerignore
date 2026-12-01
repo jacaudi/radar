@@ -1,33 +1,21 @@
-# The build context is the REPO ROOT, not service/ -- pyproject.toml
-# force-includes ../sites.json into the wheel, so the context has to span both.
-# Everything below is either regenerated in the image or irrelevant to it.
+# The build context is the repository root. Everything below is irrelevant to
+# the Go image.
 .git/
 .gitignore
 .worktrees/
 .superpowers/
+.github/
+!.github/licenses/
+.claude/
+README.md
+chart/
 docs/
-**/.venv/
-**/__pycache__/
-**/*.py[cod]
-**/.pytest_cache/
-**/.ruff_cache/
-**/.mypy_cache/
-**/*.egg-info/
-**/dist/
-**/build/
-service/tests/
+service/
+tools/
+testdata/
+bin/
 Dockerfile
 .dockerignore
-# The Go client module. The build context is the repository root and none of
-# this belongs in the Python image. sites.json is NOT excluded — the wheel
-# force-includes it.
-go.mod
-go.sum
-*.go
-radarclient/
-internal/
 .golangci.yml
-.custom-gcl.yml
 .taskfiles/
 .task/
-bin/

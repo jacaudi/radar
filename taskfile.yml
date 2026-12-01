@@ -3,13 +3,23 @@ version: "3"
 vars:
   SERVICE_DIR: service
   VIEWER_DIR: tools/viewer
-  IMAGE: radar:dev
+  # IMAGE from the environment (CI passes the pushed, digest-pinned image) is
+  # used as is and `task smoke` skips the build; unset, it builds radar:dev.
+  IMAGE: '{{.IMAGE | default "radar:dev"}}'
   CONTAINER: radar-smoke
-  PORT: "8080"
-  VIEWER_PORT: "8931"
-  SITE: KSGF
+  # Each is overridable from the environment or the command line:
+  #   task smoke CONTAINER_CLI=podman BUILD_FLAGS="--format docker"
+  # (podman drops HEALTHCHECK from OCI-format images; the pod passes docker).
+  CONTAINER_CLI: '{{.CONTAINER_CLI | default "docker"}}'
+  BUILD_FLAGS: '{{.BUILD_FLAGS | default ""}}'
+  SMOKE_VIEWER: '{{.SMOKE_VIEWER | default "true"}}'
+  PORT: '{{.PORT | default "8080"}}'
+  VIEWER_PORT: '{{.VIEWER_PORT | default "8931"}}'
+  SITE: '{{.SITE | default "KSGF"}}'
 
 includes:
+  repo:
+    taskfile: .taskfiles/repo.yml
   go:
     taskfile: .taskfiles/go.yml
 
@@ -22,8 +32,10 @@ tasks:
   ci:
     desc: Everything CI runs, both languages. Run this before merging.
     cmds:
+      - task: repo:ci
       - task: py:lint
       - task: py:test
+      - task: py:fixtures
       - task: go:ci
 
   test:
@@ -37,6 +49,14 @@ tasks:
     dir: "{{.SERVICE_DIR}}"
     cmds:
       - uv run pytest -v
+
+  py:fixtures:
+    desc: Fail if a fixture copied into testdata/ differs from its Python original (goes with service/ at cut-over)
+    cmds:
+      - cmp testdata/fixtures/KATX_test.ar2v.gz {{.SERVICE_DIR}}/tests/fixtures/KATX_test.ar2v.gz
+      - cmp testdata/fixtures/smoke_l2.bin {{.SERVICE_DIR}}/src/radar_service/fixtures/smoke_l2.bin
+      - cmp testdata/fixtures/smoke_l3.nids {{.SERVICE_DIR}}/src/radar_service/fixtures/smoke_l3.nids
+      - cmp testdata/fixtures/metadata_envelope.json {{.SERVICE_DIR}}/tests/fixtures/metadata_envelope.json
 
   lint:
     desc: Lint and type-check both languages
@@ -83,16 +103,59 @@ tasks:
     cmds:
       - uv sync
 
-  build:
-    desc: Build the container image
+  licenses:
+    desc: Collect the licence and notice files of every module the radar binary links, and Go's own
     cmds:
-      # linux/amd64: arm-pyart ships no aarch64 wheel. See the Dockerfile.
-      - docker build --platform linux/amd64 -t {{.IMAGE}} .
+      - |
+        set -eu
+        out=.github/licenses/THIRD_PARTY_LICENSES
+        main=$(go list -m)
+        : > "$out"
+        go list -deps -f '{{"{{"}}with .Module{{"}}"}}{{"{{"}}.Path{{"}}"}} {{"{{"}}.Dir{{"}}"}}{{"{{"}}end{{"}}"}}' ./cmd/radar | LC_ALL=C sort -u |
+        while read -r path dir; do
+          [ "$path" = "$main" ] && continue
+          for f in "$dir"/LICENSE* "$dir"/LICENCE* "$dir"/COPYING* "$dir"/NOTICE*; do
+            [ -f "$f" ] || continue
+            printf '== %s (%s) ==\n' "$path" "$(basename "$f")" >> "$out"
+            cat "$f" >> "$out"
+            printf '\n' >> "$out"
+          done
+        done
+        # The binary also links the Go standard library, under Go's own licence.
+        printf '== Go standard library (LICENSE) ==\n' >> "$out"
+        cat "$(go env GOROOT)/LICENSE" >> "$out"
+        printf '\n' >> "$out"
+
+  build:
+    desc: Build the container image for this machine's architecture
+    vars:
+      GIT_COMMIT: {sh: git rev-parse HEAD}
+      BUILD_DATE: {sh: date -u +%Y-%m-%dT%H:%M:%SZ}
+    cmds:
+      - task: licenses
+      - "{{.CONTAINER_CLI}} build {{.BUILD_FLAGS}} --build-arg COMMIT={{.GIT_COMMIT}} --build-arg DATE={{.BUILD_DATE}} -t {{.IMAGE}} ."
+
+  build:multiarch:
+    desc: >-
+      Build the container image for linux/amd64 and linux/arm64. With docker the
+      result is tagged IMAGE (a buildx builder is needed to push or load a
+      manifest list, e.g. BUILD_FLAGS="--push"); with podman it is the manifest
+      list IMAGE (`task build:multiarch CONTAINER_CLI=podman BUILD_FLAGS="--format docker"`),
+      pushed afterwards with `podman manifest push`.
+    vars:
+      GIT_COMMIT: {sh: git rev-parse HEAD}
+      BUILD_DATE: {sh: date -u +%Y-%m-%dT%H:%M:%SZ}
+      TARGET_FLAG: '{{if eq .CONTAINER_CLI "podman"}}--manifest{{else}}-t{{end}}'
+    cmds:
+      - task: licenses
+      - "{{.CONTAINER_CLI}} build {{.BUILD_FLAGS}} --platform linux/amd64,linux/arm64 --build-arg COMMIT={{.GIT_COMMIT}} --build-arg DATE={{.BUILD_DATE}} {{.TARGET_FLAG}} {{.IMAGE}} ."
 
   smoke:
     desc: Application smoke test — real data through the container, onto a map
-    deps: [build]
     cmds:
+      - task: build
+        # A prebuilt image (IMAGE set in the environment) is tested as is.
+        if: '[ -z "${IMAGE:-}" ]'
       - defer: { task: smoke:down }
       - task: smoke:up
       # Eight wire-level checks, then the Go client against the same
@@ -100,24 +163,26 @@ tasks:
       # that is valid and still renders to a blank map.
       - task: smoke:wire
       - task: smoke:client
+      # SMOKE_VIEWER=false skips it (the pod has no browser).
       - task: smoke:viewer
+        if: '[ "{{.SMOKE_VIEWER}}" != "false" ]'
 
   smoke:up:
     internal: true
     cmds:
-      - docker rm -f {{.CONTAINER}} 2>/dev/null || true
-      - docker run -d --name {{.CONTAINER}} --platform linux/amd64 -p {{.PORT}}:8080 --stop-timeout 60 {{.IMAGE}}
+      - "{{.CONTAINER_CLI}} rm -f {{.CONTAINER}} 2>/dev/null || true"
+      - "{{.CONTAINER_CLI}} run -d --name {{.CONTAINER}} -p {{.PORT}}:8080 -p 9090:9090 --stop-timeout 60 {{.IMAGE}}"
       - |
         for i in $(seq 1 30); do
           curl -sf http://localhost:{{.PORT}}/health >/dev/null && exit 0
           sleep 1
         done
-        echo "service never became healthy"; docker logs {{.CONTAINER}}; exit 1
+        echo "service never became healthy"; {{.CONTAINER_CLI}} logs {{.CONTAINER}}; exit 1
 
   smoke:down:
     internal: true
     cmds:
-      - docker rm -f {{.CONTAINER}} >/dev/null 2>&1 || true
+      - "{{.CONTAINER_CLI}} rm -f {{.CONTAINER}} >/dev/null 2>&1 || true"
       - pkill -f "http.server {{.VIEWER_PORT}}" >/dev/null 2>&1 || true
 
   smoke:wire:
@@ -140,11 +205,11 @@ tasks:
         curl -sf http://localhost:{{.PORT}}/ready | grep -q '"name":"smoke_decode_l2"' \
           || { echo "  FAIL /ready does not enumerate smoke_decode_l2"; exit 1; }
         echo "  ok  /ready enumerates its dependencies"
-        curl -sf http://localhost:{{.PORT}}/metrics | grep -q 'radar_dependency_up' \
+        curl -sf http://localhost:9090/metrics | grep -q 'radar_dependency_up' \
           || { echo "  FAIL /metrics does not export radar_dependency_up"; exit 1; }
         echo "  ok  /metrics exports dependency gauges"
         curl -sf --max-time 180 -o /tmp/smoke.png "http://localhost:{{.PORT}}/v1/scan/{{.SITE}}?source=l2&format=png"
-        file /tmp/smoke.png | grep -q 'PNG image data' \
+        [ "$(head -c 4 /tmp/smoke.png | tail -c 3)" = "PNG" ] \
           || { echo "  FAIL real PNG"; exit 1; }
         echo "  ok  real PNG -- now LOOK at /tmp/smoke.png; a valid PNG can still be a broken render"
         curl -s "http://localhost:{{.PORT}}/v1/scan/ZZZ" | grep -q '"error":"unknown_site"' \
@@ -154,7 +219,7 @@ tasks:
           || { echo "  FAIL min_dbz rejected on png"; exit 1; }
         echo "  ok  min_dbz rejected on png"
         # A bad env value must stop the container starting, not degrade it.
-        docker run --rm --platform linux/amd64 -e PORT=notanumber {{.IMAGE}} >/dev/null 2>&1 \
+        {{.CONTAINER_CLI}} run --rm -e PORT=notanumber {{.IMAGE}} >/dev/null 2>&1 \
           && { echo "  FAIL bad config started"; exit 1; } \
           || echo "  ok  bad config exits non-zero"
 
@@ -182,8 +247,7 @@ tasks:
       - |
         set -e
         echo "== viewer =="
-        cd {{.VIEWER_DIR}} && uv run --project ../../{{.SERVICE_DIR}} python frames.py \
-          --site {{.SITE}} --frames 1 --from http://localhost:{{.PORT}}
+        go run ./cmd/radar frames --site {{.SITE}} --frames 1 --from http://localhost:{{.PORT}} --out {{.VIEWER_DIR}}/frames
       - |
         set -e
         cd {{.VIEWER_DIR}}
@@ -192,13 +256,56 @@ tasks:
         sleep 2
         node smoke.mjs http://127.0.0.1:{{.VIEWER_PORT}}/ viewer-smoke.png
 
+  perf:
+    desc: Time the four cache-miss stages of every source x format pair (Go), on the pinned scans
+    vars:
+      RUNS: '{{.RUNS | default "10"}}'
+    cmds:
+      - go run ./cmd/radar perf measure --runs {{.RUNS}}
+
+  perf:python:
+    desc: The same stage timings for the Python service (the cut-over comparison's other side)
+    dir: "{{.SERVICE_DIR}}"
+    vars:
+      RUNS: '{{.RUNS | default "10"}}'
+    cmds:
+      - UV_PYTHON=3.12 UV_PYTHON_INSTALL_DIR=$HOME/.local/share/uv/python uv run --frozen python -I ../tools/reference/perf_python.py --runs {{.RUNS}}
+
+  perf:compare:
+    desc: Cut-over gate (design 2 goal 2) - Python and Go interleaved, 5 x 5 runs each, then benchstat (40-70 minutes)
+    cmds:
+      - mkdir -p /mnt/scratch/radar-perf
+      - ": > /mnt/scratch/radar-perf/py.txt"
+      - ": > /mnt/scratch/radar-perf/go.txt"
+      - |
+        set -eu
+        for i in 1 2 3 4 5; do
+          echo "== round $i of 5 =="
+          task --silent perf:python RUNS=5 >> /mnt/scratch/radar-perf/py.txt
+          task --silent perf RUNS=5 >> /mnt/scratch/radar-perf/go.txt
+        done
+      - go tool benchstat /mnt/scratch/radar-perf/py.txt /mnt/scratch/radar-perf/go.txt
+
+  perf:check:
+    desc: Rerun the Go benchmarks and fail on a significant slowdown above 10% against the committed baseline of this architecture
+    cmds:
+      - mkdir -p /mnt/scratch/radar-perf
+      - go test -p 1 -run XXX -bench . -benchmem -count 10 ./internal/... > /mnt/scratch/radar-perf/new.txt
+      - |
+        set -eu -o pipefail
+        base="testdata/perf/baseline-$(uname -m).txt"
+        if [ -f "$base" ]; then
+          go tool benchstat -format csv "$base" /mnt/scratch/radar-perf/new.txt | go run ./cmd/radar perf compare
+        else
+          echo "no baseline for $(uname -m)"
+        fi
+
   viewer:
     desc: Render N consecutive scans and open the animated viewer locally
     vars:
       FRAMES: '{{.FRAMES | default "20"}}'
-    dir: "{{.VIEWER_DIR}}"
     cmds:
-      - uv run --project ../../{{.SERVICE_DIR}} python frames.py --site {{.SITE}} --frames {{.FRAMES}}
-      - (uvx python -m http.server {{.VIEWER_PORT}} --bind 127.0.0.1 >/dev/null 2>&1 &)
+      - go run ./cmd/radar frames --site {{.SITE}} --frames {{.FRAMES}} --out {{.VIEWER_DIR}}/frames
+      - cd {{.VIEWER_DIR}} && (uvx python -m http.server {{.VIEWER_PORT}} --bind 127.0.0.1 >/dev/null 2>&1 &)
       - sleep 1
       - echo "viewer -> http://127.0.0.1:{{.VIEWER_PORT}}/"

@@ -1,359 +1,301 @@
-# Running the radar container locally
+# Running the radar Container
 
-Verified on 2026-09-20 against the live NOAA buckets, image `radar:dev` (1.28 GB).
+This task guide builds, runs, configures and operates the radar container
+image. The image is the **Go service** (`cmd/radar`): a static binary on a
+distroless `nonroot` base, serving the `/v1/scan/{site}` contract and its error
+envelope.
 
 ## 0. Prerequisites
 
-The image targets **linux/amd64**: `arm-pyart==2.2.5` ships a `manylinux_x86_64`
-wheel and no `linux/aarch64` one, so an arm64 build falls back to compiling a
-67 MB sdist. On Apple Silicon, run the containers under Rosetta rather than
-QEMU:
-
-```bash
-colima start --vm-type vz --vz-rosetta --cpu 6 --memory 10 --disk 60
-```
-
-Memory matters: the service logs its own worst case at startup — 256 MB of
-cache plus 250 MB per render worker, ~1.25 GB at the defaults. Size any
-container limit above the number it prints.
-
-No AWS credentials are needed. `level2.py` and `level3.py` both use
-`signature_version=UNSIGNED` against the public NOAA buckets.
+- Docker or podman. No AWS credentials: both NOAA buckets are read unsigned.
+- Memory: the service logs its worst case at startup, as
+  `worst_case_resident_mb` — `CACHE_MAX_BYTES` plus 250 MB per render worker.
+  Size the container limit above it. In a container the Go runtime also sets
+  `GOMEMLIMIT` to 85% of the cgroup limit.
+- No emulation is needed on Apple Silicon: the image is native on
+  **linux/amd64** and **linux/arm64**.
 
 ## 1. Build
 
 ```bash
-docker build --platform linux/amd64 -t radar:dev .
+task build                # this machine's architecture, tagged radar:dev
+task build:multiarch      # linux/amd64 + linux/arm64
 ```
 
-Roughly 60 seconds cold. The build context is the **repo root**, not
-`service/` — `service/pyproject.toml` force-includes `../sites.json` into the
-wheel, so the site table has to be inside the context.
+`task build` first runs `task licenses`, which writes
+`.github/licenses/THIRD_PARTY_LICENSES` (copied into the image as
+`/THIRD_PARTY_LICENSES`, beside `/NOTICE`). The build context is the repository
+root. The builder stage always runs on the build host and cross-compiles
+(`CGO_ENABLED=0`), so a multi-arch build never emulates the Go toolchain; the
+Go builder image must be 1.26.10 or newer (`GOTOOLCHAIN=local`, so an older one
+fails rather than downloading a toolchain).
 
-The build warms cartopy's Natural Earth cache and matplotlib's font list, then
-re-reads the cartopy cache as two different uids. A cache that is present but
-unreadable fails the build here instead of surfacing as a slow first render in
-production.
+Overrides: `CONTAINER_CLI=podman`, `BUILD_FLAGS=…`, `IMAGE=…`. With docker,
+`task build:multiarch` needs a buildx builder to push or load the manifest list
+(`BUILD_FLAGS="--push"`). With podman it builds the manifest list `IMAGE`
+(`task build:multiarch CONTAINER_CLI=podman BUILD_FLAGS="--format docker"`;
+podman drops `HEALTHCHECK` from OCI-format images), pushed afterwards with
+`podman manifest push`.
+
+Version, commit and build date are stamped in at build time
+(`VERSION`, `COMMIT`, `DATE` build
+args; the `task` targets pass the commit and date).
 
 ## 2. Run
 
 ```bash
-docker run -d --name radar-dev --platform linux/amd64 \
-  -p 8080:8080 --stop-timeout 60 \
+docker run -d --name radar-dev \
+  -p 8080:8080 -p 9090:9090 --stop-timeout 60 \
   -e READY_FAIL_ON_QUEUE_FULL=false `# single-replica: no sibling to shed to` \
   radar:dev
 ```
 
-`--stop-timeout 60` is not decoration. There is no lifespan handler in M1, and
-a full queue (12 admitted, 4 workers, 10–16 s each) needs ~48 s to drain —
-against Docker's and Kubernetes' 30 s default, SIGKILL can still cut renders
-short. The same applies to `terminationGracePeriodSeconds` when this goes to a
-cluster.
+| Port | Serves |
+|---|---|
+| 8080 (`PORT`) | the API: `/v1/scan/{site}`, `/health`, `/ready`, `/openapi.json`, `/docs` |
+| 9090 (`ADMIN_PORT`) | `/metrics` only |
 
-## 3. Exercise it with curl
+**`/metrics` is on the admin port, not 8080.** Publish 9090 only to your
+scraper, and keep it off any ingress.
 
-**Health** — touches no dependency, answers in milliseconds:
+On `SIGTERM` the service marks itself not ready, waits `SHUTDOWN_DRAIN_SECONDS`
+for the endpoint to be withdrawn, then stops accepting requests and lets
+in-flight renders finish for up to `SHUTDOWN_TIMEOUT_SECONDS`. Keep the
+orchestrator's grace period (`--stop-timeout`, `terminationGracePeriodSeconds`)
+above their sum (25 s at the defaults); 60 s leaves headroom.
+
+The image has no shell and no curl. Logs are JSON on stdout, at `LOG_LEVEL`.
+
+## 3. Configuration
+
+Configuration is **environment-only**. Every variable below is optional; the
+defaults are declared once in `internal/config`. A variable that is set but
+**blank** is refused at startup, as is any invalid value or out-of-range
+number: the process logs the reason and exits non-zero rather than starting
+degraded.
+
+```bash
+docker run --rm -e PORT=notanumber radar:dev; echo "exit=$?"     # exit=1
+docker run --rm -e CACHE_MAX_BYTES= radar:dev; echo "exit=$?"    # exit=1 (set but empty)
+```
+
+### Server and Data
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `PORT` | `8080` | API port |
+| `ADMIN_PORT` | `9090` | `/metrics` port |
+| `LOG_LEVEL` | `INFO` | `DEBUG`, `INFO`, `WARNING`, `ERROR`, `CRITICAL` |
+| `S3_BUCKET_L2` | `unidata-nexrad-level2-chunks` | Level II bucket |
+| `S3_BUCKET_L3` | `unidata-nexrad-level3` | Level III bucket |
+| `AWS_REGION` | `us-east-1` | bucket region |
+| `DISCOVERY_TTL_SECONDS` | `30` | how long a discovered latest scan is reused |
+| `MAX_PAYLOAD_BYTES` | `67108864` | largest response payload |
+| `CACHE_MAX_BYTES` | `268435456` | payload cache size |
+| `CACHE_MAX_ENTRIES` | `256` | payload cache entries |
+| `RANGE_LIMIT_KM` | `230` | range clip, 10–460 |
+
+### Rendering and Queue
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `RENDER_WORKERS` | `min(4, CPUs)`, at least 1 | concurrent renders; no upper limit when set |
+| `RENDER_QUEUE_DEPTH` | `2 × RENDER_WORKERS` | waiting renders admitted beyond the workers |
+| `RENDER_QUEUE_TIMEOUT` | `10` | seconds a request waits for a worker, 0.1–40 |
+| `GEOJSON_MIN_DBZ` | `20` | GeoJSON capture floor; `?min_dbz=` overrides it per request (GeoJSON only), range -32..95 |
+| `GEOJSON_DBZ_LEVELS` | `20,80,5` | contour start, stop (exclusive), step |
+| `GEOJSON_DECIMATE` | `1` | GeoJSON gate decimation |
+
+PNG styling, all optional: `RENDER_DPI` (100), `RENDER_BORDER_PX` (15),
+`RENDER_VMIN` (5), `RENDER_VMAX` (75), `RENDER_CMAP` (`NWSRef`),
+`RENDER_CLUTTER_FILTER` (true), `RENDER_CLUTTER_MIN_DBZ` (15),
+`RENDER_CLUTTER_MIN_RHOHV` (0.85), `RENDER_DESPECKLE_SIZE` (10),
+`RENDER_CITIES_MAX_SCALERANK` (8), and the booleans `RENDER_SHOW_LAKES`,
+`_BORDERS`, `_CITIES`, `_COUNTIES`, `_ROADS`, `_PEAKS`, `_COLORBAR`,
+`_SCALE_BAR`, `_NORTH_ARROW`, `_FOOTER`, `_RADAR_MARKER` and
+`RENDER_DECONFLICT_LABELS`, all true by default.
+
+### Readiness, Prewarm and Shutdown
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `READY_REQUIRE_SOURCES` | `l2,l3` | which source checks gate readiness |
+| `READY_CACHE_SECONDS` | `30` | refresher interval for network checks; older than 3× is `stale` and failing |
+| `READY_FAIL_ON_QUEUE_FULL` | `true` | whether sustained saturation flips readiness |
+| `READY_QUEUE_SATURATED_SECONDS` | `15` | hysteresis window, in both directions |
+| `PREWARM_TARGETS` | unset (off) | `SITE:source:format,…`, e.g. `KATX:l2:png,TLX:l3:geojson`; sites resolve as in the API |
+| `PREWARM_INTERVAL_SECONDS` | `30` | how often prewarm polls for new scans |
+| `PREWARM_MIN_RERENDER_SECONDS` | `120` | minimum gap between renders of one target |
+| `SHUTDOWN_DRAIN_SECONDS` | `5` | wait after going not-ready, before closing the listeners |
+| `SHUTDOWN_TIMEOUT_SECONDS` | `20` | how long in-flight requests get to finish |
+
+## 4. Exercise It with curl
+
+**Health** — touches no dependency:
 
 ```bash
 curl -s http://localhost:8080/health
 # {"status":"ok","version":"development","uptime_seconds":3.583}
 ```
 
-**A Level II PNG.** `-D -` prints the headers, and `X-Radar-Metadata` is the
-most informative thing on the response — site, product, scan time, bbox, how
-stale the data is, and whether the volume was complete:
+**A Level II PNG.** `-D -` prints the headers; `X-Radar-Metadata` carries the
+site, product, scan time, bbox, data age and whether the volume was complete:
 
 ```bash
 curl -s --max-time 120 -D - -o katx.png \
   "http://localhost:8080/v1/scan/KATX?source=l2&format=png"
-open katx.png
 ```
 
-Expect a ~300 KB `image/png`, 1000×1238, and a header like:
+Expect an `image/png` of about 300 KB, 1000×1238 at the defaults. A cache miss
+took about 1.8 s on the reference scans; a hit is milliseconds.
 
-```
-content-type: image/png
-x-radar-metadata: {"site":"ATX","icao":"KATX","source":"l2","product":"base_reflectivity",
-  "format":"png","scan_time":"2026-09-20T23:05:22Z","elevation_deg":0.48,"vcp":35,
-  "bbox":[-125.77,44.92,-120.31,51.75],"data_age_seconds":42.6,"complete":false,
-  "service_version":"development"}
-```
+The requested `height` (default 1100) is the map's. The colour bar (0.50 in)
+and footer (0.88 in) are added beneath it, and scale with `RENDER_DPI`.
+`RENDER_SHOW_COLORBAR=false` and `RENDER_SHOW_FOOTER=false` remove one each;
+with the footer off its line moves to a 0.30 in strip above the map. The image
+carries the scan time, never an age: it is cached, so read `data_age_seconds`
+in the header, recomputed on every request.
 
-The requested `height` (default 1100) is the map's. Two strips are added under
-it: the dBZ colour bar, 50 px, spanning the map frame, and the footer line,
-88 px. Both are sized in inches for their text (0.50 in and 0.88 in), so they
-scale with `RENDER_DPI` and not with the map. `RENDER_SHOW_COLORBAR=false` and
-`RENDER_SHOW_FOOTER=false` each remove one. With the footer off, its line
-moves to a 30 px (0.30 in) strip above the map, so the default image becomes
-1000×1180.
-
-The footer is one 12 pt line, and on a narrow image it drops fields rather
-than run off the edges: first the service version, then the words "base
-reflectivity", then the elevation, then the date. The site and the scan time
-are printed at every width down to the 200 px minimum.
-
-The image carries the scan time, never an age: it is cached, so an age drawn
-into it would be frozen at render time. For how old the data is, read
-`data_age_seconds` in the header, which is recomputed on every request.
-
-**Timing:** a PNG took ~40 s here. The 10–16 s figure is native; the rest is
-Rosetta translating x86 numpy and matplotlib. Hence `--max-time 120`.
-
-**A Level III GeoJSON** — much cheaper, ~2.5 s:
+**A Level III GeoJSON**:
 
 ```bash
 curl -s --max-time 60 -D - -o katx.geojson \
   "http://localhost:8080/v1/scan/KATX?source=l3&format=geojson"
 jq '.type, (.features | length), .features[0].properties' katx.geojson
-```
-
-Expect a ~3 MB `application/geo+json` FeatureCollection, 7 isoband features,
-each carrying `dbz_min` / `dbz_max` and simplestyle fill colors.
-
-**Raising the floor per request.** `GEOJSON_MIN_DBZ` (default 20) sets the
-deployment's capture floor; `?min_dbz=` overrides it for one request. It is
-GeoJSON-only — the PNG's floor is a display cut, not a payload trade — and a
-higher floor is the cheapest way to shrink a response:
-
-```bash
 curl -s "http://localhost:8080/v1/scan/KSGF?source=l3&format=geojson&min_dbz=35"
-#  20 -> 6.1 MB      35 -> 0.2 MB      50 -> 0.04 MB
-
-curl -s "http://localhost:8080/v1/scan/KSGF?format=png&min_dbz=20"
-# {"error":"unsupported","detail":"['min_dbz'] is not supported for format 'png'"}
 ```
 
-Accepted range is -32..95 dBZ, the same bounds `GEOJSON_MIN_DBZ` validates
-against. Each floor is cached separately, so switching floors never serves
-another caller's payload.
+**Site identifiers** are interchangeable and case-insensitive (`ATX`, `KATX`,
+`katx`).
 
-**Site identifiers** are interchangeable and case-insensitive — `ATX`, `KATX`
-and `katx` all resolve to the same site.
-
-**Error paths.** Every error body is `{"error": <code>, "detail": <text>}` with
-a code from a closed set of six:
+**Errors.** Every error body is `{"error": <code>, "detail": <text>}` with a
+code from a closed set of six:
 
 ```bash
 curl -s "http://localhost:8080/v1/scan/ZZZ"
 # 400  {"error":"unknown_site","detail":"unknown radar site"}
-
-curl -s "http://localhost:8080/v1/scan/KATX?format=jpeg"
-# 400  {"error":"unsupported","detail":"format must be one of ['png', 'geojson']"}
-
 curl -s "http://localhost:8080/v1/scan/KATX?format=geojson&width=1000"
-# 400  {"error":"unsupported","detail":"['width'] are not supported for format 'geojson'"}
+# 400  {"error":"unsupported", ...}
 ```
 
-A 404 from an unknown *route* (`/v1/nope`) is a transport status from the
-router, not a service error; read the envelope's `error` field, which is always
-one of the six.
+**The API description.** The OpenAPI document is at
+<http://localhost:8080/openapi.json> and the interactive docs at
+<http://localhost:8080/docs>.
 
-**Don't fire parallel curls at one site.** There is no render coalescing in M1
-— concurrent misses for the same scan each render it independently.
+## 5. Operating It
 
-## 4. Confirm it fails fast on bad config
+**Rate limits belong at the ingress.** The service sheds load only by queue
+admission (`queue_full`); it does not limit clients. Put per-client request-rate
+limits at the ingress in front of `/v1/scan`, and keep port 9090 off any
+ingress.
 
-Twelve-factor: a misconfigured service must not start. `Config.from_env()` runs
-before `uvicorn.run()`, and nothing wraps the entrypoint to retry or swallow
-the exit.
+**Concurrent misses** for the same scan share one render, so parallel clients
+do not multiply the work.
 
-```bash
-docker run --rm --platform linux/amd64 -e PORT=notanumber radar:dev; echo "exit=$?"
-# ValueError: PORT must be an integer, got 'notanumber'
-# exit=1
-```
+### Probes
 
-The same holds for a value that is set but blank — the shape a rendered-but-
-empty Helm value takes:
-
-```bash
-docker run --rm --platform linux/amd64 -e CACHE_MAX_BYTES= radar:dev; echo "exit=$?"
-# ValueError: CACHE_MAX_BYTES is set but empty; unset it to use the default
-# exit=1
-```
-
-## 5. Seeing it on a map
-
-`task viewer` renders consecutive scans onto an OpenStreetMap basemap with
-range rings and a frame scrubber — the fastest way to tell whether output is
-actually right, as opposed to merely valid:
-
-```bash
-task viewer            # 20 scans, animated
-task viewer FRAMES=6   # lighter page
-```
-
-`task smoke` runs the same viewer headlessly as this project's application
-smoke test and asserts that pixels were painted. See `tools/viewer/README.md`.
-
-## 6. Exported metric names
-
-Names below are taken from real `/metrics` output rather than from the
-design, because the exporter mangles names (`_resolve_metric_name` → prefix +
-`sanitize_full_name`, `map_unit()`, `_populate_counter_family` appending
-`_total`), so every `radar_*` name in the design is intent, not contract.
-
-Every series also carries `otel_scope_name="radar"`, `otel_scope_schema_url=""`
-and `otel_scope_version=""`, and the exposition opens with a `target_info`
-series whose `service_instance_id` is random per process. Both are
-`PrometheusMetricReader` defaults (`scope_info_enabled=True`,
-`disable_target_info=False`) and both will appear in your dashboards.
-
-| Exported name | Type | Labels beyond `otel_scope_*` |
-|---|---|---|
-| `target_info` | gauge | `service_instance_id`, `service_name`, `service_version`, `telemetry_sdk_*` |
-| `radar_requests_total` | counter | `source`, `format`, `outcome` |
-| `radar_render_duration_seconds_bucket` / `_count` / `_sum` | histogram | `source`, `format`, `le` |
-| `radar_dependency_up` | gauge | `name`, `kind` |
-| `radar_dependency_check_duration_seconds` | gauge | `name` |
-| `radar_dependency_last_success_timestamp_seconds` | gauge | `name` |
-| `radar_render_queue_depth` | gauge | — |
-| `radar_render_queue_capacity` | gauge | — |
-| `radar_render_workers_busy` | gauge | — |
-
-**A family appears only once something has recorded on it.** The exporter
-emits no series for a synchronous instrument with no observations, so a
-process that has served no scan exposes neither `radar_requests_total` nor
-`radar_render_duration_seconds`. The `radar_dependency_*` and
-`radar_render_*` gauges are observable — they are read at scrape time — so
-they appear as soon as the readiness monitor is running. An otherwise idle
-service therefore exposes the gauges and `target_info` alone, and that is
-healthy, not broken.
-
-`radar_dependency_last_success_timestamp_seconds` only covers latched checks:
-`render_queue` and `bootstrap` are never written to the retained map, so it
-carries fewer series than `radar_dependency_up`.
-
-`radar_render_duration_seconds` measures **the whole request**, not just the
-render: it is recorded around `service.serve()`, so a cache hit lands in the
-0.5s bucket beside a 14s cold render. Expect a bimodal distribution and do not
-read p99 as render cost.
-
-Both request metrics have edges worth knowing. `radar_render_duration_seconds`
-is recorded only on the **success** path, so `queue_full`, `decode_failed` and
-`internal` responses contribute nothing to it. And `radar_requests_total` is
-incremented inside the handler, after argument validation: a rejected `source`,
-`format` or `encoding`, and FastAPI's own 422 responses, never reach it. An
-error ratio computed from `radar_requests_total` alone therefore undercounts.
-
-`radar_dependency_up{kind="startup",name="bootstrap"}` exists only while the
-monitor is bootstrapping and disappears once every check has latched.
-Prometheus marks a vanished series stale on the first scrape that omits it,
-so it will not linger — but an alert matching every series would still fire
-on it during each restart. Exclude it **by name**, not by kind:
-
-```promql
-radar_dependency_up{name!="bootstrap"} == 0
-```
-
-Filtering on `kind!="startup"` would also exclude `smoke_render` and
-`smoke_decode_l2`, which are
-the check most worth alerting on — it is the one that catches an image that
-builds, starts green, and fails at first render.
-
-## 7. Probes: `/health`, `/ready`, and `/metrics`
-
-`/health` is **liveness**: it touches no dependency, performs no I/O, and
-answers in milliseconds. The image's `HEALTHCHECK` uses it.
-
-`/ready` is **readiness**: `200` when every required check passes, `503`
-otherwise, with a body naming each dependency and why it failed.
-
-**Both decode paths are covered, by two checks rather than one.**
-`smoke_render` decodes a Level III fixture and renders it in both formats,
-exercising cartopy, matplotlib and the PNG writer. `smoke_decode_l2` decodes
-a 403 KiB two-chunk Level II fixture, because Level III goes through a
-different reader — so `pyart.io.read_nexrad_archive`, the Message-31 parser,
-the per-chunk bz2 decompression, sweep selection and VCP extraction run
-nowhere else at startup. It decodes only: the render path is already
-covered, and a Level II render would add 10–16s natively, ~40s under
-emulation, to every boot.
-
-Neither check exercises pyart's compiled `nexrad_interpolate` extension.
-`import pyart` dlopens it, so `pyart_import` covers its loading, but
-`_fast_interpolate_scan_*` is only called for a volume whose scans have
-mixed gate spacing, which this fixture does not have. Covering the call
-would need a mixed-spacing fixture, and pyart warns when it interpolates.
-
-`smoke_decode_l2` is `required` only when `READY_REQUIRE_SOURCES` includes
-`l2`, the same rule the `s3_l2` bucket check follows: a Level III-only
-deployment is not held out of rotation by a Level II path it never uses.
+`/health` is **liveness**: no dependency, no I/O. `/ready` is **readiness**:
+`200` when every required check passes, `503` otherwise, with the same
+document naming each dependency and why it failed (`Cache-Control: no-store`).
 
 ```bash
 curl -s http://localhost:8080/ready | jq '.status, (.checks[] | {name, status, detail})'
 ```
 
-**Do not wire a container healthcheck or a restart policy to `/ready`.** It
-reports `not_ready` on sustained queue saturation by design — that is load
-shedding, so a Kubernetes readiness probe withdraws the replica and siblings
-absorb the traffic. A restart policy would instead kill a merely-busy
-container, destroying every in-flight render and making the next pod's
-overload worse.
+Checks: `sites_table`, `basemap_data`, `smoke_render` (renders a fixture to
+PNG and GeoJSON), `smoke_decode_l2` (decodes a Level II fixture), `s3_l2`,
+`s3_l3` and `render_queue`. `smoke_decode_l2` and the `s3_*` checks gate
+readiness only for the sources in `READY_REQUIRE_SOURCES`; a check that does
+not gate still runs and is still reported. The `render_queue` denominator is
+`RENDER_WORKERS + RENDER_QUEUE_DEPTH`, the same number as
+`radar_render_queue_capacity`.
 
-Py-ART and cartopy imports plus the startup smoke render take tens of
-seconds, so deployments need a **startup probe** on `/ready` with a generous
-failure threshold. The other two are specified rather than left to kubelet
-defaults, which would silently break the designed 15-second hysteresis — at
-`periodSeconds: 10, failureThreshold: 3` withdrawal lags to ~45 s and
-restoration to ~25 s:
+**Do not wire a restart policy or a container healthcheck to `/ready`.** It
+reports not-ready on sustained queue saturation by design; that withdraws the
+replica so siblings absorb traffic, while a restart would destroy every
+in-flight render. **Single-replica deployments set
+`READY_FAIL_ON_QUEUE_FULL=false`**, since there is no sibling to shed to.
+
+The smoke checks and the first S3 checks take seconds at startup:
 
 ```yaml
 startupProbe:
   httpGet: { path: /ready, port: 8080 }
   periodSeconds: 5
-  failureThreshold: 30          # ~2.5 min for imports + smoke render
+  failureThreshold: 30
 livenessProbe:
   httpGet: { path: /health, port: 8080 }
   periodSeconds: 10
   timeoutSeconds: 5
-  failureThreshold: 6           # ~1 min before a restart means something
+  failureThreshold: 6
 readinessProbe:
   httpGet: { path: /ready, port: 8080 }
   periodSeconds: 5
   failureThreshold: 2
-  successThreshold: 1
 ```
 
-**The startup probe is a deliberate tradeoff, and it can bite.** `s3_l2` and
-`s3_l3` are required by default, so a bucket that is unreachable at rollout —
-DNS not yet resolving, a NetworkPolicy gap, a regional blip — exhausts
-`failureThreshold` and the container is **restarted**, not merely held out of
-the Service. That is the loud signal you want for a genuinely broken image,
-and the wrong one for a transient network fault. Liveness is on `/health`, so
-the startup probe gates nothing else; its only behaviour is that kill. If your
-environment makes boot-time S3 flakiness likely, either narrow
-`READY_REQUIRE_SOURCES`, raise `failureThreshold`, or move the startup probe
-to `/health` and let the readiness probe alone withdraw the endpoint.
+A required bucket unreachable at rollout exhausts the startup probe and
+restarts the container; if boot-time S3 flakiness is likely, narrow
+`READY_REQUIRE_SOURCES`, raise `failureThreshold`, or probe `/health` at
+startup and let the readiness probe alone withdraw the endpoint.
 
-### Readiness configuration
+### Container Healthcheck, Version
 
-| Variable | Default | Meaning |
-|---|---|---|
-| `READY_REQUIRE_SOURCES` | `l2,l3` | Which source checks gate readiness. DRAS uses only Level II and Stormglass only Level III, so a Level III outage should not withdraw a DRAS-only deployment. A non-required check still runs and is still reported. |
-| `READY_CACHE_SECONDS` | `30` | Refresher interval for network checks. A result older than 3× this is reported `stale` and counts as failing. |
-| `READY_FAIL_ON_QUEUE_FULL` | `true` | Whether sustained saturation flips readiness. |
-| `READY_QUEUE_SATURATED_SECONDS` | `15` | Hysteresis window, in **both** directions. |
-
-**On the `render_queue` denominator.** The check's detail reads
-`"<depth>/<capacity> queued"`, and `capacity` is `RENDER_WORKERS +
-RENDER_QUEUE_DEPTH` — total admitted work in flight, not the queue depth
-alone. At the defaults that is `12`, not `8`. `radar_render_queue_capacity`
-carries the same number, so an alert written against `RENDER_QUEUE_DEPTH`
-would be wrong by the worker count.
-
-**Single-replica deployments must set `READY_FAIL_ON_QUEUE_FULL=false`.**
-There is no sibling to shed to, so withdrawing the only endpoint turns a
-slowdown into a hard outage. Raise the replica count and the default becomes
-correct again.
-
-`/metrics` serves Prometheus text exposition and requires nothing external.
+The image's `HEALTHCHECK` runs `/radar healthcheck`, which GETs `/health` on
+`PORT` and exits non-zero on anything but 200 (the image has no curl).
 
 ```bash
-curl -s http://localhost:8080/metrics | head -40
+docker run --rm radar:dev version            # development
+docker run --rm radar:dev version --json     # {"version":…,"commit":…,"date":…}
+docker exec radar-dev /radar healthcheck; echo $?
+docker run --rm radar:dev --help             # every command
 ```
 
-## 8. Tear down
+With no command the binary serves (`radar serve` is the explicit form). The
+same binary carries the developer tools `radar perf` and `radar frames`, which
+the taskfile runs from the repository root. Exit codes are 0, 1 for a failure,
+and 2 for a usage error such as an unknown command.
+
+### Metrics
+
+`GET http://localhost:9090/metrics` serves Prometheus text exposition.
+
+| Family | Type | Labels |
+|---|---|---|
+| `radar_requests_total` | counter | `source`, `format`, `outcome` |
+| `radar_render_duration_seconds` | histogram | `source`, `format` |
+| `radar_discovery_duration_seconds` | histogram | `source` |
+| `radar_discovery_fallback_total` | counter | `source`, `reason` |
+| `radar_prewarm_total` | counter | `site`, `source`, `format`, `outcome` |
+| `radar_prewarm_published_age_seconds` | gauge | `site`, `source`, `format` |
+| `radar_dependency_up` | gauge | `name`, `kind` |
+| `radar_dependency_check_duration_seconds` | gauge | `name` |
+| `radar_dependency_last_success_timestamp_seconds` | gauge | `name` |
+| `radar_render_queue_depth`, `_capacity`, `radar_render_workers_busy` | gauge | — |
+| `radar_cache_bytes`, `radar_cache_entries` | gauge | — |
+| `radar_labels_dropped_total` | counter | — |
+
+Synchronous families appear only after something records on them, so an idle
+service exposes the gauges alone. `radar_render_duration_seconds` times the
+whole request, so a cache hit and a cold render make a bimodal distribution;
+do not read p99 as render cost. Exclude the transient startup check by name:
+`radar_dependency_up{name!="bootstrap"} == 0`.
+
+## 6. Smoke Test and Viewer
+
+```bash
+task smoke    # build, run the image, check the wire (eight checks), then the map
+task viewer   # 20 consecutive scans on an OpenStreetMap basemap
+```
+
+See `tools/viewer/README.md`. `task perf` times the four cache-miss stages on
+the pinned scans; `task perf:check` reruns the Go benchmarks and fails on a
+slowdown above 10% against the committed baseline.
+
+## 7. Tear Down
 
 ```bash
 docker rm -f radar-dev
 ```
+
+[← Back to README](../README.md)

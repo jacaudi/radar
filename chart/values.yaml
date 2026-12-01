@@ -1,0 +1,133 @@
+---
+# radar Helm chart
+# Built on the bjw-s common library chart.
+# Configuration reference: docs/running-the-container.md#3-configuration
+
+# -- Global values
+global: {}
+
+# -- Container image configuration
+image:
+  repository: ghcr.io/jacaudi/radar
+  # -- Overrides the image tag (default is v<appVersion>, the release tag)
+  tag: ""
+  pullPolicy: IfNotPresent
+
+# -- Controller/Deployment configuration
+controller:
+  # -- Number of replicas. radar is stateless; with 2+ replicas remove
+  # READY_FAIL_ON_QUEUE_FULL below, so a saturated replica sheds to its siblings.
+  replicas: 1
+  strategy: RollingUpdate
+
+# -- Environment variables. radar is configured by environment only; every key is
+# optional and a blank value refuses to start. Quote booleans and numbers.
+# Full list and defaults: docs/running-the-container.md#3-configuration
+env:
+  # A single replica has no sibling to shed to, so saturation must not flip readiness.
+  READY_FAIL_ON_QUEUE_FULL: "false"
+  # LOG_LEVEL: INFO
+  # RENDER_WORKERS: "4"                # default: min(4, CPUs). Size memory for it (below)
+  # RENDER_QUEUE_DEPTH: "8"            # default: 2 x RENDER_WORKERS
+  # CACHE_MAX_BYTES: "268435456"       # payload cache, 256 MiB
+  # RANGE_LIMIT_KM: "230"
+  # READY_REQUIRE_SOURCES: "l2,l3"     # which source checks gate readiness
+  # PREWARM_TARGETS: "KATX:l2:png,TLX:l3:geojson"   # SITE:source:format,...
+  # SHUTDOWN_DRAIN_SECONDS: "5"        # keep terminationGracePeriodSeconds above
+  # SHUTDOWN_TIMEOUT_SECONDS: "20"     #   the sum of these two
+
+# -- Environment sources (ConfigMap or Secret references), for values kept out of values.yaml
+envFrom: []
+# - configMapRef:
+#     name: radar-config
+
+# -- Seconds Kubernetes waits after SIGTERM before SIGKILL. Must exceed
+# SHUTDOWN_DRAIN_SECONDS + SHUTDOWN_TIMEOUT_SECONDS (25 s at the defaults).
+terminationGracePeriodSeconds: 60
+
+# -- Resource requests and limits. The service logs its worst case at startup as
+# worst_case_resident_mb: CACHE_MAX_BYTES plus 250 MB per render worker (about
+# 1.3 GB at the defaults on 4 CPUs). Keep the limit above it; the Go runtime
+# sets GOMEMLIMIT to 85% of it.
+resources:
+  requests:
+    cpu: 100m
+    memory: 512Mi
+  limits:
+    memory: 2Gi
+
+# -- Service account configuration. radar never calls the Kubernetes API, so its
+# token is not mounted.
+serviceAccount:
+  create: true
+  name: ""
+  annotations: {}
+
+# -- Service configuration
+service:
+  type: ClusterIP
+  # -- API port: /v1/scan/{site}, /health, /ready, /openapi.json, /docs
+  port: 8080
+  # -- Metrics port (ADMIN_PORT): /metrics only. Keep it off any ingress.
+  metricsPort: 9090
+
+# -- Ingress for the API port only. radar does not limit clients: set per-client
+# rate limits here (through annotations or your controller's policy) in front of /v1/scan.
+ingress:
+  enabled: false
+  className: ""
+  annotations: {}
+  hosts:
+    - host: radar.example.com
+      paths:
+        - path: /
+          pathType: Prefix
+  tls: []
+  # - secretName: radar-tls
+  #   hosts:
+  #     - radar.example.com
+
+# -- Gateway API HTTPRoute for the API port only (the backend is always the Service
+# port `service.port`; the metrics port is never routed). Needs the Gateway API CRDs
+# and an existing Gateway. radar does not limit clients: apply per-client rate limits
+# in your gateway's policy in front of /v1/scan.
+route:
+  enabled: false
+  annotations: {}
+  labels: {}
+  # -- Gateways to attach to (required when enabled)
+  parentRefs: []
+  # - name: gateway
+  #   namespace: gateway-system
+  #   sectionName: https
+  # -- Hostnames to match
+  hostnames: []
+  # - radar.example.com
+  # -- Rules. Each rule may set matches, filters and timeouts; its backend is always
+  # the API port. Empty means one rule matching PathPrefix /.
+  rules: []
+  # - matches:
+  #     - path:
+  #         type: PathPrefix
+  #         value: /v1
+  #   timeouts:
+  #     request: 30s
+
+# -- Metrics and monitoring configuration
+metrics:
+  serviceMonitor:
+    # -- Enable a ServiceMonitor for the Prometheus Operator (scrapes the metrics port)
+    enabled: false
+    # -- Scrape interval
+    interval: 30s
+    # -- Scrape timeout
+    scrapeTimeout: 10s
+    # -- Extra labels, e.g. the release label your Prometheus selects on
+    labels: {}
+
+# -- PodDisruptionBudget. Only useful with 2+ replicas.
+podDisruptionBudget:
+  enabled: false
+  # -- Set one of these; maxUnavailable defaults to 1
+  minAvailable: ""
+  maxUnavailable: ""

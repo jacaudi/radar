@@ -41,27 +41,27 @@ func TestRetryTable_ThroughTheRealStack(t *testing.T) {
 		want     int32
 	}{
 		// Every row of design §6.2, homogeneous.
-		{"400 is deterministic", []int{400}, 1},
-		{"404 is deterministic", []int{404}, 1},
-		{"502 replays the same bytes", []int{502}, 1},
-		{"503 queue_full gets 2", []int{503}, 2},
-		{"500 internal gets 4", []int{500}, 4},
-		{"408 is transient", []int{408}, 4},
-		{"429 is transient", []int{429}, 4},
-		{"504 is dropped from the stock set", []int{504}, 1},
+		{"400_is_deterministic", []int{400}, 1},
+		{"404_is_deterministic", []int{404}, 1},
+		{"502_replays_the_same_bytes", []int{502}, 1},
+		{"503_queue_full_gets_2", []int{503}, 2},
+		{"500_internal_gets_4", []int{500}, 4},
+		{"408_is_transient", []int{408}, 4},
+		{"429_is_transient", []int{429}, 4},
+		{"504_is_dropped_from_the_stock_set", []int{504}, 1},
 		// The default row.
-		{"401 default row", []int{401}, 1},
-		{"403 default row", []int{403}, 1},
-		{"501 default row", []int{501}, 1},
-		{"505 default row", []int{505}, 1},
-		{"200 terminates immediately", []int{200}, 1},
+		{"401_default_row", []int{401}, 1},
+		{"403_default_row", []int{403}, 1},
+		{"501_default_row", []int{501}, 1},
+		{"505_default_row", []int{505}, 1},
+		{"200_terminates_immediately", []int{200}, 1},
 		// The three mixed sequences named in §6.2 rule 3: the budget is
 		// the one belonging to the response that just arrived.
-		{"503 then 500s runs to four", []int{503, 500, 500, 500}, 4},
-		{"500 then 503 stops at two", []int{500, 503}, 2},
-		{"500,500,503 stops at three", []int{500, 500, 503}, 3},
+		{"503_then_500s_runs_to_four", []int{503, 500, 500, 500}, 4},
+		{"500_then_503_stops_at_two", []int{500, 503}, 2},
+		{"500,500,503_stops_at_three", []int{500, 500, 503}, 3},
 		// And a recovery.
-		{"500,500,200 succeeds on the third", []int{500, 500, 200}, 3},
+		{"500,500,200_succeeds_on_the_third", []int{500, 500, 200}, 3},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -87,7 +87,7 @@ func TestRetryTable_ThroughTheRealStack(t *testing.T) {
 				}
 			} else {
 				if err == nil {
-					t.Fatalf("expected an error for status %d", last)
+					t.Fatalf("got no error for status %d, want one", last)
 				}
 				var apiErr *APIError
 				if !errors.As(err, &apiErr) {

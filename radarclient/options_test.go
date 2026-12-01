@@ -15,10 +15,10 @@ func TestOptions_WritePresenceIntoTheQuery(t *testing.T) {
 		value string
 	}{
 		{"source", WithSource(SourceL2), "source", "l2"},
-		{"source l3", WithSource(SourceL3), "source", "l3"},
+		{"source_l3", WithSource(SourceL3), "source", "l3"},
 		{"product", WithProduct("N0B"), "product", "N0B"},
-		{"encoding raw", WithEncoding(EncodingRaw), "encoding", "raw"},
-		{"encoding base64", WithEncoding(EncodingBase64), "encoding", "base64"},
+		{"encoding_raw", WithEncoding(EncodingRaw), "encoding", "raw"},
+		{"encoding_base64", WithEncoding(EncodingBase64), "encoding", "base64"},
 		{"width", WithWidth(1200), "width", "1200"},
 		{"height", WithHeight(900), "height", "900"},
 		{"range_km", WithRangeKM(230), "range_km", "230"},
@@ -36,7 +36,7 @@ func TestOptions_WritePresenceIntoTheQuery(t *testing.T) {
 		})
 	}
 
-	t.Run("center writes both halves", func(t *testing.T) {
+	t.Run("center_writes_both_halves", func(t *testing.T) {
 		q := url.Values{}
 		WithCenter(35.25, -97.5).applyPNG(q)
 		if got := q.Get("center_lat"); got != "35.25" {
@@ -50,7 +50,7 @@ func TestOptions_WritePresenceIntoTheQuery(t *testing.T) {
 		}
 	})
 
-	t.Run("min_dbz on the geojson side", func(t *testing.T) {
+	t.Run("min_dbz_on_the_geojson_side", func(t *testing.T) {
 		q := url.Values{}
 		WithMinDBZ(20).applyGeoJSON(q)
 		if got := q.Get("min_dbz"); got != "20" {
@@ -58,7 +58,7 @@ func TestOptions_WritePresenceIntoTheQuery(t *testing.T) {
 		}
 	})
 
-	t.Run("a zero-valued option writes nothing", func(t *testing.T) {
+	t.Run("a_zero-valued_option_writes_nothing", func(t *testing.T) {
 		// Each concrete option type documents its zero value as a no-op.
 		q := url.Values{}
 		for _, opt := range []PNGOption{SharedOption{}, PNGOnlyOption{}} {
@@ -80,7 +80,7 @@ func TestOptions_AbsentKeyWhenTheOptionIsNotCalled(t *testing.T) {
 	q := url.Values{}
 	WithSource(SourceL3).applyGeoJSON(q)
 	if got := q.Get("source"); got != "l3" {
-		t.Errorf("q[\"source\"] = %q, want l3 — a shared option must write on the GeoJSON side too", got)
+		t.Errorf(`q["source"] = %q, want l3 — a shared option must write on the GeoJSON side too`, got)
 	}
 	if len(q) != 1 {
 		t.Errorf("query has %d keys, want exactly 1: %v", len(q), q)
@@ -98,7 +98,7 @@ func TestWithMinDBZ_ExplicitZeroIsSent(t *testing.T) {
 	q := url.Values{}
 	WithMinDBZ(0).applyGeoJSON(q)
 	if got, ok := q["min_dbz"]; !ok || len(got) != 1 || got[0] != "0" {
-		t.Errorf("q[\"min_dbz\"] = %v (present=%v), want [\"0\"]", got, ok)
+		t.Errorf(`q["min_dbz"] = %v (present=%v), want ["0"]`, got, ok)
 	}
 }
 

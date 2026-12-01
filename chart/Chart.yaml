@@ -1,0 +1,21 @@
+---
+apiVersion: v2
+name: radar
+description: NEXRAD weather-radar service — renders the latest Level II / Level III scan as a PNG map or GeoJSON
+type: application
+version: 0.1.0 # x-release-please-version
+appVersion: "0.1.0" # x-release-please-version
+kubeVersion: ">=1.31.0-0"
+keywords:
+  - radar
+  - nexrad
+  - weather
+home: https://github.com/jacaudi/radar
+sources:
+  - https://github.com/jacaudi/radar
+maintainers:
+  - name: jacaudi
+dependencies:
+  - name: common
+    repository: https://bjw-s-labs.github.io/helm-charts
+    version: 5.3.0

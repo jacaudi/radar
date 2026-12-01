@@ -1,0 +1,15 @@
+{
+  "source": "l3",
+  "product": "N0Q",
+  "product_code": 94,
+  "fixed_angle": 0.5,
+  "nrays": 360,
+  "ngates": 460,
+  "first_gate_m": 0.0,
+  "gate_spacing_m": 999.0,
+  "scan_time": "2022-09-08T13:26:57Z",
+  "vcp": 35,
+  "lat": 35.333,
+  "lon": -97.278,
+  "complete": true
+}

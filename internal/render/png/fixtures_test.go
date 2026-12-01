@@ -1,0 +1,142 @@
+package png
+
+import (
+	"bytes"
+	"compress/gzip"
+	"encoding/binary"
+	"encoding/json"
+	"image"
+	"math"
+	"os"
+	"path/filepath"
+	"testing"
+	"time"
+
+	"github.com/jacaudi/radar"
+	"github.com/jacaudi/radar/internal/clutter"
+	"github.com/jacaudi/radar/internal/config"
+	"github.com/jacaudi/radar/internal/render"
+	"github.com/jacaudi/radar/internal/scan"
+)
+
+const refDir = "../../../testdata/reference"
+
+func readRef(tb testing.TB, path string) []byte {
+	tb.Helper()
+	b, err := os.ReadFile(filepath.Join(refDir, path))
+	if err != nil {
+		tb.Fatal(err)
+	}
+	if filepath.Ext(path) == ".gz" {
+		zr, err := gzip.NewReader(bytes.NewReader(b))
+		if err != nil {
+			tb.Fatal(err)
+		}
+		var buf bytes.Buffer
+		if _, err := buf.ReadFrom(zr); err != nil {
+			tb.Fatal(err)
+		}
+		b = buf.Bytes()
+	}
+	return b
+}
+
+func f32s(b []byte) []float32 {
+	v := make([]float32, len(b)/4)
+	for i := range v {
+		v[i] = math.Float32frombits(binary.LittleEndian.Uint32(b[i*4:]))
+	}
+	return v
+}
+
+func f64s(b []byte) []float64 {
+	v := make([]float64, len(b)/8)
+	for i := range v {
+		v[i] = math.Float64frombits(binary.LittleEndian.Uint64(b[i*8:]))
+	}
+	return v
+}
+
+// refSite is the site a reference id's scan came from; "" when unknown.
+func refSite(id string) string {
+	return map[string]string{"katx": "KATX", "ktlx-smoke": "KTLX", "l2-storm": "KIND", "tlx-n0b": "KTLX"}[id]
+}
+
+// loadScan rebuilds the decoded sweep Python produced for a reference id and
+// applies the range clip the service applies between decode and render.
+func loadScan(tb testing.TB, id string) *scan.DecodedScan {
+	tb.Helper()
+	var raw struct {
+		FixedAngle   float64 `json:"fixed_angle"`
+		NRays        int     `json:"nrays"`
+		NGates       int     `json:"ngates"`
+		FirstGateM   float64 `json:"first_gate_m"`
+		GateSpacingM float64 `json:"gate_spacing_m"`
+		ScanTime     string  `json:"scan_time"`
+		VCP          int     `json:"vcp"`
+		Lat          float64 `json:"lat"`
+		Lon          float64 `json:"lon"`
+		Complete     bool    `json:"complete"`
+	}
+	if err := json.Unmarshal(readRef(tb, id+"/decoded.json"), &raw); err != nil {
+		tb.Fatal(err)
+	}
+	when, err := time.Parse(time.RFC3339, raw.ScanTime)
+	if err != nil {
+		tb.Fatal(err)
+	}
+	site, ok := radar.Lookup(refSite(id))
+	if !ok {
+		// l2-progress's site is not named in the reference; the renderer
+		// only needs a code for the footer.
+		site = radar.Site{Code: "XXX", ICAO: "KXXX", Lat: raw.Lat, Lon: raw.Lon}
+	}
+	d := &scan.DecodedScan{
+		Site: site, Source: "l2", Product: "base_reflectivity", RequestedProduct: "base_reflectivity",
+		ScanTime: when, UploadedAt: when, ElevationDeg: raw.FixedAngle, VCP: raw.VCP, Complete: raw.Complete,
+		RadarLat: raw.Lat, RadarLon: raw.Lon,
+		Azimuth:    f64s(readRef(tb, id+"/az.f64")),
+		Elevation:  f64s(readRef(tb, id+"/el.f64")),
+		FirstGateM: raw.FirstGateM, GateSpacingM: raw.GateSpacingM, NGates: raw.NGates,
+		REF: f32s(readRef(tb, id+"/ref.f32.gz")),
+	}
+	if _, err := os.Stat(filepath.Join(refDir, id, "rho.f32.gz")); err == nil {
+		d.RHO = f32s(readRef(tb, id+"/rho.f32.gz"))
+	}
+	if len(d.Azimuth) != raw.NRays || len(d.Elevation) != raw.NRays || len(d.REF) != raw.NRays*raw.NGates {
+		tb.Fatalf("%s: %d rays, %d REF values, want %d x %d", id, len(d.Azimuth), len(d.REF), raw.NRays, raw.NGates)
+	}
+	render.ClipToRange(d, 230)
+	return d
+}
+
+// maskFor is the PNG clutter mask the service builds for d.
+func maskFor(tb testing.TB, d *scan.DecodedScan) []bool {
+	tb.Helper()
+	m, err := clutter.Mask(tb.Context(), d, 15, 0.85, 10, true)
+	if err != nil {
+		tb.Fatal(err)
+	}
+	return m
+}
+
+func defaultStyle() config.Style {
+	return config.Style{
+		DPI: 100, BorderPX: 15, VMin: 5, VMax: 75, CMap: "NWSRef",
+		ShowLakes: true, ShowColorbar: true, ShowFooter: true,
+	}
+}
+
+// renderImage draws d and returns the image before PNG encoding.
+func renderImage(tb testing.TB, style config.Style, d *scan.DecodedScan, excluded []bool, opts scan.RenderOptions) *image.RGBA {
+	tb.Helper()
+	r, err := New(style, "test")
+	if err != nil {
+		tb.Fatal(err)
+	}
+	img, _, err := r.draw(tb.Context(), d, excluded, opts)
+	if err != nil {
+		tb.Fatal(err)
+	}
+	return img
+}

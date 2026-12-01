@@ -1,0 +1,15 @@
+{
+  "source": "l2",
+  "product": "base_reflectivity",
+  "sweep_index": 0,
+  "fixed_angle": 0.4833984375,
+  "nrays": 480,
+  "ngates": 1832,
+  "first_gate_m": 2125.0,
+  "gate_spacing_m": 250.0,
+  "scan_time": "2026-11-29T21:31:44Z",
+  "vcp": 215,
+  "lat": 39.70750045776367,
+  "lon": -86.28028106689453,
+  "complete": false
+}

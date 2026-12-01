@@ -147,7 +147,7 @@ func New(cfg Config) (*Client, error) {
 		// http.Client.Timeout is deliberately ZERO. A single deadline
 		// shared across retries lets one slow attempt starve the whole
 		// budget; the per-attempt deadline is the bound.
-		http: &http.Client{Transport: stack}, //nolint:tricorder // httptimeout: one deadline shared across retries would let a slow attempt starve the budget; httpretry.PerAttemptTimeout bounds each attempt
+		http: &http.Client{Transport: stack},
 	}, nil
 }
 
@@ -289,8 +289,7 @@ func (c *Client) do(ctx context.Context, site string, q url.Values) (*Scan, erro
 // errors.Is(err, context.DeadlineExceeded) and every other transport
 // predicate away from both consumers.
 func wrapTransport(path string, err error) error {
-	var urlErr *url.Error
-	if errors.As(err, &urlErr) {
+	if urlErr, ok := errors.AsType[*url.Error](err); ok {
 		err = urlErr.Err
 	}
 	return pathError(path, err)
@@ -317,8 +316,8 @@ func decodeAPIError(resp *http.Response) error {
 		// decodes, so a mistyped detail costs the detail and not the code.
 		// Any other failure means the body is not JSON, and whatever was
 		// decoded before it stopped is not trusted.
-		var typeErr *json.UnmarshalTypeError
-		if err := json.Unmarshal(body, &envelope); err != nil && !errors.As(err, &typeErr) {
+		typeErr := new(*json.UnmarshalTypeError)
+		if err := json.Unmarshal(body, &envelope); err != nil && !errors.As(err, typeErr) {
 			envelope.Error = ""
 		}
 	}

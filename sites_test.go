@@ -41,8 +41,8 @@ func TestMustParseSites_PanicsOnATableItCannotUse(t *testing.T) {
 		raw  string
 		want string
 	}{
-		{"malformed JSON", `[{"code":"TLX"`, "parse embedded sites.json"},
-		{"an empty array", `[]`, "sites.json is empty"},
+		{"malformed_JSON", `[{"code":"TLX"`, "parse embedded sites.json"},
+		{"an_empty_array", `[]`, "sites.json is empty"},
 		{"null", `null`, "sites.json is empty"},
 	}
 	for _, tc := range cases {
@@ -80,7 +80,7 @@ func TestNearestIn_TieBreaksOnTableOrder(t *testing.T) {
 	// hold — sites.py:87-96 uses a strict <, and the two implementations
 	// must agree on a tie and not merely on the common case — so the sweep
 	// is tested against a synthetic table instead.
-	synthetic := []site{
+	synthetic := []Site{
 		{Code: "AAA", ICAO: "KAAA", Lat: 40, Lon: -100},
 		{Code: "BBB", ICAO: "KBBB", Lat: 40, Lon: -100}, // exactly equal
 		{Code: "CCC", ICAO: "KCCC", Lat: 0, Lon: 0},
@@ -150,10 +150,65 @@ func TestIsValidSite_NonKICAOsRoundTrip(t *testing.T) {
 		}
 		s, ok := tbl.index[icao]
 		if !ok {
-			t.Fatalf("index is missing %q", icao)
+			t.Errorf("index is missing %q", icao)
+			continue
 		}
 		if !IsValidSite(s.Code) {
 			t.Errorf("IsValidSite(%q) = false for the 3-char form of %q", s.Code, icao)
 		}
+	}
+}
+
+func TestLookupForms(t *testing.T) {
+	for _, in := range []string{"tlx", "TLX", "KTLX", " ktlx "} {
+		s, ok := Lookup(in)
+		if !ok || s.Code != "TLX" || s.ICAO != "KTLX" || s.Lat != 35.333361 {
+			t.Errorf("Lookup(%q) = %+v, %v", in, s, ok)
+		}
+	}
+	for _, in := range []string{"ZZZ", "", "XX", "ZZZZ", "NOPE", "../etc/passwd", "TLX/../x"} {
+		if _, ok := Lookup(in); ok {
+			t.Errorf("Lookup(%q) ok, want not", in)
+		}
+		if IsValidSite(in) {
+			t.Errorf("IsValidSite(%q) = true", in)
+		}
+	}
+}
+
+func TestLookupResolvesNonKSites(t *testing.T) {
+	cases := [][3]string{
+		{"ATX", "ATX", "KATX"}, {"JUA", "JUA", "TJUA"}, {"TJUA", "JUA", "TJUA"},
+		{"GUA", "GUA", "PGUA"}, {"PHWA", "HWA", "PHWA"}, {"KJK", "KJK", "RKJK"},
+		{"rkjk", "KJK", "RKJK"}, {"ODN", "ODN", "RODN"}, {"RODN", "ODN", "RODN"},
+	}
+	for _, c := range cases {
+		s, ok := Lookup(c[0])
+		if !ok || s.Code != c[1] || s.ICAO != c[2] {
+			t.Errorf("Lookup(%q) = %+v, %v; want %s/%s", c[0], s, ok, c[1], c[2])
+		}
+	}
+}
+
+func TestEverySiteHasThreeAndFourCharIdentifiers(t *testing.T) {
+	for _, s := range loadSites().ordered {
+		if len(s.Code) != 3 || len(s.ICAO) != 4 {
+			t.Errorf("%+v", s)
+		}
+	}
+}
+
+// Oklahoma City has three radars within 27 km and KTLX is not the closest.
+func TestNearestSite_ClosestNotFamous(t *testing.T) {
+	code, d := NearestSite(35.47, -97.52)
+	if code != "CRI" || d < 26 || d > 27 {
+		t.Errorf("got %s %v km, want CRI between 26 and 27", code, d)
+	}
+	if code, d := NearestSite(48.0, -122.3); code != "ATX" || d >= 50 {
+		t.Errorf("got %s %v km, want ATX under 50", code, d)
+	}
+	s, _ := Lookup("TLX")
+	if code, d := NearestSite(s.Lat, s.Lon); code != "TLX" || d > 1e-6 {
+		t.Errorf("got %s %v km at the site itself", code, d)
 	}
 }

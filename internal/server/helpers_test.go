@@ -1,0 +1,354 @@
+package server
+
+import (
+	"bytes"
+	"cmp"
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"slices"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/jacaudi/radar"
+	"github.com/jacaudi/radar/internal/cache"
+	"github.com/jacaudi/radar/internal/config"
+	"github.com/jacaudi/radar/internal/metrics"
+	"github.com/jacaudi/radar/internal/pipeline"
+	"github.com/jacaudi/radar/internal/queue"
+	"github.com/jacaudi/radar/internal/render/geojson"
+	"github.com/jacaudi/radar/internal/scan"
+)
+
+var when = time.Date(2026, 9, 18, 14, 32, 7, 0, time.UTC)
+
+const (
+	testProduct = "base_reflectivity"
+	testVersion = "test"
+)
+
+// fakeFetcher is a pipeline.Fetcher over a one-ray sweep, with call counters.
+type fakeFetcher struct {
+	source   string
+	products []string
+
+	latest, download atomic.Int32
+
+	mu         sync.Mutex
+	none       bool
+	elevation  float64
+	vcp        int
+	scanTime   time.Time
+	product    string // decoded product when it differs from the requested one
+	lastLatest string
+}
+
+func newFetcher(source string, products ...string) *fakeFetcher {
+	return &fakeFetcher{source: source, products: products, elevation: 0.48, vcp: 35, scanTime: when}
+}
+
+func (f *fakeFetcher) set(fn func(*fakeFetcher)) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	fn(f)
+}
+
+func (f *fakeFetcher) lastProduct() string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.lastLatest
+}
+
+func (f *fakeFetcher) Latest(_ context.Context, site radar.Site, product string) (*scan.Ref, error) {
+	f.latest.Add(1)
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.lastLatest = product
+	if f.none {
+		return nil, nil //nolint:nilnil // a quiet radar is a nil ref, as in the real sources
+	}
+	return &scan.Ref{
+		Source: f.source, Site: site, Product: product, RequestedProduct: product,
+		Identity: "vol-1", ScanTime: when, UploadedAt: when, Complete: true, Locator: []string{"k"},
+	}, nil
+}
+
+func (f *fakeFetcher) Download(context.Context, scan.Ref) ([]byte, error) {
+	f.download.Add(1)
+	return []byte("raw"), nil
+}
+
+// Decode returns the smallest sweep ClipToRange can work on: one ray, gates at
+// 50, 150 and 250 km, every gate a finite 40 dBZ.
+func (f *fakeFetcher) Decode(_ context.Context, _ []byte, ref scan.Ref) (*scan.DecodedScan, error) {
+	f.mu.Lock()
+	elevation, product, vcp, st := f.elevation, f.product, f.vcp, f.scanTime
+	f.mu.Unlock()
+	product = cmp.Or(product, ref.Product)
+	d := &scan.DecodedScan{
+		Site: ref.Site, Source: f.source, Product: product, RequestedProduct: ref.RequestedProduct,
+		ScanTime: st, UploadedAt: ref.UploadedAt, ElevationDeg: elevation, VCP: vcp, Complete: true,
+		RadarLat: ref.Site.Lat, RadarLon: ref.Site.Lon,
+		FirstGateM: 50000, GateSpacingM: 100000, NGates: 3,
+		Azimuth: []float64{0}, Elevation: []float64{elevation},
+		REF: []float32{40, 40, 40},
+	}
+	return d, nil
+}
+
+// fakeRenderer records the options that reached it and can block, fail or
+// panic.
+type fakeRenderer struct {
+	name, media string
+	view, min   bool
+
+	calls atomic.Int32
+
+	mu      sync.Mutex
+	payload []byte
+	opts    scan.RenderOptions
+	err     error
+	bbox    []float64
+	panicv  any
+	block   func() // runs inside Render, before it returns
+}
+
+func newPNG() *fakeRenderer {
+	return &fakeRenderer{name: "png", media: "image/png", view: true, payload: []byte("\x89PNG\r\n\x1a\nDATA"), bbox: []float64{-1, -1, 1, 1}}
+}
+
+func newGeoJSON() *fakeRenderer {
+	return &fakeRenderer{name: "geojson", media: "application/geo+json", min: true,
+		payload: []byte(`{"type":"FeatureCollection","features":[]}`), bbox: []float64{-1, -1, 1, 1}}
+}
+
+func (r *fakeRenderer) Name() string             { return r.name }
+func (r *fakeRenderer) MediaType() string        { return r.media }
+func (r *fakeRenderer) AcceptsViewOptions() bool { return r.view }
+func (r *fakeRenderer) AcceptsMinDBZ() bool      { return r.min }
+
+func (r *fakeRenderer) Render(_ context.Context, _ *scan.DecodedScan, _ []bool, opts scan.RenderOptions) ([]byte, []float64, error) {
+	r.calls.Add(1)
+	r.mu.Lock()
+	block, pv, err, payload, bbox := r.block, r.panicv, r.err, slices.Clone(r.payload), slices.Clone(r.bbox)
+	r.opts = opts
+	r.mu.Unlock()
+	if block != nil {
+		block()
+	}
+	if pv != nil {
+		panic(pv)
+	}
+	if err != nil {
+		return nil, nil, err
+	}
+	return payload, bbox, nil
+}
+
+func (r *fakeRenderer) set(fn func(*fakeRenderer)) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	fn(r)
+}
+
+func (r *fakeRenderer) seen() scan.RenderOptions {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.opts
+}
+
+// hookLog records what the error hook saw.
+type hookLog struct {
+	mu   sync.Mutex
+	errs []error
+	reqs []*http.Request
+}
+
+func (h *hookLog) hook(_ context.Context, r *http.Request, err error) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.errs = append(h.errs, err)
+	h.reqs = append(h.reqs, r)
+}
+
+func (h *hookLog) all() ([]error, []*http.Request) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return slices.Clone(h.errs), slices.Clone(h.reqs)
+}
+
+// envCfg is what newEnv wires; tests change it before the server is built.
+type envCfg struct {
+	workers, depth int
+	queueTimeout   time.Duration
+	age            time.Duration // pipeline clock minus the upload time
+	version        string
+	ready          http.Handler
+	opts           []Option
+	mods           []func(*config.Config)
+	realGeoJSON    bool // serve format=geojson with the real renderer, not the fake
+}
+
+// env is a server over a real pipeline with fake sources and renderers.
+type env struct {
+	h       http.Handler
+	l2, l3  *fakeFetcher
+	png     *fakeRenderer
+	geo     *fakeRenderer
+	metrics http.Handler
+	hook    *hookLog
+}
+
+func newEnv(t *testing.T, mods ...func(*envCfg)) *env {
+	t.Helper()
+	ec := &envCfg{workers: 2, depth: 4, queueTimeout: 10 * time.Second, age: 10 * time.Second, version: testVersion}
+	for _, m := range mods {
+		m(ec)
+	}
+	cfg, err := config.FromValues(func(string) (string, bool) { return "", false }, 2)
+	if err != nil {
+		t.Fatalf("config: %v", err)
+	}
+	cfg.DiscoveryTTL = 0
+	cfg.Style.DespeckleSize = 1
+	for _, m := range ec.mods {
+		m(&cfg)
+	}
+	c, err := cache.New(10_000, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	q, err := queue.New(ec.workers, ec.depth, ec.queueTimeout)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m, mh, err := metrics.New()
+	if err != nil {
+		t.Fatal(err)
+	}
+	e := &env{
+		l2: newFetcher("l2", testProduct), l3: newFetcher("l3", "N0B", "N0Q"),
+		png: newPNG(), geo: newGeoJSON(), metrics: mh, hook: &hookLog{},
+	}
+	renderers := map[string]pipeline.Renderer{"png": e.png, "geojson": e.geo}
+	if ec.realGeoJSON {
+		var levels []float64
+		for _, v := range cfg.DBZLevelValues() {
+			levels = append(levels, float64(v))
+		}
+		renderers["geojson"] = geojson.New(levels, cfg.GeoJSONDecimate, cfg.Style.VMin, cfg.Style.VMax)
+	}
+	p := pipeline.New(t.Context(), cfg, ec.version,
+		map[string]pipeline.Source{
+			"l2": {Products: []string{testProduct}, DefaultProduct: testProduct, Fetcher: e.l2},
+			"l3": {Products: []string{"N0B", "N0Q"}, DefaultProduct: "N0B", Fetcher: e.l3},
+		},
+		renderers,
+		c, q, m, pipeline.WithClock(func() time.Time { return when.Add(ec.age) }))
+	opts := append([]Option{WithErrorHook(e.hook.hook)}, ec.opts...)
+	e.h = New(p, ec.ready, m, ec.version, opts...)
+	return e
+}
+
+// do serves one request and returns the recorded response.
+func do(t *testing.T, h http.Handler, method, target string) *httptest.ResponseRecorder {
+	t.Helper()
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequestWithContext(t.Context(), method, target, http.NoBody))
+	return rec
+}
+
+func (e *env) get(t *testing.T, target string) *httptest.ResponseRecorder {
+	t.Helper()
+	return do(t, e.h, http.MethodGet, target)
+}
+
+// scrape returns the Prometheus exposition.
+func (e *env) scrape(t *testing.T) string {
+	t.Helper()
+	rec := do(t, e.metrics, http.MethodGet, "/metrics")
+	b, err := io.ReadAll(rec.Body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(b)
+}
+
+// errBody decodes the six-code envelope.
+type errBody struct {
+	Error  string `json:"error"`
+	Detail string `json:"detail"`
+}
+
+func hasLine(body string, parts ...string) bool {
+	for line := range strings.SplitSeq(body, "\n") {
+		if !strings.HasPrefix(line, "#") && containsAll(line, parts) {
+			return true
+		}
+	}
+	return false
+}
+
+func containsAll(s string, parts []string) bool {
+	for _, p := range parts {
+		if !strings.Contains(s, p) {
+			return false
+		}
+	}
+	return true
+}
+
+// orderedKeys returns the top-level member names of a JSON object in order.
+func orderedKeys(t *testing.T, raw []byte) []string {
+	t.Helper()
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	if tok, err := dec.Token(); err != nil || tok != json.Delim('{') {
+		t.Fatalf("not an object: %v %v", tok, err)
+	}
+	var keys []string
+	for dec.More() {
+		tok, err := dec.Token()
+		if err != nil {
+			t.Fatal(err)
+		}
+		keys = append(keys, tok.(string)) //nolint:forcetypeassert // an object's member names are strings
+		if err := dec.Decode(new(any)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return keys
+}
+
+// assertJSONEqual compares two JSON documents by value, numbers as numbers.
+func assertJSONEqual(t *testing.T, what string, got, want []byte) {
+	t.Helper()
+	norm := func(raw []byte) string {
+		var v any
+		if err := json.Unmarshal(raw, &v); err != nil {
+			t.Fatalf("%s: %v", what, err)
+		}
+		b, err := json.Marshal(v) // map keys are sorted
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(b)
+	}
+	if g, w := norm(got), norm(want); g != w {
+		t.Errorf("%s = %s, want %s", what, g, w)
+	}
+}
+
+func readFixture(path string) ([]byte, error) {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return nil, fmt.Errorf("read %s: %w", path, err)
+	}
+	return b, nil
+}

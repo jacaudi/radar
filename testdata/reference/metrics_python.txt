@@ -1,0 +1,63 @@
+# HELP target_info Target metadata
+# TYPE target_info gauge
+target_info{service_instance_id="ae242a34-38c8-4a73-96da-bc86b65cd0f3",service_name="radar",service_version="development",telemetry_sdk_language="python",telemetry_sdk_name="opentelemetry",telemetry_sdk_version="1.44.0"} 1.0
+# HELP radar_requests_total Scan requests served, by source, format and outcome
+# TYPE radar_requests_total counter
+radar_requests_total{format="png",otel_scope_name="radar",otel_scope_schema_url="",otel_scope_version="",outcome="ok",source="l2"} 1.0
+# HELP radar_render_duration_seconds Wall-clock time spent serving one scan request
+# TYPE radar_render_duration_seconds histogram
+radar_render_duration_seconds_bucket{format="png",le="0.5",otel_scope_name="radar",otel_scope_schema_url="",otel_scope_version="",source="l2"} 1.0
+radar_render_duration_seconds_bucket{format="png",le="1.0",otel_scope_name="radar",otel_scope_schema_url="",otel_scope_version="",source="l2"} 1.0
+radar_render_duration_seconds_bucket{format="png",le="2.0",otel_scope_name="radar",otel_scope_schema_url="",otel_scope_version="",source="l2"} 1.0
+radar_render_duration_seconds_bucket{format="png",le="5.0",otel_scope_name="radar",otel_scope_schema_url="",otel_scope_version="",source="l2"} 1.0
+radar_render_duration_seconds_bucket{format="png",le="10.0",otel_scope_name="radar",otel_scope_schema_url="",otel_scope_version="",source="l2"} 1.0
+radar_render_duration_seconds_bucket{format="png",le="15.0",otel_scope_name="radar",otel_scope_schema_url="",otel_scope_version="",source="l2"} 1.0
+radar_render_duration_seconds_bucket{format="png",le="20.0",otel_scope_name="radar",otel_scope_schema_url="",otel_scope_version="",source="l2"} 1.0
+radar_render_duration_seconds_bucket{format="png",le="30.0",otel_scope_name="radar",otel_scope_schema_url="",otel_scope_version="",source="l2"} 1.0
+radar_render_duration_seconds_bucket{format="png",le="45.0",otel_scope_name="radar",otel_scope_schema_url="",otel_scope_version="",source="l2"} 1.0
+radar_render_duration_seconds_bucket{format="png",le="60.0",otel_scope_name="radar",otel_scope_schema_url="",otel_scope_version="",source="l2"} 1.0
+radar_render_duration_seconds_bucket{format="png",le="90.0",otel_scope_name="radar",otel_scope_schema_url="",otel_scope_version="",source="l2"} 1.0
+radar_render_duration_seconds_bucket{format="png",le="120.0",otel_scope_name="radar",otel_scope_schema_url="",otel_scope_version="",source="l2"} 1.0
+radar_render_duration_seconds_bucket{format="png",le="+Inf",otel_scope_name="radar",otel_scope_schema_url="",otel_scope_version="",source="l2"} 1.0
+radar_render_duration_seconds_count{format="png",otel_scope_name="radar",otel_scope_schema_url="",otel_scope_version="",source="l2"} 1.0
+radar_render_duration_seconds_sum{format="png",otel_scope_name="radar",otel_scope_schema_url="",otel_scope_version="",source="l2"} 0.0012628468684852123
+# HELP radar_dependency_up 1 when a readiness check passes, 0 when it fails
+# TYPE radar_dependency_up gauge
+radar_dependency_up{kind="static",name="sites_table",otel_scope_name="radar",otel_scope_schema_url="",otel_scope_version=""} 1.0
+radar_dependency_up{kind="static",name="pyart_import",otel_scope_name="radar",otel_scope_schema_url="",otel_scope_version=""} 1.0
+radar_dependency_up{kind="static",name="mpl_configdir",otel_scope_name="radar",otel_scope_schema_url="",otel_scope_version=""} 0.0
+radar_dependency_up{kind="static",name="cartopy_cache",otel_scope_name="radar",otel_scope_schema_url="",otel_scope_version=""} 1.0
+radar_dependency_up{kind="startup",name="smoke_render",otel_scope_name="radar",otel_scope_schema_url="",otel_scope_version=""} 1.0
+radar_dependency_up{kind="startup",name="smoke_decode_l2",otel_scope_name="radar",otel_scope_schema_url="",otel_scope_version=""} 1.0
+radar_dependency_up{kind="network",name="s3_l2",otel_scope_name="radar",otel_scope_schema_url="",otel_scope_version=""} 1.0
+radar_dependency_up{kind="network",name="s3_l3",otel_scope_name="radar",otel_scope_schema_url="",otel_scope_version=""} 1.0
+radar_dependency_up{kind="live",name="render_queue",otel_scope_name="radar",otel_scope_schema_url="",otel_scope_version=""} 1.0
+# HELP radar_dependency_check_duration_seconds How long the latest evaluation of each check took
+# TYPE radar_dependency_check_duration_seconds gauge
+radar_dependency_check_duration_seconds{name="sites_table",otel_scope_name="radar",otel_scope_schema_url="",otel_scope_version=""} 1.2e-05
+radar_dependency_check_duration_seconds{name="pyart_import",otel_scope_name="radar",otel_scope_schema_url="",otel_scope_version=""} 2.6e-05
+radar_dependency_check_duration_seconds{name="mpl_configdir",otel_scope_name="radar",otel_scope_schema_url="",otel_scope_version=""} 2.9e-05
+radar_dependency_check_duration_seconds{name="cartopy_cache",otel_scope_name="radar",otel_scope_schema_url="",otel_scope_version=""} 0.029869
+radar_dependency_check_duration_seconds{name="smoke_render",otel_scope_name="radar",otel_scope_schema_url="",otel_scope_version=""} 6.50045
+radar_dependency_check_duration_seconds{name="smoke_decode_l2",otel_scope_name="radar",otel_scope_schema_url="",otel_scope_version=""} 0.059819000000000004
+radar_dependency_check_duration_seconds{name="s3_l2",otel_scope_name="radar",otel_scope_schema_url="",otel_scope_version=""} 0.328774
+radar_dependency_check_duration_seconds{name="s3_l3",otel_scope_name="radar",otel_scope_schema_url="",otel_scope_version=""} 0.25724
+radar_dependency_check_duration_seconds{name="render_queue",otel_scope_name="radar",otel_scope_schema_url="",otel_scope_version=""} 0.0
+# HELP radar_dependency_last_success_timestamp_seconds Unix time of each check's most recent pass
+# TYPE radar_dependency_last_success_timestamp_seconds gauge
+radar_dependency_last_success_timestamp_seconds{name="sites_table",otel_scope_name="radar",otel_scope_schema_url="",otel_scope_version=""} 1.795988267761381e+09
+radar_dependency_last_success_timestamp_seconds{name="pyart_import",otel_scope_name="radar",otel_scope_schema_url="",otel_scope_version=""} 1.795988267761435e+09
+radar_dependency_last_success_timestamp_seconds{name="cartopy_cache",otel_scope_name="radar",otel_scope_schema_url="",otel_scope_version=""} 1.795988267791349e+09
+radar_dependency_last_success_timestamp_seconds{name="smoke_render",otel_scope_name="radar",otel_scope_schema_url="",otel_scope_version=""} 1.79598827429183e+09
+radar_dependency_last_success_timestamp_seconds{name="smoke_decode_l2",otel_scope_name="radar",otel_scope_schema_url="",otel_scope_version=""} 1.795988274351695e+09
+radar_dependency_last_success_timestamp_seconds{name="s3_l2",otel_scope_name="radar",otel_scope_schema_url="",otel_scope_version=""} 1.795988274680521e+09
+radar_dependency_last_success_timestamp_seconds{name="s3_l3",otel_scope_name="radar",otel_scope_schema_url="",otel_scope_version=""} 1.795988274937851e+09
+# HELP radar_render_queue_depth Admitted render work not yet complete
+# TYPE radar_render_queue_depth gauge
+radar_render_queue_depth{otel_scope_name="radar",otel_scope_schema_url="",otel_scope_version=""} 0.0
+# HELP radar_render_queue_capacity Total admitted work the queue will hold
+# TYPE radar_render_queue_capacity gauge
+radar_render_queue_capacity{otel_scope_name="radar",otel_scope_schema_url="",otel_scope_version=""} 2.0
+# HELP radar_render_workers_busy Render workers currently executing
+# TYPE radar_render_workers_busy gauge
+radar_render_workers_busy{otel_scope_name="radar",otel_scope_schema_url="",otel_scope_version=""} 0.0

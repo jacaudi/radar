@@ -39,6 +39,23 @@ on:
       chart:
         description: Pushed chart reference
         value: ${{ jobs.chart.outputs.chart }}
+  # Local addition: republish a released chart by hand (e.g. after a failed or
+  # wrong push). Packages the given tag; the same appVersion and image checks apply.
+  workflow_dispatch:
+    inputs:
+      chart-path:
+        description: Path to the chart directory.
+        required: false
+        default: chart
+        type: string
+      version:
+        description: Release to republish (e.g. v0.1.0); the chart version is pushed without the v.
+        required: true
+        type: string
+      ref:
+        description: Git tag to package (normally the same as version).
+        required: true
+        type: string
 
 permissions:
   contents: read
@@ -48,6 +65,10 @@ jobs:
   chart:
     name: package + push chart
     runs-on: ubuntu-latest
+    # One push per chart version at a time, release or manual republish.
+    concurrency:
+      group: ci-chart-${{ inputs.version }}
+      cancel-in-progress: false
     permissions:
       contents: read
       packages: write
@@ -142,7 +163,10 @@ jobs:
         run: |
           set -euo pipefail
           name=$(yq '.name' "${CHART_PATH}/Chart.yaml")
-          helm package "${CHART_PATH}" --version "${CHART_VERSION}" --destination /tmp
-          helm push "/tmp/${name}-${CHART_VERSION}.tgz" "${REGISTRY}"
-          echo "chart=${REGISTRY}/${name}:${CHART_VERSION}" >> "$GITHUB_OUTPUT"
-          echo "pushed ${REGISTRY}/${name}:${CHART_VERSION}"
+          # Local modification: release tags are v<semver>, but a chart version is
+          # bare SemVer 2 (helm install --version 1.2.3), so drop the v.
+          ver="${CHART_VERSION#v}"
+          helm package "${CHART_PATH}" --version "${ver}" --destination /tmp
+          helm push "/tmp/${name}-${ver}.tgz" "${REGISTRY}"
+          echo "chart=${REGISTRY}/${name}:${ver}" >> "$GITHUB_OUTPUT"
+          echo "pushed ${REGISTRY}/${name}:${ver}"

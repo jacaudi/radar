@@ -49,6 +49,7 @@ b() { [ -n "$1" ] && echo true || echo false; }
 
 echo "gomod=${gomod#./}"
 echo "go=$(b "${gomod}")"
+echo "nodepkg=${node#./}"
 echo "node=$(b "${node}")"
 echo "nodelock=$(b "${lock}")"
 echo "python=$(b "${py}")"

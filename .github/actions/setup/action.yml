@@ -43,7 +43,7 @@ runs:
       if: ${{ steps.d.outputs.node == 'true' && steps.d.outputs.nodelock == 'true' }}
       uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
       with:
-        node-version-file: .node-version
+        node-version-file: ${{ steps.d.outputs.nodepkg }}
         cache: npm
         cache-dependency-path: '**/package-lock.json'
 
@@ -51,7 +51,7 @@ runs:
       if: ${{ steps.d.outputs.node == 'true' && steps.d.outputs.nodelock != 'true' }}
       uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
       with:
-        node-version-file: .node-version
+        node-version-file: ${{ steps.d.outputs.nodepkg }}
 
     - name: Set up Python (uv)
       if: ${{ steps.d.outputs.python == 'true' }}

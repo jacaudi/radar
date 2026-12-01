@@ -1,5 +1,11 @@
 # Fixture provenance
 
+Several fixtures below were captured with, or first used by, the Python
+reference service and its tooling (`service/` and `tools/reference/`). Both
+were removed after v0.1.0; the tag `v0.1.0` keeps them, scripts included.
+Where a note names a Python module, it records where a rule came from; the
+Go code that applies the rule today is named alongside.
+
 ## smoke_l3.nids
 
 NEXRAD Level III N0B (Super Resolution Base Reflectivity, product code 153),
@@ -24,8 +30,9 @@ exactly as `Level2Source.download` concatenates them:
 403 KiB. Decodes to one sweep of 120 rays — about a sixth of a 720-ray
 super-resolution surveillance cut, i.e. itself a partial sweep. That is fine:
 the service renders in-progress volumes, so `-S`+`-I` is a shape it really
-serves. A lone `-S` is not: `sources/level2.py`'s `has_started_only` refuses
-that set because it decodes to a fraction of a sweep or fails outright.
+serves. A lone `-S` is not: discovery refuses that set (`headerOnly` in
+`internal/source/level2`, from the Python service's `has_started_only`)
+because it decodes to a fraction of a sweep or fails outright.
 
 **The source keys are already dead.** The chunks bucket is a ring buffer and
 slot 66 is overwritten within hours, so this file cannot be re-fetched from
@@ -45,23 +52,22 @@ Decompresses to ~8.5 MB. VCP 35. A quiet scan: ~220,000 finite reflectivity
 gates in the lowest sweep.
 
 Note: this volume has four sweeps at the lowest elevation (0.48 deg), which is
-why the sweep-selection rule in `sources/level2.py` is explicit rather than
-`index 0`.
+why the sweep-selection rule (`internal/nexrad/archive2/select.go`) is
+explicit rather than `index 0`.
 
 ## TLX_N0B.nids
 
-- `TLX_N0B.nids` moved to `src/radar_service/fixtures/smoke_l3.nids`, with its
-  provenance, because it ships in the wheel so the `smoke_render` readiness
-  check can run inside the container, where `.dockerignore` excludes this
-  directory. Read it through `radar_service.fixtures.smoke_fixture_path()`.
+- `TLX_N0B.nids` is `smoke_l3.nids` above. The container's `smoke_render`
+  readiness check needs it inside the image, where `.dockerignore` excludes
+  this directory, so `internal/readiness/smokedata/` embeds a copy of it and
+  of `smoke_l2.bin`.
 
 ## Measured GeoJSON payloads
 
-Measured 2026-09-20, Py-ART 2.2.5, geojsoncontour 0.5.1, default
-`GEOJSON_DECIMATE=1` and default dBZ levels (5:80:5). Both are single-digit to
-low-double-digit megabytes and well under `MAX_PAYLOAD_BYTES` (64 MiB), so
-L2 -> GeoJSON is not dramatically larger than the L3 path already in
-production, confirming the note in `renderers/geojson.py`.
+Measured 2026-09-20 with the Python service (Py-ART 2.2.5, geojsoncontour
+0.5.1), default `GEOJSON_DECIMATE=1` and default dBZ levels (5:80:5). Both are
+single-digit to low-double-digit megabytes and well under `MAX_PAYLOAD_BYTES`
+(64 MiB), so L2 -> GeoJSON is not dramatically larger than the L3 path.
 
 | Scan                        | Payload size  | Features |
 |------------------------------|--------------:|---------:|
@@ -72,7 +78,8 @@ production, confirming the note in `renderers/geojson.py`.
 
 NEXRAD Level II, site KIND, volume 20261129-210704, complete
 (73 chunks, 11238949 bytes), concatenated in chunk order as
-`Level2Source.download` does. Chosen by `tools/reference/capture_fixtures.py storm`:
+the Python service's `Level2Source.download` did. Chosen by the reference
+tooling's `capture_fixtures.py storm` (at `v0.1.0`):
 the site with the most unmasked gates >= 30 dBZ (125834) in its newest complete
 volume, after the 230 km clip and the default clutter filter, out of
 157 sites with a complete volume.
@@ -164,7 +171,8 @@ NOAA public-domain data.
 NEXRAD Level II, site KIND, volume 20261129-213144: only the first
 5 chunks (the `-S` chunk plus four `-I`), the shape an in-progress
 volume has 20-25 s after it starts (the volume had 39 chunks in all).
-Produced by `tools/reference/capture_fixtures.py progress --site KIND`.
+Produced by the reference tooling's `capture_fixtures.py progress --site KIND`
+(at `v0.1.0`).
 
     fetched: 2026-11-29T21:34:44Z
     source keys:
@@ -192,6 +200,7 @@ NOAA public-domain data.
 ## ../discovery/listing-20261129.json.gz
 
 The chunks bucket's full listing (every site's delimiter LIST plus a LIST of every
-populated slot), captured 2026-11-29 by `tools/reference/capture_listing.py` in
-about 18 minutes: 163 sites, 64,888 populated slots, 985,320 bytes (not trimmed).
-Format: see the script's docstring.
+populated slot), captured 2026-11-29 by the reference tooling's
+`capture_listing.py` (at `v0.1.0`) in about 18 minutes: 163 sites, 64,888
+populated slots, 985,320 bytes (not trimmed). Format: the script's docstring,
+and the reader in `internal/source/level2/listing_test.go`.

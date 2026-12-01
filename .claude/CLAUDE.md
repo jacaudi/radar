@@ -7,9 +7,9 @@ two Python sidecars that grew independently in `jacaudi/dras` (`renderer/`) and
 `jacaudi/stormglass` (`radar/`).
 
 **The shipped artifact is the Go service** (`cmd/radar`, built by the
-`Dockerfile`). The Python service under `service/` is the legacy
-implementation behind the same `/v1/scan` contract; it stays in the tree until
-cut-over and is removed in a separate PR. See [Legacy Python service](#legacy-python-service-removed-at-cut-over).
+`Dockerfile`). It took over the `/v1/scan` contract from a Python service,
+which was removed after v0.1.0; the tag `v0.1.0` keeps it. See
+[Comments that cite Python](#comments-that-cite-python).
 
 Source and format are **independent pluggable dimensions**, not two hardcoded
 pairs. A new source or a new renderer is a new file plus wiring in
@@ -30,7 +30,7 @@ cmd/radar/              the one binary (cobra): serve (default), healthcheck, ve
                         and sequences shutdown.
   memlimit.go           GOMEMLIMIT from the cgroup (85% of memory.max).
   healthcheck.go        `radar healthcheck` — the image has no shell or curl.
-  frames.go             `radar frames`: the viewer's frame set (replaces frames.py).
+  frames.go             `radar frames`: the viewer's frame set.
   perf*.go              `radar perf`: stage timings, cache turnover, benchstat compare.
 internal/
   basemap/              embedded Natural Earth layers (data/, gen/), decoded once.
@@ -54,13 +54,13 @@ internal/
   source/level2/        Level II discovery, download, decode.
   source/level3/        Level III discovery, download, decode.
 .taskfiles/go.yml       the Go leg of the taskfile, included as `go:`.
-tools/viewer/           the application smoke test: a Leaflet/OSM map plus a
-                        Playwright driver that asserts pixels were painted.
-tools/reference/        Python capture/reference scripts (fixtures, perf_python.py).
-testdata/               shared fixtures, discovery listings, perf baselines.
+tools/viewer/           the application smoke test: a Leaflet/OSM map, its static
+                        server (serve.mjs) and a Playwright driver that asserts
+                        pixels were painted.
+testdata/               shared fixtures (PROVENANCE.md), discovery listings,
+                        Python reference outputs, perf baselines.
 Dockerfile              multi-stage Go build → distroless static, nonroot.
-docs/                   designs/ and running-the-container.md.
-service/                LEGACY Python service. Removed at cut-over.
+docs/                   designs/ and the user guides.
 ```
 
 ### The seams
@@ -80,19 +80,17 @@ those maps.
 ## Commands
 
 ```bash
-task ci            # everything: py:lint, py:test, py:fixtures, then go:ci — run before merging
-task test          # py:test then go:test
-task lint          # py:lint then go:lint
-task fmt           # py:fmt then go:fmt
-task sync          # py:sync (uv sync) then go:sync (go mod download)
+task ci            # everything: repo:ci, then go:ci — run before merging
+task test          # go:test
+task lint          # go:lint
+task fmt           # go:fmt
+task sync          # go:sync (go mod download)
 task build         # container image for this machine's arch (runs `licenses` first)
 task build:multiarch  # linux/amd64 + linux/arm64
 task licenses      # regenerate .github/licenses/THIRD_PARTY_LICENSES for the binary's modules
 task smoke         # application smoke test — see Testing below
 task viewer        # animated map of N consecutive scans (FRAMES=20), served locally
-task perf          # stage timings, Go (RUNS=10)
-task perf:python   # same for the Python service
-task perf:compare  # cut-over gate: Python vs Go interleaved + benchstat (40–70 min)
+task perf          # stage timings of the four source × format pairs (RUNS=10)
 task perf:check    # Go benchmarks vs the committed baseline (testdata/perf/baseline-<arch>.txt)
 task go:ci         # fmt:check, tidy:check, lint, vuln, test
 task go:test       # CGO_ENABLED=1 go test -race $GO_PKGS
@@ -137,7 +135,7 @@ packaged artifact works against real data.
 
 `task go:test` runs `CGO_ENABLED=1 go test -race` over `GO_PKGS`: 573 `Test`
 functions, 1 example and 8 benchmarks (counted by `^func Test|Example|Benchmark`
-in `*_test.go`, excluding `service/`). Write the failing test first.
+in `*_test.go`). Write the failing test first.
 
 - **Golden PNGs**: `internal/render/png/layers_test.go` `TestGolden` compares
   three renders (`katx`, `tlx-n0b`, `l2-storm`) against
@@ -157,8 +155,8 @@ in `*_test.go`, excluding `service/`). Write the failing test first.
 - `task perf:check` guards against >10% benchmark slowdown versus
   `testdata/perf/baseline-$(uname -m).txt`; no baseline for an arch means no check.
 
-Merge gate: `task ci` clean — both languages' lint and tests, including
-`0 issues.` from `golangci-lint` and `mypy --strict` for the legacy service.
+Merge gate: `task ci` clean — lint and tests, including `0 issues.` from
+`golangci-lint`.
 
 CI (`.github/workflows/ci.yaml`) runs on every push: `task ci`, then — on `main`
 or a branch with an open PR — a multi-arch image to `ghcr.io/jacaudi/radar` and
@@ -247,46 +245,18 @@ detail.
 - **A new basemap layer** is a change to `internal/basemap` (`go generate
   ./internal/basemap/`, pinned Natural Earth v5.1.2); the layers are embedded, so
   production never fetches shapefiles.
-- **Python tooling.** Never invoke `python`, `pip` or `pipx` directly in this
-  repo; `uv`/`uvx` only (the viewer tasks use `uvx python -m http.server`).
+- **No Python in the build.** Nothing in `task ci`, `task smoke` or the image
+  needs it. The one script left, `internal/nexrad/archive2/testdata/gen_hostile.py`,
+  regenerates a committed fixture; run it with `uvx python`, never `python`,
+  `pip` or `pipx` directly.
 
-## Legacy Python service (removed at cut-over)
+## Comments that cite Python
 
-`service/` is the original implementation. It stays until cut-over (gated by
-`task perf:compare`); deleting it, `tools/viewer/frames.py`, `tools/reference`'s
-Python helpers and the `py:*` tasks is a later, separate PR. Nothing here is
-built into the shipped image any more.
-
-```
-service/src/radar_service/
-  main.py               entry point, run(). Reads config, then uvicorn.
-  config.py             every env var and its validation.
-  app.py                routes, query params, the error envelope.
-  service.py            orchestration: discovery -> decode -> render.
-  sources/              level2.py, level3.py — the source seam.
-  renderers/            png.py, geojson.py — the format seam.
-service/scripts/cartopy_cache.py   Natural Earth cache warmer (old Dockerfile).
-service/tests/          29 test_*.py modules.
-```
-
-- Python is pinned `>=3.12,<3.13`, deps are uv-managed, and `uv.lock` **is
-  committed**. Never invoke `python`, `pip`, or `pipx` directly; `uv` and `uvx`
-  only. Commands: `task py:test` (`uv run pytest -v`), `task py:lint` (ruff
-  check/format, `mypy src`, and ruff on `../tools`), `task py:fmt`, `task py:sync`,
-  and `task py:fixtures` (in `task ci`: the copies in `testdata/fixtures/` must
-  stay byte-identical to their originals here; delete it with `service/`).
-- **Unit tests stay silent.** S3 is faked with `moto`. `pyproject.toml` has four
-  `filterwarnings` entries, each scoped to an exact upstream message. Do not
-  widen them to a bare `ignore`, and do not add `filterwarnings = ["error"]` —
-  matplotlib and cartopy warn at import.
-- **Single uvicorn worker, by design.** Cache and render queue are in-process.
-- **`MPLBACKEND` is set in `radar_service/__init__.py` and nowhere else.**
-- **The bounded render worker pool is mandatory** (else asyncio's default
-  executor holds decoded volumes: an OOM kill, not a slowdown).
-- **cartopy's Natural Earth cache** is warmed at build time via
-  `scripts/cartopy_cache.py`; a new layer must be added there too.
-- **Slow renders:** 10–16 s native, ~40 s under Rosetta; no render coalescing; no
-  graceful-shutdown handler (use `--stop-timeout 60`). Any curl against it needs
-  `--max-time 120`.
-- The Python service is no longer built by the `Dockerfile` or exercised by
-  `task smoke`; it is covered by `py:test`, `py:lint` and `perf:python`.
+Many comments cite the Python service by module and line, e.g. `app.py:181-201`,
+`level2.py:history` or `test_app.py::test_x`. They record where a behaviour
+was ported from, and the behaviour is pinned by the Go test beside them. The
+modules are in the `v0.1.0` tag, under `service/src/radar_service/` (tests
+under `service/tests/`); the capture and reference scripts are under
+`tools/reference/`. The `/v1/scan` wire contract, the metric names and the
+config parsing rules stay as the Python service had them: changing one is a
+contract change, not a cleanup.

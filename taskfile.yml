@@ -134,7 +134,7 @@ tasks:
     internal: true
     cmds:
       - "{{.CONTAINER_CLI}} rm -f {{.CONTAINER}} >/dev/null 2>&1 || true"
-      - pkill -f "http.server {{.VIEWER_PORT}}" >/dev/null 2>&1 || true
+      - pkill -f "serve.mjs {{.VIEWER_PORT}}" >/dev/null 2>&1 || true
 
   smoke:wire:
     internal: true
@@ -203,7 +203,7 @@ tasks:
         set -e
         cd {{.VIEWER_DIR}}
         [ -d node_modules ] || npm install --silent --no-fund --no-audit
-        (uvx python -m http.server {{.VIEWER_PORT}} --bind 127.0.0.1 >/dev/null 2>&1 &)
+        (node serve.mjs {{.VIEWER_PORT}} >/dev/null 2>&1 &)
         sleep 2
         node smoke.mjs http://127.0.0.1:{{.VIEWER_PORT}}/ viewer-smoke.png
 
@@ -234,6 +234,6 @@ tasks:
       FRAMES: '{{.FRAMES | default "20"}}'
     cmds:
       - go run ./cmd/radar frames --site {{.SITE}} --frames {{.FRAMES}} --out {{.VIEWER_DIR}}/frames
-      - cd {{.VIEWER_DIR}} && (uvx python -m http.server {{.VIEWER_PORT}} --bind 127.0.0.1 >/dev/null 2>&1 &)
+      - cd {{.VIEWER_DIR}} && (node serve.mjs {{.VIEWER_PORT}} >/dev/null 2>&1 &)
       - sleep 1
       - echo "viewer -> http://127.0.0.1:{{.VIEWER_PORT}}/"

@@ -72,7 +72,8 @@ index.html   Leaflet + OSM, range rings at 50/100/150/200 km and the
              RANGE_LIMIT_KM clip, dBZ legend, play/pause and a frame scrubber.
              Canvas renderer: 20 full-resolution frames is ~6M vertices, which
              the default SVG renderer cannot hold.
-frames.py    Python original of `radar frames`; unused by the taskfile, removed at cut-over.
+serve.mjs    Static server for this directory on 127.0.0.1 (`node serve.mjs [port]`,
+             default 8931). Standard library only; refuses paths outside it.
 smoke.mjs    Playwright driver and assertions.
 ```
 

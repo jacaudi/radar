@@ -131,10 +131,6 @@ One `GET /v1/scan/{site}` takes this path through those components:
 - [Using the radarclient Go client](docs/radarclient.md) — install the
   package, create a client, fetch scans and handle errors.
 
-**Project**
-
-- [Issues](https://github.com/jacaudi/radar/issues) — bug reports and help.
-
 ## Credits
 
 - [Py-ART](https://github.com/ARM-DOE/pyart) — the sweep selection, gate-edge

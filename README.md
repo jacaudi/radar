@@ -16,11 +16,6 @@ in a bounded in-memory cache.
 > review. Tests, code review, and CI gates apply as they would for any
 > project, but the authorship pattern is not a single human contributor —
 > keep that in mind when evaluating fit for your environment.
->
-> **Status.** The Go rewrite is in
-> [draft PR #1](https://github.com/jacaudi/radar/pull/1), and the Python
-> service in `service/` remains until cut-over. The container image is not yet
-> published, so the Quick Start builds it locally.
 
 ## What It Does
 

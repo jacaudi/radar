@@ -247,7 +247,13 @@ The image's `HEALTHCHECK` runs `/radar healthcheck`, which GETs `/health` on
 docker run --rm radar:dev version            # development
 docker run --rm radar:dev version --json     # {"version":…,"commit":…,"date":…}
 docker exec radar-dev /radar healthcheck; echo $?
+docker run --rm radar:dev --help             # every command
 ```
+
+With no command the binary serves (`radar serve` is the explicit form). The
+same binary carries the developer tools `radar perf` and `radar frames`, which
+the taskfile runs from the repository root. Exit codes are 0, 1 for a failure,
+and 2 for a usage error such as an unknown command.
 
 ### Metrics
 

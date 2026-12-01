@@ -49,13 +49,13 @@ that habit is what found every defect listed above.
 
 ## Where the frames come from
 
-`go run ./cmd/radar-frames` (the taskfile runs it) writes `frames/*.geojson` plus a `frames/frames.json` manifest,
+`go run ./cmd/radar frames` (the taskfile runs it) writes `frames/*.geojson` plus a `frames/frames.json` manifest,
 from one of two places:
 
 | Mode | Command | Used by |
 |---|---|---|
-| Over HTTP | `radar-frames --frames 1 --from http://localhost:8080` | `task smoke` |
-| In-process | `radar-frames --frames 20` | `task viewer` |
+| Over HTTP | `radar frames --frames 1 --from http://localhost:8080` | `task smoke` |
+| In-process | `radar frames --frames 20` | `task viewer` |
 
 The HTTP mode is deliberate for smoke testing: it exercises the real route,
 media type and metadata header, so a broken wire contract fails here.
@@ -72,7 +72,7 @@ index.html   Leaflet + OSM, range rings at 50/100/150/200 km and the
              RANGE_LIMIT_KM clip, dBZ legend, play/pause and a frame scrubber.
              Canvas renderer: 20 full-resolution frames is ~6M vertices, which
              the default SVG renderer cannot hold.
-frames.py    Python original of radar-frames; unused by the taskfile, removed at cut-over.
+frames.py    Python original of `radar frames`; unused by the taskfile, removed at cut-over.
 smoke.mjs    Playwright driver and assertions.
 ```
 

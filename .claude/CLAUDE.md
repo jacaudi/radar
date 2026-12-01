@@ -22,15 +22,16 @@ go.mod, sites.go        package radar: the //go:embed of sites.json, NearestSite
                         IsValidSite. At the root because go:embed cannot reach ../.
 sites.json              163 NEXRAD sites, at the repo ROOT for the embed.
 radarclient/            package radarclient: the Go client both parents import.
-cmd/radar/              the service binary: serve (default), healthcheck, version.
-  main.go               dispatch, exit codes (0 / 1 failure / 2 usage), signals.
+cmd/radar/              the one binary (cobra): serve (default), healthcheck, version,
+                        plus the developer tools perf and frames.
+  main.go               newRootCmd, exit codes (0 / 1 failure / 2 usage), signals.
   config.go             loadConfig: the environment lookup handed to internal/config.
   serve.go              build() wires every package; serve() runs both servers
                         and sequences shutdown.
   memlimit.go           GOMEMLIMIT from the cgroup (85% of memory.max).
   healthcheck.go        `radar healthcheck` — the image has no shell or curl.
-cmd/radar-frames/       builds the viewer's frame set (replaces frames.py).
-cmd/radar-perf/         measures/gates performance: stage timings, benchstat compare.
+  frames.go             `radar frames`: the viewer's frame set (replaces frames.py).
+  perf*.go              `radar perf`: stage timings, cache turnover, benchstat compare.
 internal/
   basemap/              embedded Natural Earth layers (data/, gen/), decoded once.
   cache/                byte- and entry-bounded LRU for rendered payloads.
@@ -200,7 +201,7 @@ In run order:
 `smoke:client`: the Go client against the same container (`task go:test-integration`
 with `RADAR_BASE_URL`/`RADAR_SITE` set inline).
 
-`smoke:viewer` (`radar-frames --frames 1 --from http://localhost:PORT`, then
+`smoke:viewer` (`radar frames --frames 1 --from http://localhost:PORT`, then
 `tools/viewer/smoke.mjs`): every frame loads with no page error, the first
 frame's GeoJSON is a `FeatureCollection`, and **at least 500 pixels are
 painted** onto the map (`MIN_PAINTED_PIXELS`). That last check is the reason

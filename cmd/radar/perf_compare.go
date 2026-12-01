@@ -32,7 +32,7 @@ func newPerfCompareCmd() *cobra.Command {
 standard input. Exit 1, listing the rows, when any row is more than 10% slower
 with p < 0.05; improvements, insignificant changes and the geomean never fail.`,
 		Example: "  go tool benchstat -format csv baseline.txt new.txt | radar perf compare",
-		Args:    cobra.NoArgs,
+		Args:    noArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			bad, err := failures(cmd.InOrStdin())
 			if err != nil {

@@ -51,7 +51,7 @@ func newPerfMeasureCmd(lookup func(string) (string, bool)) *cobra.Command {
 the four source × format pairs, and print one benchmark line per stage and run.
 tools/reference/perf_python.py prints the same lines for the Python service.`,
 		Example: "  radar perf measure --runs 10",
-		Args:    cobra.NoArgs,
+		Args:    noArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			if runs < 1 {
 				return usageError(fmt.Sprintf("--runs must be at least 1, got %d", runs))

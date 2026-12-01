@@ -34,7 +34,7 @@ func newPerfFetchCmd(lookup func(string) (string, bool)) *cobra.Command {
 product from live storage into the data directory, with refs.json naming them.
 Both sides of the Go-versus-Python comparison then decode and render these bytes.`,
 		Example: "  radar perf fetch --dir testdata/perf",
-		Args:    cobra.NoArgs,
+		Args:    noArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			return runFetch(cmd.Context(), lookup, dir, cmd.OutOrStdout())
 		},

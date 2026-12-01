@@ -42,7 +42,7 @@ func newPerfTurnoverCmd(lookup func(string) (string, bool)) *cobra.Command {
 storage, and print the payload cache's bytes, entries and evictions once a
 minute, plus how many renders the poller published.`,
 		Example: "  radar perf turnover --minutes 10 --targets KATX:l2:png,TLX:l3:geojson",
-		Args:    cobra.NoArgs,
+		Args:    noArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			if minutes < 1 {
 				return usageError(fmt.Sprintf("--minutes must be at least 1, got %d", minutes))

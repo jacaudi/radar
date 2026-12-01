@@ -3,6 +3,6 @@
   "private": true,
   "type": "module",
   "description": "Map viewer used as the radar service's application smoke test",
-  "engines": { "node": "24" },
+  "engines": { "node": "26" },
   "dependencies": { "playwright": "^1.48" }
 }

@@ -159,6 +159,14 @@ in `*_test.go`, excluding `service/`). Write the failing test first.
 Merge gate: `task ci` clean — both languages' lint and tests, including
 `0 issues.` from `golangci-lint` and `mypy --strict` for the legacy service.
 
+CI (`.github/workflows/ci.yaml`) runs on every push: `task ci`, then — on `main`
+or a branch with an open PR — a multi-arch image to `ghcr.io/jacaudi/radar` and
+`task smoke` against that image (viewer leg included). The one required status
+check is `ci`. On `main`, release-please opens a release PR from Conventional
+Commits (`release-please-config.json`); merging it tags the release, and the
+tagged image is rebuilt and smoke-tested. PR titles must be Conventional Commits. The release
+workflows need the `APP_ID` / `APP_PRIVATE_KEY` repository secrets.
+
 ### 2. Application smoke test — `task smoke`
 
 A green unit suite has never once proven a render works. Every rendering
@@ -173,7 +181,8 @@ Before calling packaging or any rendering change done:
 task smoke
 ```
 
-It builds the image (`deps: [build]`), starts the container (API 8080 → `PORT`,
+It builds the image (skipped when `IMAGE` is set in the environment, as in CI,
+where the prebuilt GHCR image is tested as is), starts the container (API 8080 → `PORT`,
 admin 9090, `--stop-timeout 60`), runs the checks, and tears everything down
 even when one fails. `SMOKE_VIEWER=false` skips the viewer leg (no browser).
 In run order:

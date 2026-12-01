@@ -3,7 +3,9 @@ version: "3"
 vars:
   SERVICE_DIR: service
   VIEWER_DIR: tools/viewer
-  IMAGE: radar:dev
+  # IMAGE from the environment (CI passes the pushed, digest-pinned image) is
+  # used as is and `task smoke` skips the build; unset, it builds radar:dev.
+  IMAGE: '{{.IMAGE | default "radar:dev"}}'
   CONTAINER: radar-smoke
   # Each is overridable from the environment or the command line:
   #   task smoke CONTAINER_CLI=podman BUILD_FLAGS="--format docker"
@@ -118,7 +120,7 @@ tasks:
       BUILD_DATE: {sh: date -u +%Y-%m-%dT%H:%M:%SZ}
     cmds:
       - task: licenses
-      - "{{.CONTAINER_CLI}} build {{.BUILD_FLAGS}} --build-arg RADAR_SERVICE_COMMIT={{.GIT_COMMIT}} --build-arg RADAR_SERVICE_DATE={{.BUILD_DATE}} -t {{.IMAGE}} ."
+      - "{{.CONTAINER_CLI}} build {{.BUILD_FLAGS}} --build-arg COMMIT={{.GIT_COMMIT}} --build-arg DATE={{.BUILD_DATE}} -t {{.IMAGE}} ."
 
   build:multiarch:
     desc: >-
@@ -133,12 +135,14 @@ tasks:
       TARGET_FLAG: '{{if eq .CONTAINER_CLI "podman"}}--manifest{{else}}-t{{end}}'
     cmds:
       - task: licenses
-      - "{{.CONTAINER_CLI}} build {{.BUILD_FLAGS}} --platform linux/amd64,linux/arm64 --build-arg RADAR_SERVICE_COMMIT={{.GIT_COMMIT}} --build-arg RADAR_SERVICE_DATE={{.BUILD_DATE}} {{.TARGET_FLAG}} {{.IMAGE}} ."
+      - "{{.CONTAINER_CLI}} build {{.BUILD_FLAGS}} --platform linux/amd64,linux/arm64 --build-arg COMMIT={{.GIT_COMMIT}} --build-arg DATE={{.BUILD_DATE}} {{.TARGET_FLAG}} {{.IMAGE}} ."
 
   smoke:
     desc: Application smoke test — real data through the container, onto a map
-    deps: [build]
     cmds:
+      - task: build
+        # A prebuilt image (IMAGE set in the environment) is tested as is.
+        if: '[ -z "${IMAGE:-}" ]'
       - defer: { task: smoke:down }
       - task: smoke:up
       # Eight wire-level checks, then the Go client against the same

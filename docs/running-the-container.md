@@ -39,7 +39,7 @@ podman drops `HEALTHCHECK` from OCI-format images), pushed afterwards with
 `podman manifest push`.
 
 Version, commit and build date are stamped in at build time
-(`RADAR_SERVICE_VERSION`, `RADAR_SERVICE_COMMIT`, `RADAR_SERVICE_DATE` build
+(`VERSION`, `COMMIT`, `DATE` build
 args; the `task` targets pass the commit and date).
 
 ## 2. Run

@@ -1003,7 +1003,7 @@ freshness guard (20 min) and its cache time (10 min).
    module's licence files, sorted with `LC_ALL=C`, plus Go's own `LICENSE`; D27).
    `task build` builds the host architecture and `task build:multiarch` both
    (docker: a buildx builder; podman: `--manifest`); both pass
-   `RADAR_SERVICE_COMMIT` and `RADAR_SERVICE_DATE` (`git rev-parse HEAD` and a UTC
+   `COMMIT` and `DATE` (`git rev-parse HEAD` and a UTC
    timestamp) as build args, which set `main.commit` and `main.date` next to
    `main.version` (D11, D12). The Dockerfile is **Go-only on this branch**: `main`
    still builds the Python image until cut-over (D10; ledger: "Dockerfile

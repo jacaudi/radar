@@ -35,6 +35,7 @@ tasks:
       - task: repo:ci
       - task: py:lint
       - task: py:test
+      - task: py:fixtures
       - task: go:ci
 
   test:
@@ -48,6 +49,14 @@ tasks:
     dir: "{{.SERVICE_DIR}}"
     cmds:
       - uv run pytest -v
+
+  py:fixtures:
+    desc: Fail if a fixture copied into testdata/ differs from its Python original (goes with service/ at cut-over)
+    cmds:
+      - cmp testdata/fixtures/KATX_test.ar2v.gz {{.SERVICE_DIR}}/tests/fixtures/KATX_test.ar2v.gz
+      - cmp testdata/fixtures/smoke_l2.bin {{.SERVICE_DIR}}/src/radar_service/fixtures/smoke_l2.bin
+      - cmp testdata/fixtures/smoke_l3.nids {{.SERVICE_DIR}}/src/radar_service/fixtures/smoke_l3.nids
+      - cmp testdata/fixtures/metadata_envelope.json {{.SERVICE_DIR}}/tests/fixtures/metadata_envelope.json
 
   lint:
     desc: Lint and type-check both languages

@@ -79,7 +79,7 @@ those maps.
 ## Commands
 
 ```bash
-task ci            # everything: py:lint, py:test, then go:ci — run before merging
+task ci            # everything: py:lint, py:test, py:fixtures, then go:ci — run before merging
 task test          # py:test then go:test
 task lint          # py:lint then go:lint
 task fmt           # py:fmt then go:fmt
@@ -271,7 +271,9 @@ service/tests/          29 test_*.py modules.
 - Python is pinned `>=3.12,<3.13`, deps are uv-managed, and `uv.lock` **is
   committed**. Never invoke `python`, `pip`, or `pipx` directly; `uv` and `uvx`
   only. Commands: `task py:test` (`uv run pytest -v`), `task py:lint` (ruff
-  check/format, `mypy src`, and ruff on `../tools`), `task py:fmt`, `task py:sync`.
+  check/format, `mypy src`, and ruff on `../tools`), `task py:fmt`, `task py:sync`,
+  and `task py:fixtures` (in `task ci`: the copies in `testdata/fixtures/` must
+  stay byte-identical to their originals here; delete it with `service/`).
 - **Unit tests stay silent.** S3 is faked with `moto`. `pyproject.toml` has four
   `filterwarnings` entries, each scoped to an exact upstream message. Do not
   widen them to a bare `ignore`, and do not add `filterwarnings = ["error"]` —

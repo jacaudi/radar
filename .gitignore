@@ -22,3 +22,6 @@ tools/viewer/*.png
 
 # Local override of the lint plugin source (see .taskfiles/go.yml gcl:build).
 .custom-gcl.local.yml
+
+# chart dependencies — built from Chart.lock by `task repo:chart:deps`
+/chart/charts/

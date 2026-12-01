@@ -18,6 +18,8 @@ vars:
   SITE: '{{.SITE | default "KSGF"}}'
 
 includes:
+  repo:
+    taskfile: .taskfiles/repo.yml
   go:
     taskfile: .taskfiles/go.yml
 
@@ -30,6 +32,7 @@ tasks:
   ci:
     desc: Everything CI runs, both languages. Run this before merging.
     cmds:
+      - task: repo:ci
       - task: py:lint
       - task: py:test
       - task: go:ci

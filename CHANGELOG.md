@@ -1,0 +1,122 @@
+# Changelog
+
+## 0.1.0 (2026-12-01)
+
+
+### ⚠ BREAKING CHANGES
+
+* **service:** rewrite the radar service in go behind the same /v1/scan contract ([#1](https://github.com/jacaudi/radar/issues/1))
+
+### Features
+
+* **api:** accept ?min_dbz= to set the GeoJSON floor per request ([418cc90](https://github.com/jacaudi/radar/commit/418cc90f46a4d6acfcce0bc84d1f6b9c87f7f6a4))
+* **api:** GET /metrics via one OTel MeterProvider ([c954eac](https://github.com/jacaudi/radar/commit/c954eaca1fec60044bcf43f93f78a630ab814847))
+* **api:** GET /ready ([0c86aaa](https://github.com/jacaudi/radar/commit/0c86aaa011dcb1dd4536e88043ecdefd5447a7ed))
+* **client:** Config, New, the transport stack, and both encodings ([ce3b4ed](https://github.com/jacaudi/radar/commit/ce3b4edafdcb16c1dedce72b1b0b58d7c53877c9))
+* **client:** functional options that write straight into url.Values ([05b8b6c](https://github.com/jacaudi/radar/commit/05b8b6c1c8c1efb5643ba293acaa8894f92739d6))
+* **client:** module skeleton, the embedded site table, the go-tricorder lint gate, and a two-language taskfile ([ce6f905](https://github.com/jacaudi/radar/commit/ce6f90517b79d5516915881bd9c7ff24068c15f6))
+* **client:** NearestSite and IsValidSite over the embedded table ([bbbfdfa](https://github.com/jacaudi/radar/commit/bbbfdfa47a3193f2922b1db8792c0321609e3748))
+* **client:** port DRAS's retry transport onto a per-status attempt table ([981ab90](https://github.com/jacaudi/radar/commit/981ab9037ae522b79a063d383270c1d9c91bf6a5))
+* **client:** the six sentinels and the structured APIError ([031c51b](https://github.com/jacaudi/radar/commit/031c51b784bbcd7c07ac22398e40bc21938622fb))
+* **client:** the X-Radar-Metadata decoder, shared by both encodings ([29520c5](https://github.com/jacaudi/radar/commit/29520c5c1391e6974fb2694857600c41d7de9704))
+* **config:** add the four READY_* knobs ([65d55db](https://github.com/jacaudi/radar/commit/65d55db51e80502b8016c070b841b0058f8c668a))
+* **docker:** containerize the service ([16fd95b](https://github.com/jacaudi/radar/commit/16fd95b84bb9acc9403aab6813d97b3eb34e7984))
+* **geojson:** drop the capture floor to 0 dBZ ([eeb79a5](https://github.com/jacaudi/radar/commit/eeb79a52457f1318629f10a5d319edd04e395174))
+* **geojson:** raise the capture floor to 15 dBZ ([2299058](https://github.com/jacaudi/radar/commit/22990581da70db002ee6c994e6ace9e0b83578db))
+* **geojson:** raise the capture floor to 20 dBZ ([89385df](https://github.com/jacaudi/radar/commit/89385df7c23f6b7f2f6135ade3ec97a9da722bc2))
+* **readiness:** decode Level II at startup, closing the last decode gap ([1896657](https://github.com/jacaudi/radar/commit/1896657d2db9b3c98beba53d9d70dc0f57d55501))
+* **readiness:** network checks, the refresher, and static retry ([9e328f8](https://github.com/jacaudi/radar/commit/9e328f89d294b9b82c6b48378a381414a8e918d2))
+* **readiness:** render_queue check with hysteresis in both directions ([7e4df82](https://github.com/jacaudi/radar/commit/7e4df821e1997a11d8a756351f65782f2ade4ebe))
+* **readiness:** start the monitor, export §7.4's metrics, smoke both ([f88c7f1](https://github.com/jacaudi/radar/commit/f88c7f1ae9d02274aac9dab1716a086a799d7f32))
+* **readiness:** startup smoke render, from a fixture that ships ([d61ce76](https://github.com/jacaudi/radar/commit/d61ce763a7b41c6eb9f562b7ec781eefa9bd5131))
+* **readiness:** the check result model ([79de59f](https://github.com/jacaudi/radar/commit/79de59f9464a6c1b9734222387ea7532ca4f02bc))
+* **readiness:** the four static checks ([ae60026](https://github.com/jacaudi/radar/commit/ae600268286a081ed98119aa31fb956d3b7a880b))
+* **service:** rewrite the radar service in go behind the same /v1/scan contract ([#1](https://github.com/jacaudi/radar/issues/1)) ([fc4882d](https://github.com/jacaudi/radar/commit/fc4882d8c0a463cc0e0965e42f2433109c24eede))
+* **task-10:** byte-budgeted payload cache ([631507c](https://github.com/jacaudi/radar/commit/631507cc4990a14775384de4f8f5b33d13c8aac7))
+* **task-11:** bounded render queue with fail-fast admission ([097aa22](https://github.com/jacaudi/radar/commit/097aa22a78fe5f09538895bc4e976a3554477b12))
+* **task-12:** request orchestration with discovery-first cache keys ([c0562e2](https://github.com/jacaudi/radar/commit/c0562e2424fd3fe597ecc44fe359803b0952faa1))
+* **task-13:** v1 wire contract serving the full source x format matrix ([52901af](https://github.com/jacaudi/radar/commit/52901afd95c05cd06aab160164dc6df17fb2ecd9))
+* **task-1:** project scaffolding, test harness, and fixtures ([fefea60](https://github.com/jacaudi/radar/commit/fefea6036623f53f37101dea6027f156601b4ade))
+* **task-2:** site table with both ICAO and 3-char code forms ([62b575e](https://github.com/jacaudi/radar/commit/62b575eb26d5136d5d0ac73150c815744962bc79))
+* **task-3:** error code set and environment configuration ([44f725f](https://github.com/jacaudi/radar/commit/44f725f399c4eaffc3d5b6c3b9b8795a0f64dcd0))
+* **task-4:** source-agnostic domain model ([0205a81](https://github.com/jacaudi/radar/commit/0205a81bf568118cf137780d8c0371c02b7cecc2))
+* **task-5:** Source protocol and the Level III source ([a837750](https://github.com/jacaudi/radar/commit/a8377500dc09fea01f8455359891bb4e98ef98f4))
+* **task-6:** Level II source with explicit sweep selection ([f3b5d52](https://github.com/jacaudi/radar/commit/f3b5d521d6aa47c33d243441dc77ab56ef6c0c4c))
+* **task-7:** Renderer protocol and GeoJSON renderer across both sources ([62594e6](https://github.com/jacaudi/radar/commit/62594e6acc2f6e14dcc3b6c6f144f5781ab850f7))
+* **task-8:** port basemap, furniture, style, and view presets from dras ([7ba6eea](https://github.com/jacaudi/radar/commit/7ba6eea5310ae11effc010c1cc7328384b606289))
+* **task-9:** PNG renderer across both sources ([3846bd2](https://github.com/jacaudi/radar/commit/3846bd2f9819ce1cc4d0f090dcf950840368dbc0))
+* **tools:** promote the map viewer to the application smoke test ([3607246](https://github.com/jacaudi/radar/commit/36072468aedcacf032f37c180c9d8ad29e8d7508))
+
+
+### Bug Fixes
+
+* **client:** do not dereference a missing response in the redirect transport ([e913921](https://github.com/jacaudi/radar/commit/e9139213e9250c8fea10d3f5c66417fd29d90d70))
+* **client:** keep the error code when only the detail is unusable ([b9eb898](https://github.com/jacaudi/radar/commit/b9eb898294db662325771fb2f6ee0aba3cff2567))
+* **client:** reject a BaseURL ending in a bare ? or # in New ([cab75d2](https://github.com/jacaudi/radar/commit/cab75d2419df03d56e12e7a95f2048a8ebad041f))
+* **client:** stop following redirects, so a Location header cannot reach error text ([68af9e4](https://github.com/jacaudi/radar/commit/68af9e4a17aa73d0f47894f5819d05b08e27ddbf))
+* **client:** stricter BaseURL handling, a typed Metadata.Source, and two tests that could not fail ([5662fd2](https://github.com/jacaudi/radar/commit/5662fd2217987f9038cc58c05ae2a28214773a60))
+* **docs:** correct the alert recipe, the middleware claim, and six weak ([1a59169](https://github.com/jacaudi/radar/commit/1a59169f5ea964f904196952d3c3fddc6ce65cca))
+* **geojson:** colour isobands with the PNG's reflectivity scale ([c73876f](https://github.com/jacaudi/radar/commit/c73876f7d667353c54487a387e36b65920c7e303))
+* **geojson:** separate the data floor from the display cut, and size the edge budget by range ([19283e1](https://github.com/jacaudi/radar/commit/19283e149cb34e62e3314c8a05bff26b5b15cd89))
+* **geojson:** stop rendering radial wedges at the sweep edges ([558c878](https://github.com/jacaudi/radar/commit/558c87890e4103deb40ac603254e0d3592031a82))
+* **httpretry:** cap an absurd Retry-After instead of overflowing into an immediate retry ([b389104](https://github.com/jacaudi/radar/commit/b3891048f6b86545f5e72c517095b1dd3dfacbe0))
+* **httpretry:** stop retrying a scheme mismatch, and harden three transport tests ([060315f](https://github.com/jacaudi/radar/commit/060315fe4ea1becb8e2432c72b9f50b746850193))
+* **integration:** close the whole-branch review's blocking and significant findings ([f28483c](https://github.com/jacaudi/radar/commit/f28483cd92472b4db1de73c651df0f66d31a9995))
+* **integration:** validate the product before keying a lock on it ([080b5f7](https://github.com/jacaudi/radar/commit/080b5f76ede9c9046b9da97b8003b23ae40ed60e))
+* **metrics:** type the instruments, and stop the docs describing output ([c610540](https://github.com/jacaudi/radar/commit/c6105404938f29a2eaa7fff2b4a300f25702f174))
+* **png:** draw the scan time, not an age, into a cached image ([ca3cba9](https://github.com/jacaudi/radar/commit/ca3cba9e73f4ef662ec2e83495089d9e9c1a9e33))
+* **png:** drop footer fields to fit a narrow image, and size the strip in inches ([52e6036](https://github.com/jacaudi/radar/commit/52e60368f001de9a00d7e3d09c80fe5519f59296))
+* **png:** give the scale bar label the same white halo as the city labels ([f6cb6d5](https://github.com/jacaudi/radar/commit/f6cb6d5a2a71146fe55683ab7f4afcac86b69705))
+* **png:** move the dBZ colour bar under the map, and fill water to every edge ([cf78b92](https://github.com/jacaudi/radar/commit/cf78b927a3698f40bd94ec13707e701b5c9f5fd8))
+* **png:** print "v" only before a version number in the footer ([7611105](https://github.com/jacaudi/radar/commit/7611105493eefa61c7e0c7053cb4e6846345fc28))
+* **png:** stop drawing Py-ART's default latitude and longitude grid ([eb8557f](https://github.com/jacaudi/radar/commit/eb8557f1e601ae1fcf5ad4859bf225c898b6d561))
+* **png:** with the footer off, put its line in a strip above the map ([6ef69aa](https://github.com/jacaudi/radar/commit/6ef69aaa2fe379b232c42884974e78fb4996dae1))
+* **readiness:** report render_queue when it is not gating, and stop the ([4017464](https://github.com/jacaudi/radar/commit/40174649ada0fbceb065796fa840cca5789f7e15))
+* **render:** clip gates beyond RANGE_LIMIT_KM before rendering ([3a55cc7](https://github.com/jacaudi/radar/commit/3a55cc7600e5fcdedae5e51f19e8647fd9e91126))
+* **render:** put green back on the reflectivity scale ([adceb72](https://github.com/jacaudi/radar/commit/adceb72bd97e6b8d6202641fb5c769597c727e5f))
+* **task-12:** fold Level II volume progress into the cache key ([d6f88c5](https://github.com/jacaudi/radar/commit/d6f88c58d4511e41cd7c7beb107343adca825881))
+* **task-13:** close three wire-surface gaps found by probing the running app ([014746c](https://github.com/jacaudi/radar/commit/014746c13201c461909ce63c90d8ad0af9d97b2f))
+* **task-2:** add verified overseas ICAO exceptions RKJK/RKSG/RODN ([d15a2b6](https://github.com/jacaudi/radar/commit/d15a2b68d4d610cf9d9f10b9df51161aa06c0e8c))
+* **task-2:** finish the 13-&gt;16 amendment and add generator guards ([6865375](https://github.com/jacaudi/radar/commit/68653757fc4497a456dc3f5a7e95f7ea9b928cb5))
+* **task-3:** cgroup test now runner-independent, NoReturn on _blank ([07b9dd5](https://github.com/jacaudi/radar/commit/07b9dd519e1559640afd81fb99443d930c70c6ff))
+* **task-3:** close config fail-fast hole, single-source defaults ([ae609b0](https://github.com/jacaudi/radar/commit/ae609b0ceaeb9baafa513a336ee5209f1441b0bc))
+* **task-4:** _iso_z verifies UTC instead of stamping Z blind ([6f94d38](https://github.com/jacaudi/radar/commit/6f94d3887a79cb3727c7e80873f29b03f75270d5))
+* **task-5:** build_sources only builds sources that exist ([ce6a1c2](https://github.com/jacaudi/radar/commit/ce6a1c2964bf9d2a8dce7288197310db378a061a))
+* **task-5:** catch BotoCoreError too, and move MPLBACKEND to the package init ([9c9bcab](https://github.com/jacaudi/radar/commit/9c9bcab31413ddaa06ed6d76eb917ec2712f4180))
+* **task-6:** header-only Level II volume must not beat a usable one ([0c05b6d](https://github.com/jacaudi/radar/commit/0c05b6d08a81f5ac0b255cad58128e11fa14217f))
+* **task-7:** build only what exists in get_renderer, make iso_z public ([a35ed93](https://github.com/jacaudi/radar/commit/a35ed93d6a082ab293984451e92d995db23f51ed))
+* **task-7:** parse negative contour bands, single-source the data extent ([50d3d20](https://github.com/jacaudi/radar/commit/50d3d20b94a5a3767baa0394dac67e4de9de5b05))
+* **task-8:** drop redundant Agg backend line, restore style.py rationale ([ad45ee7](https://github.com/jacaudi/radar/commit/ad45ee75df2d13fe0e07c9f1e720de9fc090e335))
+* **task-9:** close the PNG figure leak found in review ([9e1505c](https://github.com/jacaudi/radar/commit/9e1505c2e8363dc21b25ae752fad618d6da4409c))
+* **tasks,docs:** the smoke leg's environment, the gate's description, and stale comments ([cba0a65](https://github.com/jacaudi/radar/commit/cba0a652f3d6df456cf37d53b23a23adca2124d4))
+* **tasks:** make three Go tasks independent of the caller's environment ([6d96cce](https://github.com/jacaudi/radar/commit/6d96cceec67e1d6961bc7be34384c0f97fccdf62))
+* **test,docs:** close two regressions the fix wave introduced ([85a2b55](https://github.com/jacaudi/radar/commit/85a2b55c380f6a8202561fe8c25f6688a9b2eb02))
+
+
+### Refactors
+
+* **client:** spell the "radar GET &lt;path&gt;:" error lead once ([2136617](https://github.com/jacaudi/radar/commit/213661726d44b197d6642ec80f2d396a621feb45))
+
+
+### Documentation
+
+* add optional raw source archive ([a4c7f8b](https://github.com/jacaudi/radar/commit/a4c7f8bf6603e142dfc8603f0410e61d9e3a6080))
+* add OTel observability with two sinks per signal, and probe starvation guards ([7f93c60](https://github.com/jacaudi/radar/commit/7f93c60ec2f330f434e97d2335a5e7e1398a570d))
+* add unified radar service design ([da5ba68](https://github.com/jacaudi/radar/commit/da5ba68a3113a02e8ef6eb5ae328fec01449bd98))
+* archive destination becomes a URI, local or S3 ([2733fc3](https://github.com/jacaudi/radar/commit/2733fc3282349d42e378bb88a56e0f0fca049960))
+* **claude:** add repo guidance with a two-layer testing contract ([2e17d0c](https://github.com/jacaudi/radar/commit/2e17d0ce8586e8d1b2e234820d14fa1fd1e63e17))
+* **client:** correct four comment sentences the fix-wave re-review found inaccurate ([ca609c9](https://github.com/jacaudi/radar/commit/ca609c9c448487b29a58bc51aed9e2e8a2c93107))
+* **client:** record the follow-ups in the design's amendment note ([d1a9abd](https://github.com/jacaudi/radar/commit/d1a9abd065abe5e770c5a4e0587794a185f436e0))
+* correct design defects found by the plan gate ([ecb9985](https://github.com/jacaudi/radar/commit/ecb99853da0e86f144c3a1543f1d3963f88ba09a))
+* default READY_FAIL_ON_QUEUE_FULL to true ([f08b9d8](https://github.com/jacaudi/radar/commit/f08b9d8b33498793c0dde61e7630beec043f665d))
+* drop the implementation plans from the tree ([f42f43e](https://github.com/jacaudi/radar/commit/f42f43e87cdfb780f6832472cbeb78ece8287c2a))
+* move design to docs/designs/ for the feature-workflow Spec: convention ([e9d6228](https://github.com/jacaudi/radar/commit/e9d62281140702993f1c013fb12c70ca26a566e8))
+* radar deploys as its own Service, not a pod sidecar ([2989905](https://github.com/jacaudi/radar/commit/298990561787a150eb04fc9824672370a6a13c8c))
+* revision pass resolving adversarial review findings ([f2ac102](https://github.com/jacaudi/radar/commit/f2ac10217defa24ecf26aba099be74f764ba23ba))
+* **smoke:** make reading /tmp/smoke.png part of the smoke routine ([d44d109](https://github.com/jacaudi/radar/commit/d44d109644cbcae5531ce47d52181df591bd5d59))
+* span lines are DEBUG-level, drop TRACE_SPANS_TO_STDOUT ([72d13ee](https://github.com/jacaudi/radar/commit/72d13eefbc4ca36e086e462cfb9fe0105946ac83))
+
+
+### Miscellaneous Chores
+
+* **gitignore:** ignore docs/prompts ([7ec3d47](https://github.com/jacaudi/radar/commit/7ec3d47e43e2cd850fc96db527c06012354ad07a))

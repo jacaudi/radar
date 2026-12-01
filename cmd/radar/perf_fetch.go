@@ -32,7 +32,7 @@ func newPerfFetchCmd(lookup func(string) (string, bool)) *cobra.Command {
 		Short: "Pin the newest complete KTLX Level II volume and the latest TLX N0B product into the data directory",
 		Long: `Download the newest complete KTLX Level II volume and the latest TLX N0B
 product from live storage into the data directory, with refs.json naming them.
-Both sides of the Go-versus-Python comparison then decode and render these bytes.`,
+radar perf measure then decodes and renders these bytes.`,
 		Example: "  radar perf fetch --dir testdata/perf",
 		Args:    noArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {

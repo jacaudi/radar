@@ -3,7 +3,6 @@
   "extends": [
     "github>jacaudi/renovate-config:base",
     "github>jacaudi/renovate-config:go",
-    "github>jacaudi/renovate-config:python",
     "github>jacaudi/renovate-config:automerge"
   ]
 }

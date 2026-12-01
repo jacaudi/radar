@@ -18,8 +18,8 @@ const optionCContourpyTolerance = 0.001
 // Isobands, fed exactly what the renderer feeds it (the floor-kept rule and
 // the decimation of geojson.py), covers the same area per band, in gate x ray
 // index space, as contourpy contourf(corner_mask=True) on the same array
-// (testdata/reference/<id>/contourpy_bands_c.json, written by
-// tools/reference/contourpy_bands.py).
+// (testdata/reference/<id>/contourpy_bands_c.json, written by the reference
+// tooling's contourpy_bands.py, removed after v0.1.0).
 func TestIsobandsMatchContourpyOptionC(t *testing.T) {
 	for _, id := range []string{"l2-storm", "l2-progress", "tlx-n0b"} {
 		t.Run(id, func(t *testing.T) {

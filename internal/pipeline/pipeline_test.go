@@ -340,7 +340,7 @@ func scrape(t *testing.T, h http.Handler) string {
 	return rec.Body.String()
 }
 
-// --- port of service/tests/test_service.py ---
+// --- ported from the Python service's test_service.py (removed after v0.1.0) ---
 
 func TestServesARender(t *testing.T) {
 	pt := newParts(t)

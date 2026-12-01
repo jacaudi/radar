@@ -19,8 +19,8 @@ import (
 	"github.com/jacaudi/radar/internal/scan"
 )
 
-// siteListing is one site of testdata/discovery/listing-*.json.gz
-// (tools/reference/capture_listing.py).
+// siteListing is one site of testdata/discovery/listing-*.json.gz (captured by
+// the reference tooling's capture_listing.py, removed after v0.1.0).
 type siteListing struct {
 	Prefixes []string              `json:"prefixes"`
 	TSec     int64                 `json:"t"`

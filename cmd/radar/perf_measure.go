@@ -48,8 +48,8 @@ func newPerfMeasureCmd(lookup func(string) (string, bool)) *cobra.Command {
 		Use:   "measure",
 		Short: "Time the four cache-miss stages of every source × format pair, as benchmark lines",
 		Long: `Time discovery (live), download (live), decode and render of the pinned scans for
-the four source × format pairs, and print one benchmark line per stage and run.
-tools/reference/perf_python.py prints the same lines for the Python service.`,
+the four source × format pairs, and print one benchmark line per stage and run,
+in the format benchstat reads.`,
 		Example: "  radar perf measure --runs 10",
 		Args:    noArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
@@ -74,7 +74,7 @@ func runMeasure(ctx context.Context, lookup func(string) (string, bool), dir str
 		return err
 	}
 	// One untimed pass per pair first: a long-lived service pays first-use
-	// costs once, and so does the Python side.
+	// costs once, so the timed runs leave them out.
 	for i := range pairs {
 		p := &pairs[i]
 		if err := p.renderOnce(ctx); err != nil {

@@ -85,7 +85,8 @@ func TestVersionJSON(t *testing.T) {
 	}
 }
 
-// Ports service/tests/test_version.py: the build default is "development".
+// The build default is "development" (ported from the Python service's
+// test_version.py, removed after v0.1.0).
 func TestVersionDefaultsToDevelopment(t *testing.T) {
 	if version != "development" {
 		t.Errorf("version = %q, want development", version)

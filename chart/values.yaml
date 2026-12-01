@@ -87,6 +87,32 @@ ingress:
   #   hosts:
   #     - radar.example.com
 
+# -- Gateway API HTTPRoute for the API port only (the backend is always the Service
+# port `service.port`; the metrics port is never routed). Needs the Gateway API CRDs
+# and an existing Gateway. radar does not limit clients: apply per-client rate limits
+# in your gateway's policy in front of /v1/scan.
+route:
+  enabled: false
+  annotations: {}
+  labels: {}
+  # -- Gateways to attach to (required when enabled)
+  parentRefs: []
+  # - name: gateway
+  #   namespace: gateway-system
+  #   sectionName: https
+  # -- Hostnames to match
+  hostnames: []
+  # - radar.example.com
+  # -- Rules. Each rule may set matches, filters and timeouts; its backend is always
+  # the API port. Empty means one rule matching PathPrefix /.
+  rules: []
+  # - matches:
+  #     - path:
+  #         type: PathPrefix
+  #         value: /v1
+  #   timeouts:
+  #     request: 30s
+
 # -- Metrics and monitoring configuration
 metrics:
   serviceMonitor:

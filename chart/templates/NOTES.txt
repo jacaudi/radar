@@ -4,13 +4,13 @@ To verify the deployment:
   kubectl get pods -l app.kubernetes.io/name={{ include "bjw-s.common.lib.chart.names.name" . }}
 
 The API is on port {{ .Values.service.port }} of the Service. /metrics is on the
-separate metrics port ({{ .Values.service.metricsPort }}): scrape it, and keep it off any ingress.
+separate metrics port ({{ .Values.service.metricsPort }}): scrape it, and keep it off any ingress or route.
 
 Try it from inside the cluster:
   kubectl run -it --rm curl --image=curlimages/curl --restart=Never -- \
     curl -s http://{{ include "bjw-s.common.lib.chart.names.fullname" . }}:{{ .Values.service.port }}/ready
 
-radar does not limit clients. Put per-client rate limits at the ingress in
+radar does not limit clients. Put per-client rate limits at the ingress or gateway in
 front of /v1/scan.
 
 Every setting is an environment variable, set through `env` in values.yaml:

@@ -41,6 +41,12 @@ and passes it to the bjw-s common library loader
   {{- $_ := set $bjwsValues "ingress" $ingress.ingress -}}
 {{- end -}}
 
+{{/* Route (Gateway API) */}}
+{{- $route := include "radar.values.route" . | fromYaml -}}
+{{- if $route -}}
+  {{- $_ := set $bjwsValues "route" $route.route -}}
+{{- end -}}
+
 {{/* Initialize empty sections if not set */}}
 {{- /* common's PVC helpers read rbac.roles; radar has no RBAC, so seed it empty. */ -}}
 {{- if not (hasKey $bjwsValues "rbac") -}}

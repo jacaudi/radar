@@ -4,9 +4,13 @@
 .gitignore
 .worktrees/
 .superpowers/
+.github/
+.claude/
+README.md
+chart/
 docs/
 service/
-tools/viewer/node_modules
+tools/
 testdata/
 bin/
 Dockerfile

@@ -21,7 +21,7 @@ const (
 )
 
 // refEntry is one pinned scan's reference in refs.json: the fields of a
-// scan.Ref that decoding needs, in a shape perf_python.py reads too.
+// scan.Ref that decoding needs.
 type refEntry struct {
 	Source           string    `json:"source"`
 	Site             string    `json:"site"`

@@ -79,8 +79,8 @@ func TestColorForNaNIsTransparent(t *testing.T) {
 	}
 }
 
-// Ports service/tests/test_colorscale.py: 20-30 dBZ green, 35-40 yellow,
-// 50-55 red on the 5-75 scale.
+// 20-30 dBZ reads green, 35-40 yellow and 50-55 red on the 5-75 scale
+// (ported from the Python service's test_colorscale.py, removed after v0.1.0).
 func TestScaleReadsLikeNWS(t *testing.T) {
 	for _, dbz := range []float64{20, 25, 30} {
 		t.Run(fmt.Sprintf("green_%v", dbz), func(t *testing.T) {

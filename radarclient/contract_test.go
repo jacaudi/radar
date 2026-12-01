@@ -7,9 +7,10 @@ import (
 	"time"
 )
 
-// The other half of the contract test. The fixture is Python's output
-// (service/tests/test_metadata_contract.py asserts to_dict() still produces
-// it); this asserts the Go decoder still reads every field Go knows.
+// The other half of the contract test. The fixture is the /v1/scan metadata
+// the Python service produced (its test_metadata_contract.py held it fixed
+// until the service was removed after v0.1.0); this asserts the Go decoder
+// still reads every field Go knows.
 func TestMetadataDecoder_MatchesTheCommittedFixture(t *testing.T) {
 	raw, err := os.ReadFile("../testdata/fixtures/metadata_envelope.json")
 	if err != nil {

@@ -1,7 +1,6 @@
 version: "3"
 
 vars:
-  SERVICE_DIR: service
   VIEWER_DIR: tools/viewer
   # IMAGE from the environment (CI passes the pushed, digest-pinned image) is
   # used as is and `task smoke` skips the build; unset, it builds radar:dev.
@@ -30,78 +29,30 @@ tasks:
     silent: true
 
   ci:
-    desc: Everything CI runs, both languages. Run this before merging.
+    desc: Everything CI runs. Run this before merging.
     cmds:
       - task: repo:ci
-      - task: py:lint
-      - task: py:test
-      - task: py:fixtures
       - task: go:ci
 
   test:
-    desc: Run both test suites
+    desc: Run the test suite
     cmds:
-      - task: py:test
       - task: go:test
 
-  py:test:
-    desc: Run the Python test suite
-    dir: "{{.SERVICE_DIR}}"
-    cmds:
-      - uv run pytest -v
-
-  py:fixtures:
-    desc: Fail if a fixture copied into testdata/ differs from its Python original (goes with service/ at cut-over)
-    cmds:
-      - cmp testdata/fixtures/KATX_test.ar2v.gz {{.SERVICE_DIR}}/tests/fixtures/KATX_test.ar2v.gz
-      - cmp testdata/fixtures/smoke_l2.bin {{.SERVICE_DIR}}/src/radar_service/fixtures/smoke_l2.bin
-      - cmp testdata/fixtures/smoke_l3.nids {{.SERVICE_DIR}}/src/radar_service/fixtures/smoke_l3.nids
-      - cmp testdata/fixtures/metadata_envelope.json {{.SERVICE_DIR}}/tests/fixtures/metadata_envelope.json
-
   lint:
-    desc: Lint and type-check both languages
+    desc: Lint the repository
     cmds:
-      - task: py:lint
       - task: go:lint
 
-  py:lint:
-    desc: Lint and type-check the Python service
-    dir: "{{.SERVICE_DIR}}"
-    cmds:
-      - uv run ruff check .
-      - uv run ruff format --check .
-      - uv run mypy src
-      # tools/ ships with the repo, so it is held to the same bar. mypy stays
-      # scoped to src: the tools are scripts, not the service's typed surface.
-      - uv run ruff check ../tools
-      - uv run ruff format --check ../tools
-
   fmt:
-    desc: Format both languages
+    desc: Format the Go code
     cmds:
-      - task: py:fmt
       - task: go:fmt
 
-  py:fmt:
-    desc: Format the Python service
-    dir: "{{.SERVICE_DIR}}"
-    cmds:
-      - uv run ruff format .
-      - uv run ruff check --fix .
-      - uv run ruff format ../tools
-      - uv run ruff check --fix ../tools
-
   sync:
-    desc: Install/refresh dependencies for both languages
+    desc: Download the Go module dependencies
     cmds:
-      - task: py:sync
       - task: go:sync
-
-  py:sync:
-    desc: Install/refresh Python dependencies
-    dir: "{{.SERVICE_DIR}}"
-    cmds:
-      - uv sync
 
   licenses:
     desc: Collect the licence and notice files of every module the radar binary links, and Go's own
@@ -262,29 +213,6 @@ tasks:
       RUNS: '{{.RUNS | default "10"}}'
     cmds:
       - go run ./cmd/radar perf measure --runs {{.RUNS}}
-
-  perf:python:
-    desc: The same stage timings for the Python service (the cut-over comparison's other side)
-    dir: "{{.SERVICE_DIR}}"
-    vars:
-      RUNS: '{{.RUNS | default "10"}}'
-    cmds:
-      - UV_PYTHON=3.12 UV_PYTHON_INSTALL_DIR=$HOME/.local/share/uv/python uv run --frozen python -I ../tools/reference/perf_python.py --runs {{.RUNS}}
-
-  perf:compare:
-    desc: Cut-over gate (design 2 goal 2) - Python and Go interleaved, 5 x 5 runs each, then benchstat (40-70 minutes)
-    cmds:
-      - mkdir -p /mnt/scratch/radar-perf
-      - ": > /mnt/scratch/radar-perf/py.txt"
-      - ": > /mnt/scratch/radar-perf/go.txt"
-      - |
-        set -eu
-        for i in 1 2 3 4 5; do
-          echo "== round $i of 5 =="
-          task --silent perf:python RUNS=5 >> /mnt/scratch/radar-perf/py.txt
-          task --silent perf RUNS=5 >> /mnt/scratch/radar-perf/go.txt
-        done
-      - go tool benchstat /mnt/scratch/radar-perf/py.txt /mnt/scratch/radar-perf/go.txt
 
   perf:check:
     desc: Rerun the Go benchmarks and fail on a significant slowdown above 10% against the committed baseline of this architecture

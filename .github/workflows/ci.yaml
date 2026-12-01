@@ -102,6 +102,22 @@ jobs:
     with:
       image: ${{ needs.release-image.outputs.image }}
 
+  # The chart releases in LOCKSTEP with the app: one release-please package,
+  # chart version = app tag. Waits on release-smoke so a chart never ships
+  # pointing at an image that failed to boot. The chart is linted on every push
+  # by `task ci` (repo:helm), in the test stage.
+  release-chart:
+    needs: [release, release-image, release-smoke]
+    if: ${{ needs.release.outputs.release_created == 'true' }}
+    permissions:
+      contents: read
+      packages: write
+    uses: ./.github/workflows/ci-chart.yml
+    with:
+      chart-path: chart
+      version: ${{ needs.release.outputs.tag_name }}
+      ref: ${{ needs.release.outputs.tag_name }}   # package the TAG, not this run's commit
+
   # THE single required status check — point every ruleset at `ci` and nothing else.
   ci:
     # `context` MUST be here. Without it, a failing context skips build and

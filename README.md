@@ -127,6 +127,8 @@ One `GET /v1/scan/{site}` takes this path through those components:
 
 - [Running the radar container](docs/running-the-container.md) — build, run,
   configure, probe and operate the image.
+- [Deploying radar](docs/deployment.md) — run it with Docker Compose, the
+  Helm chart or the bjw-s app-template.
 - [Using the radarclient Go client](docs/radarclient.md) — install the
   package, create a client, fetch scans and handle errors.
 
@@ -138,6 +140,9 @@ One `GET /v1/scan/{site}` takes this path through those components:
 - `jacaudi/dras` and `jacaudi/stormglass` — the two Python sidecars this
   service replaces; the HTTP retry transport is ported from dras.
 - [Huma](https://github.com/danielgtaylor/huma) — the HTTP API framework.
+- [bjw-s helm-charts](https://github.com/bjw-s-labs/helm-charts) — the
+  `common` library chart the Helm chart is built on, and the `app-template`
+  chart the deployment guide shows.
 - [DejaVu fonts](https://dejavu-fonts.github.io/) — the typefaces drawn on
   the PNG maps.
 

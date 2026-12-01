@@ -163,7 +163,7 @@ CI (`.github/workflows/ci.yaml`) runs on every push: `task ci`, then — on `mai
 or a branch with an open PR — a multi-arch image to `ghcr.io/jacaudi/radar` and
 `task smoke` against that image (viewer leg included). The one required status
 check is `ci`. On `main`, release-please opens a release PR from Conventional
-Commits (`release-please-config.json`); merging it tags the release, and the
+Commits (`.github/release-please-config.json`); merging it tags the release, and the
 tagged image is rebuilt and smoke-tested. PR titles must be Conventional Commits. The release
 workflows need the `APP_ID` / `APP_PRIVATE_KEY` repository secrets.
 

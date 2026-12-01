@@ -22,7 +22,8 @@ func portOf(t *testing.T, rawURL string) string {
 
 func probe(t *testing.T, port string) error {
 	t.Helper()
-	return dispatch(t.Context(), []string{"healthcheck"}, lookupFrom(map[string]string{"PORT": port}), &bytes.Buffer{})
+	_, err := execute(t, []string{"healthcheck"}, map[string]string{"PORT": port}, (&fakeServe{}).serve)
+	return err
 }
 
 func TestHealthcheckSubcommand(t *testing.T) {
@@ -91,16 +92,8 @@ func TestVersionDefaultsToDevelopment(t *testing.T) {
 	}
 }
 
-func TestDispatch(t *testing.T) {
-	var out bytes.Buffer
-	if err := dispatch(t.Context(), []string{"version", "--json"}, lookupFrom(nil), &out); err != nil || !strings.Contains(out.String(), `"version"`) {
-		t.Errorf("version --json: err %v, out %q", err, out.String())
-	}
-	err := dispatch(t.Context(), []string{"version", "--bogus"}, lookupFrom(nil), &out)
-	if _, ok := errors.AsType[usageError](err); !ok {
-		t.Errorf("version --bogus: err = %v, want a usageError", err)
-	}
-	err = dispatch(t.Context(), nil, lookupFrom(map[string]string{"PORT": "0x10"}), &out)
+func TestServeRefusesBadEnvironment(t *testing.T) {
+	_, err := execute(t, nil, map[string]string{"PORT": "0x10"}, serveCommand)
 	if err == nil || !strings.Contains(err.Error(), "PORT") {
 		t.Errorf("serve with a bad environment: err = %v, want one naming PORT", err)
 	}

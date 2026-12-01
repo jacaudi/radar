@@ -96,4 +96,12 @@ func TestBadEnvExitsNonZero(t *testing.T) {
 		})
 	}
 	// A good environment no longer exits: it serves (TestShutdownSequence).
+
+	t.Run("unknown_command_exits_2", func(t *testing.T) {
+		err := exec.CommandContext(t.Context(), bin, "bogus").Run()
+		var exitErr *exec.ExitError
+		if !errors.As(err, &exitErr) || exitErr.ExitCode() != exitUsage {
+			t.Errorf("err = %v, want exit %d", err, exitUsage)
+		}
+	})
 }

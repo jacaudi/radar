@@ -9,13 +9,6 @@ import (
 	"github.com/jacaudi/radar/internal/config"
 )
 
-// These are set by -ldflags "-X main.version=… -X main.commit=… -X main.date=…".
-var (
-	version = "development"
-	commit  = ""
-	date    = ""
-)
-
 // envValues holds the raw text of every known variable, one string per key.
 // viper fills it from the environment map; internal/config parses it.
 type envValues struct {

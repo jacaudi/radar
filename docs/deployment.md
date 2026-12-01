@@ -112,6 +112,7 @@ them with `--set` or `-f values.yaml`:
 | `terminationGracePeriodSeconds` | `60` | keep above the drain and shutdown timeouts |
 | `service.port`, `service.metricsPort` | `8080`, `9090` | the two Service ports |
 | `ingress.enabled` | `false` | an Ingress for the API port only; add your rate-limit annotations |
+| `route.enabled` | `false` | a Gateway API HTTPRoute for the API port only; set `route.parentRefs` and `route.hostnames` |
 | `metrics.serviceMonitor.enabled` | `false` | a ServiceMonitor scraping the metrics port |
 | `podDisruptionBudget.enabled` | `false` | a PodDisruptionBudget; useful with 2+ replicas |
 
@@ -128,6 +129,26 @@ metrics:
     enabled: true
 podDisruptionBudget:
   enabled: true
+```
+
+To expose the API through a Gateway API gateway instead of an Ingress, attach
+an HTTPRoute to your Gateway. The backend is always the API port; the metrics
+port is never routed:
+
+```yaml
+route:
+  enabled: true
+  parentRefs:
+    - name: gateway
+      namespace: gateway-system
+      sectionName: https
+  hostnames:
+    - radar.example.com
+  # rules:                     # optional; default is one rule matching PathPrefix /
+  #   - matches:
+  #       - path: {type: PathPrefix, value: /v1}
+  #     timeouts:
+  #       request: 30s
 ```
 
 Every value is documented in [`chart/values.yaml`](../chart/values.yaml).
@@ -225,6 +246,19 @@ ingress:
             service:
               identifier: app
               port: http      # the API port only: never route `metrics`
+
+route:                        # Gateway API, instead of (or beside) `ingress`
+  app:
+    parentRefs:
+      - name: gateway
+        namespace: gateway-system
+        sectionName: https
+    hostnames:
+      - radar.example.com
+    rules:
+      - backendRefs:
+          - identifier: app
+            port: http        # the API port only: never route `metrics`
 ```
 
 ```bash
@@ -235,7 +269,7 @@ helm upgrade --install radar oci://ghcr.io/bjw-s-labs/helm/app-template \
 
 The same `values.yaml` is the `spec.values` block of a Flux `HelmRelease`.
 Drop the `serviceMonitor` block if you do not run the Prometheus Operator, and
-the `ingress` block if you expose radar another way (an app-template `route`
-for Gateway API works too).
+whichever of the `ingress` and `route` blocks you do not use. Put your
+per-client rate limits in front of `/v1/scan` either way.
 
 [← Back to README](../README.md)

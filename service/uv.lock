@@ -141,14 +141,13 @@ wheels = [
 
 [[package]]
 name = "arm-pyart"
-version = "2.2.5"
+version = "2.3.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "cartopy" },
     { name = "cftime" },
     { name = "fsspec" },
     { name = "matplotlib" },
-    { name = "mda-xdrlib" },
     { name = "netcdf4", version = "1.7.3", source = { registry = "https://pypi.org/simple" }, marker = "platform_machine == 'ARM64' and sys_platform == 'win32'" },
     { name = "netcdf4", version = "1.7.4", source = { registry = "https://pypi.org/simple" }, marker = "platform_machine != 'ARM64' or sys_platform != 'win32'" },
     { name = "numpy" },
@@ -161,12 +160,12 @@ dependencies = [
     { name = "xarray" },
     { name = "xradar" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/64/00/980c64f3363bc398161a424da4bf0bb182c58d9e5140cd9d8c8326eaaef7/arm_pyart-2.2.5.tar.gz", hash = "sha256:c4f03f8f260437f47245ac724be0b65d0fbe14548266a61541f6f6bc0f3c0870", size = 67393686, upload-time = "2026-07-07T02:03:04.943Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/ff/07/a2e082646b033e7d905719c2ff9ffb941189904544cc7450cf8d8d41de18/arm_pyart-2.3.0.tar.gz", hash = "sha256:413b522005f64c10aacef388a7ba68789d245c524df8fa0bb676d96605b6dc7c", size = 67173121, upload-time = "2026-09-17T22:48:09.307Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/8a/cb/e6ac27cf0af4f082ce4f1bd529e6cb612084dbf607ac1ab284b4134d2566/arm_pyart-2.2.5-cp312-cp312-macosx_10_13_x86_64.whl", hash = "sha256:a96785c88921bd26180d8179e55fc9081a81c9791c6b25a53eb74d295fca6abd", size = 9728308, upload-time = "2026-07-07T02:02:41.423Z" },
-    { url = "https://files.pythonhosted.org/packages/a7/02/6eb0df55a46510c6f82276657fcc06b35f7c1908fe732bf809b0926baf55/arm_pyart-2.2.5-cp312-cp312-macosx_11_0_arm64.whl", hash = "sha256:e5f251aacb154378cdea76684e90252b9a1a67ba299d5217aff924e9994c8ff4", size = 9711463, upload-time = "2026-07-07T02:02:43.634Z" },
-    { url = "https://files.pythonhosted.org/packages/ff/d3/db959fa5476cfe9df2191500eb0bf6594d800470652f901d8fdb2585fc79/arm_pyart-2.2.5-cp312-cp312-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl", hash = "sha256:f4f39c0688b3f23ef66dd4df569dbda649b438061779e859d7344c5e214eb84f", size = 14377699, upload-time = "2026-07-07T02:02:46.255Z" },
-    { url = "https://files.pythonhosted.org/packages/f4/fe/10ab98ce9a09be50c7e374a4554de88beb279aeb10ef547e83193ca74633/arm_pyart-2.2.5-cp312-cp312-win_amd64.whl", hash = "sha256:4bf7af7d949da0d2c095103270b178f96ecd802c8fbe2430b408aac6d47b9f5a", size = 9598490, upload-time = "2026-07-07T02:02:49.089Z" },
+    { url = "https://files.pythonhosted.org/packages/3b/ac/aab42c7079dea75079dc52dd1fe1886e564ac41d462689cc24a69f361ed0/arm_pyart-2.3.0-cp312-cp312-macosx_10_13_x86_64.whl", hash = "sha256:38cc24c63e9165ed82114b8d13be59cefd0da3dd7fd9476cacb236bf20f92384", size = 9877199, upload-time = "2026-09-17T22:47:38.806Z" },
+    { url = "https://files.pythonhosted.org/packages/d1/5a/0512ed79d069ae0e3129754b42b1554ff4f43d02b6d7e6359b7ca477d435/arm_pyart-2.3.0-cp312-cp312-macosx_11_0_arm64.whl", hash = "sha256:fe7e26669bdac301088aaab6f9d270ebb45518e02f74debef592ae0669cf5d39", size = 9869886, upload-time = "2026-09-17T22:47:41.09Z" },
+    { url = "https://files.pythonhosted.org/packages/9b/e2/ee8636cca7c9b86e6ae5e1fc664761c9382d980d2dc4e60a1b571fead58c/arm_pyart-2.3.0-cp312-cp312-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl", hash = "sha256:6d910b12a5a6760d5d0cacc7ea840ec7fa5fabe9068ddea3e2e78aab23880063", size = 14850846, upload-time = "2026-09-17T22:47:43.431Z" },
+    { url = "https://files.pythonhosted.org/packages/73/18/3694c0ee2412eac31e16748e740c926a447b5d3831d0bf4d9f66823c70bc/arm_pyart-2.3.0-cp312-cp312-win_amd64.whl", hash = "sha256:b737a5241d0518023b4b6c195af6f246c9c06d3fdc672c36464d827ea15e77bf", size = 9745916, upload-time = "2026-09-17T22:47:45.853Z" },
 ]
 
 [[package]]
@@ -826,15 +825,6 @@ wheels = [
 ]
 
 [[package]]
-name = "mda-xdrlib"
-version = "0.2.0"
-source = { registry = "https://pypi.org/simple" }
-sdist = { url = "https://files.pythonhosted.org/packages/bc/4d/9c6a179e91b793fb9e5475b9876499855ff6c20097650871f15976fc95a0/mda_xdrlib-0.2.0.tar.gz", hash = "sha256:f26f7158a83c32b96d15b530fce2cbc1190c4b7024e41faa4ab3e3db74e272af", size = 35142, upload-time = "2023-08-28T21:01:16.183Z" }
-wheels = [
-    { url = "https://files.pythonhosted.org/packages/4f/4b/5fe3a00833a9f9775b3c237624a6212798167278ffe10fe0de04f58612d0/mda_xdrlib-0.2.0-py3-none-any.whl", hash = "sha256:0d1757b339f5db2d017a89ddaae06a82cd7a2cce26b8063df9f52b64e933fb47", size = 14587, upload-time = "2023-08-28T21:01:14.693Z" },
-]
-
-[[package]]
 name = "moto"
 version = "5.2.3"
 source = { registry = "https://pypi.org/simple" }
@@ -1407,7 +1397,7 @@ dev = [
 [package.metadata]
 requires-dist = [
     { name = "adjusttext", specifier = "==1.3.0" },
-    { name = "arm-pyart", specifier = "==2.2.5" },
+    { name = "arm-pyart", specifier = "==2.3.0" },
     { name = "boto3", specifier = "==1.43.46" },
     { name = "botocore", specifier = "==1.43.46" },
     { name = "cartopy", specifier = "==0.24.1" },

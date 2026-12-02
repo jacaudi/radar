@@ -10,10 +10,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jacaudi/radar"
 	"github.com/jacaudi/radar/internal/config"
 	"github.com/jacaudi/radar/internal/pipeline"
 	"github.com/jacaudi/radar/internal/scan"
+	"github.com/jacaudi/radar/internal/sites"
 )
 
 var _ Pipeline = (*pipeline.Pipeline)(nil)
@@ -45,7 +45,7 @@ func (f *fakePipeline) enter() func() {
 	return func() { f.active.Add(-1) }
 }
 
-func (f *fakePipeline) Discover(_ context.Context, _ string, site radar.Site, _ string) (*scan.Ref, error) {
+func (f *fakePipeline) Discover(_ context.Context, _ string, site sites.Site, _ string) (*scan.Ref, error) {
 	leave := f.enter()
 	defer leave()
 	f.log("discover " + site.Code)
@@ -110,7 +110,7 @@ const interval = 30 * time.Second
 var t0 = time.Date(2026, 11, 30, 12, 0, 0, 0, time.UTC)
 
 func target(code string) config.Target {
-	return config.Target{Site: radar.Site{Code: code, ICAO: "K" + code}, Source: "l2", Format: "png"}
+	return config.Target{Site: sites.Site{Code: code, ICAO: "K" + code}, Source: "l2", Format: "png"}
 }
 
 func ref(code, id string, complete bool, chunks int) *scan.Ref {

@@ -14,9 +14,9 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"github.com/jacaudi/radar"
 	"github.com/jacaudi/radar/internal/s3"
 	"github.com/jacaudi/radar/internal/scan"
+	"github.com/jacaudi/radar/internal/sites"
 	"github.com/jacaudi/radar/internal/source/level2"
 	"github.com/jacaudi/radar/internal/source/level3"
 )
@@ -97,13 +97,13 @@ func runFetch(ctx context.Context, lookup func(string) (string, bool), dir strin
 
 // scanSource is the part of a scan source the stages use.
 type scanSource interface {
-	Latest(ctx context.Context, site radar.Site, product string) (*scan.Ref, error)
+	Latest(ctx context.Context, site sites.Site, product string) (*scan.Ref, error)
 	Download(ctx context.Context, ref scan.Ref) ([]byte, error)
 	Decode(ctx context.Context, raw []byte, ref scan.Ref) (*scan.DecodedScan, error)
 }
 
 func newestComplete(ctx context.Context, l2 *level2.Source, icao string) (scan.Ref, error) {
-	site, ok := radar.Lookup(icao)
+	site, ok := sites.Lookup(icao)
 	if !ok {
 		return scan.Ref{}, fmt.Errorf("unknown site %q", icao)
 	}
@@ -120,7 +120,7 @@ func newestComplete(ctx context.Context, l2 *level2.Source, icao string) (scan.R
 }
 
 func latestL3(ctx context.Context, l3 *level3.Source, code string) (scan.Ref, error) {
-	site, ok := radar.Lookup(code)
+	site, ok := sites.Lookup(code)
 	if !ok {
 		return scan.Ref{}, fmt.Errorf("unknown site %q", code)
 	}

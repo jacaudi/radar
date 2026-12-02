@@ -13,11 +13,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jacaudi/radar"
 	"github.com/jacaudi/radar/internal/clutter"
 	"github.com/jacaudi/radar/internal/pipeline"
 	"github.com/jacaudi/radar/internal/render"
 	"github.com/jacaudi/radar/internal/scan"
+	"github.com/jacaudi/radar/internal/sites"
 )
 
 var _ pipeline.Renderer = (*Renderer)(nil)
@@ -100,7 +100,7 @@ func referenceScan(tb testing.TB, id string) *scan.DecodedScan {
 		tb.Fatal(err)
 	}
 	d := &scan.DecodedScan{
-		Site:       radar.Site{Code: py.Site, ICAO: py.ICAO, Lat: meta.Lat, Lon: meta.Lon},
+		Site:       sites.Site{Code: py.Site, ICAO: py.ICAO, Lat: meta.Lat, Lon: meta.Lon},
 		Source:     meta.Source,
 		Product:    py.Product,
 		ScanTime:   meta.ScanTime,
@@ -807,7 +807,7 @@ func TestRenderDoesNotModifyItsInputs(t *testing.T) {
 // apart from 2 km, in central Oklahoma.
 func synth(nr, ng int, f func(r, g int) float32) *scan.DecodedScan {
 	d := &scan.DecodedScan{
-		Site: radar.Site{Code: "TLX", ICAO: "KTLX", Lat: 35.333, Lon: -97.278}, Source: "l3", Product: "N0B",
+		Site: sites.Site{Code: "TLX", ICAO: "KTLX", Lat: 35.333, Lon: -97.278}, Source: "l3", Product: "N0B",
 		ScanTime: time.Date(2026, 7, 20, 16, 30, 55, 0, time.UTC),
 		RadarLat: 35.333, RadarLon: -97.278, ElevationDeg: 0.5,
 		FirstGateM: 2000, GateSpacingM: 250, NGates: ng,

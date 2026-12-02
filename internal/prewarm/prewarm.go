@@ -6,9 +6,9 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/jacaudi/radar"
 	"github.com/jacaudi/radar/internal/config"
 	"github.com/jacaudi/radar/internal/scan"
+	"github.com/jacaudi/radar/internal/sites"
 )
 
 // Outcome label values of radar_prewarm_total (design §6.9).
@@ -25,7 +25,7 @@ const (
 // *pipeline.Pipeline satisfies it.
 type Pipeline interface {
 	// Discover finds the newest scan privately, bypassing the shared cache.
-	Discover(ctx context.Context, source string, site radar.Site, product string) (*scan.Ref, error)
+	Discover(ctx context.Context, source string, site sites.Site, product string) (*scan.Ref, error)
 	// Status reports whether ref is cached for format, whether an on-demand
 	// render of it is in flight, and whether the cached sweep spans 360°.
 	Status(ref scan.Ref, format string) (cached, inFlight, spans360 bool)

@@ -9,9 +9,9 @@ import (
 
 	"golang.org/x/sync/errgroup"
 
-	"github.com/jacaudi/radar"
 	"github.com/jacaudi/radar/internal/s3"
 	"github.com/jacaudi/radar/internal/scan"
+	"github.com/jacaudi/radar/internal/sites"
 )
 
 const (
@@ -81,7 +81,7 @@ func winningVolume(objs []s3.Object) *volume {
 // none. Ref.Fallback is "" for the sampled search, scan.FallbackRotation or
 // scan.FallbackStale when it listed every slot instead. now is the freshness
 // guard's clock.
-func Latest(ctx context.Context, l Lister, site radar.Site, now time.Time) (*scan.Ref, error) {
+func Latest(ctx context.Context, l Lister, site sites.Site, now time.Time) (*scan.Ref, error) {
 	f, err := locate(ctx, l, site, now)
 	if err != nil || f == nil {
 		return nil, err
@@ -100,7 +100,7 @@ type found struct {
 
 // locate runs the whole search of Latest, freshness guard included. It
 // returns nil when the site has no scan.
-func locate(ctx context.Context, l Lister, site radar.Site, now time.Time) (*found, error) {
+func locate(ctx context.Context, l Lister, site sites.Site, now time.Time) (*found, error) {
 	s := searcher{l: l, icao: site.ICAO}
 	_, prefixes, err := l.List(ctx, site.ICAO+"/", "/")
 	if err != nil {
@@ -358,7 +358,7 @@ func (s searcher) walkBack(ctx context.Context, ring []int, known map[int]*volum
 }
 
 // refFor is level2.py:_ref_for.
-func refFor(site radar.Site, v *volume, fallback string) (*scan.Ref, error) {
+func refFor(site sites.Site, v *volume, fallback string) (*scan.Ref, error) {
 	scanTime, err := time.Parse(stampLayout, v.stamp)
 	if err != nil {
 		return nil, &scan.Error{Code: scan.Internal, Detail: "unparseable volume timestamp", Err: err}

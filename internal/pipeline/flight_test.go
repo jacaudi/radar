@@ -11,10 +11,10 @@ import (
 
 	"golang.org/x/sync/singleflight"
 
-	"github.com/jacaudi/radar"
 	"github.com/jacaudi/radar/internal/cache"
 	"github.com/jacaudi/radar/internal/config"
 	"github.com/jacaudi/radar/internal/scan"
+	"github.com/jacaudi/radar/internal/sites"
 )
 
 // eventually polls cond until it holds. It sleeps only between polls of a
@@ -43,7 +43,7 @@ func defaultKey(pt *parts, ref scan.Ref, format string) string {
 
 func discoverRef(t *testing.T, pt *parts) scan.Ref {
 	t.Helper()
-	site, _ := radar.Lookup("ATX")
+	site, _ := sites.Lookup("ATX")
 	ref, err := pt.p.Discover(t.Context(), "l2", site, testProduct)
 	if err != nil || ref == nil {
 		t.Fatalf("Discover: %v %v", ref, err)

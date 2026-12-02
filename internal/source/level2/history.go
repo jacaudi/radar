@@ -6,8 +6,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/jacaudi/radar"
 	"github.com/jacaudi/radar/internal/scan"
+	"github.com/jacaudi/radar/internal/sites"
 )
 
 // History returns the n newest usable Level II volumes of site, oldest first,
@@ -20,7 +20,7 @@ import (
 // ranks the full listing by stamp instead, as Python does. The same goes for
 // a ring whose newest volume is header-only: nothing usable exists. Each
 // Ref carries the search's Fallback.
-func History(ctx context.Context, l Lister, site radar.Site, n int, now time.Time) ([]scan.Ref, error) {
+func History(ctx context.Context, l Lister, site sites.Site, n int, now time.Time) ([]scan.Ref, error) {
 	f, err := locate(ctx, l, site, now)
 	if err != nil || f == nil {
 		return nil, err

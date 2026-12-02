@@ -7,8 +7,8 @@ import (
 	"path/filepath"
 	"time"
 
-	"github.com/jacaudi/radar"
 	"github.com/jacaudi/radar/internal/scan"
+	"github.com/jacaudi/radar/internal/sites"
 )
 
 const (
@@ -49,7 +49,7 @@ func entryOf(r scan.Ref) refEntry {
 }
 
 func (e refEntry) ref() (scan.Ref, error) {
-	site, ok := radar.Lookup(e.Site)
+	site, ok := sites.Lookup(e.Site)
 	if !ok {
 		return scan.Ref{}, fmt.Errorf("refs.json names unknown site %q", e.Site)
 	}

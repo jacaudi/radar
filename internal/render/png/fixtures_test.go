@@ -12,11 +12,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jacaudi/radar"
 	"github.com/jacaudi/radar/internal/clutter"
 	"github.com/jacaudi/radar/internal/config"
 	"github.com/jacaudi/radar/internal/render"
 	"github.com/jacaudi/radar/internal/scan"
+	"github.com/jacaudi/radar/internal/sites"
 )
 
 const refDir = "../../../testdata/reference"
@@ -85,11 +85,11 @@ func loadScan(tb testing.TB, id string) *scan.DecodedScan {
 	if err != nil {
 		tb.Fatal(err)
 	}
-	site, ok := radar.Lookup(refSite(id))
+	site, ok := sites.Lookup(refSite(id))
 	if !ok {
 		// l2-progress's site is not named in the reference; the renderer
 		// only needs a code for the footer.
-		site = radar.Site{Code: "XXX", ICAO: "KXXX", Lat: raw.Lat, Lon: raw.Lon}
+		site = sites.Site{Code: "XXX", ICAO: "KXXX", Lat: raw.Lat, Lon: raw.Lon}
 	}
 	d := &scan.DecodedScan{
 		Site: site, Source: "l2", Product: "base_reflectivity", RequestedProduct: "base_reflectivity",

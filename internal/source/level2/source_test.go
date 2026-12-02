@@ -18,8 +18,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jacaudi/radar"
 	"github.com/jacaudi/radar/internal/scan"
+	"github.com/jacaudi/radar/internal/sites"
 )
 
 const (
@@ -66,7 +66,7 @@ func TestSourceIdentity(t *testing.T) {
 func TestUnknownProductMakesNoS3Call(t *testing.T) {
 	// test_unsupported_product_raises
 	s, b := newTestSource(newRing())
-	site := radar.Site{ICAO: "KTST"}
+	site := sites.Site{ICAO: "KTST"}
 	_, errLatest := s.Latest(t.Context(), site, "N0B")
 	_, errHistory := s.History(t.Context(), site, "N0B", 3)
 	for name, err := range map[string]error{"Latest": errLatest, "History": errHistory} {
@@ -83,7 +83,7 @@ func TestUnknownProductMakesNoS3Call(t *testing.T) {
 func TestHistoryRejectsNonPositiveLimit(t *testing.T) {
 	s, b := newTestSource(newRing())
 	for _, n := range []int{0, -1} {
-		_, err := s.History(t.Context(), radar.Site{ICAO: "KTST"}, "base_reflectivity", n)
+		_, err := s.History(t.Context(), sites.Site{ICAO: "KTST"}, "base_reflectivity", n)
 		var se *scan.Error
 		if !errors.As(err, &se) || se.Code != scan.Unsupported || se.Detail != fmt.Sprintf("limit must be >= 1, got %d", n) {
 			t.Errorf("n=%d: err = %v", n, err)
@@ -98,7 +98,7 @@ func TestSourceLatestAndHistory(t *testing.T) {
 	r := newRing()
 	r.fill(span(1, 60), 29, 1000)
 	s, _ := newTestSource(r)
-	site := radar.Site{ICAO: "KTST"}
+	site := sites.Site{ICAO: "KTST"}
 
 	latest, err := s.Latest(t.Context(), site, "base_reflectivity")
 	if err != nil || latest == nil {
@@ -119,7 +119,7 @@ func TestSourceLatestAndHistory(t *testing.T) {
 
 func TestSourceLatestNoScan(t *testing.T) {
 	s, _ := newTestSource(newRing())
-	ref, err := s.Latest(t.Context(), radar.Site{ICAO: "KTST"}, "base_reflectivity")
+	ref, err := s.Latest(t.Context(), sites.Site{ICAO: "KTST"}, "base_reflectivity")
 	if err != nil || ref != nil {
 		t.Errorf("Latest = %v, %v; want nil, nil", ref, err)
 	}
@@ -309,7 +309,7 @@ func equalBits(t *testing.T, name string, got, want []float32) {
 func testRef() scan.Ref {
 	return scan.Ref{
 		Source:           "l2",
-		Site:             radar.Site{ICAO: "KATX", Code: "ATX"},
+		Site:             sites.Site{ICAO: "KATX", Code: "ATX"},
 		Product:          "base_reflectivity",
 		RequestedProduct: "base_reflectivity",
 		Identity:         "20260918-143000",

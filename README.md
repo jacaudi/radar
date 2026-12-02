@@ -74,7 +74,8 @@ docs are at <http://localhost:8080/docs>.
 
 ### Call It from Go
 
-Fetch the client with `go get github.com/jacaudi/radar/radarclient`.
+Fetch the client with `go get github.com/jacaudi/radar/radarclient`. It is the
+module's only public package.
 
 ```go
 c, err := radarclient.New(radarclient.Config{BaseURL: "http://localhost:8080"})

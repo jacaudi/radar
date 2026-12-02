@@ -16,12 +16,12 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"github.com/jacaudi/radar"
 	"github.com/jacaudi/radar/internal/clutter"
 	"github.com/jacaudi/radar/internal/render"
 	"github.com/jacaudi/radar/internal/render/geojson"
 	"github.com/jacaudi/radar/internal/s3"
 	"github.com/jacaudi/radar/internal/scan"
+	"github.com/jacaudi/radar/internal/sites"
 	"github.com/jacaudi/radar/internal/source/level2"
 )
 
@@ -65,7 +65,7 @@ service, which exercises the wire contract.`,
 
 func runFrames(cmd *cobra.Command, lookup func(string) (string, bool), o framesOptions) error {
 	ctx, w := cmd.Context(), cmd.OutOrStdout()
-	site, ok := radar.Lookup(o.site)
+	site, ok := sites.Lookup(o.site)
 	if !ok {
 		return usageError(fmt.Sprintf("unknown site %q", o.site))
 	}
@@ -96,7 +96,7 @@ func runFrames(cmd *cobra.Command, lookup func(string) (string, bool), o framesO
 
 // historyLister is the part of a scan source that names recent volumes.
 type historyLister interface {
-	History(ctx context.Context, site radar.Site, product string, n int) ([]scan.Ref, error)
+	History(ctx context.Context, site sites.Site, product string, n int) ([]scan.Ref, error)
 }
 
 // scanFetcher downloads and decodes one volume.
@@ -161,7 +161,7 @@ func prepareOut(dir string) error {
 // fromService fetches one frame the way any client would, so a broken route,
 // envelope or media type fails the smoke test, and writes f00.geojson and
 // frames.json to out.
-func fromService(ctx context.Context, client *http.Client, baseURL string, site radar.Site, out string, w io.Writer) (err error) {
+func fromService(ctx context.Context, client *http.Client, baseURL string, site sites.Site, out string, w io.Writer) (err error) {
 	if err := prepareOut(out); err != nil {
 		return err
 	}
@@ -211,7 +211,7 @@ func fromService(ctx context.Context, client *http.Client, baseURL string, site 
 
 // inProcess renders the n newest volumes of site locally: download, decode,
 // clip to range, mask, render, as the service's pipeline does.
-func inProcess(ctx context.Context, p localParams, site radar.Site, n int, out string, w io.Writer) error {
+func inProcess(ctx context.Context, p localParams, site sites.Site, n int, out string, w io.Writer) error {
 	if err := prepareOut(out); err != nil {
 		return err
 	}
@@ -273,7 +273,7 @@ func (p localParams) renderRef(ctx context.Context, ref scan.Ref) ([]byte, []flo
 	return payload, bbox, nil
 }
 
-func writeManifest(out string, site radar.Site, frames []frame, w io.Writer) error {
+func writeManifest(out string, site sites.Site, frames []frame, w io.Writer) error {
 	raw, err := json.MarshalIndent(manifest{Site: site.Code, ICAO: site.ICAO, Lat: site.Lat, Lon: site.Lon, Frames: frames}, "", " ")
 	if err != nil {
 		return fmt.Errorf("encode manifest: %w", err)

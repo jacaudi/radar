@@ -8,8 +8,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/jacaudi/radar"
 	"github.com/jacaudi/radar/internal/scan"
+	"github.com/jacaudi/radar/internal/sites"
 )
 
 // Bounds shared by validation and its messages. The two range bounds are the
@@ -35,7 +35,7 @@ const DefaultPort = defaultServerPort
 // Target is one pre-render target: a site, a source ("l2" or "l3") and an
 // output format ("png" or "geojson").
 type Target struct {
-	Site   radar.Site
+	Site   sites.Site
 	Source string
 	Format string
 }
@@ -333,7 +333,7 @@ func parseTargets(raw string) ([]Target, error) {
 		if len(fields) != 3 {
 			return nil, fmt.Errorf("entry %q must be SITE:source:format", part)
 		}
-		site, ok := radar.Lookup(fields[0])
+		site, ok := sites.Lookup(fields[0])
 		if !ok {
 			return nil, fmt.Errorf("entry %q names an unknown site", part)
 		}

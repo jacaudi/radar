@@ -17,7 +17,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jacaudi/radar"
 	"github.com/jacaudi/radar/internal/cache"
 	"github.com/jacaudi/radar/internal/config"
 	"github.com/jacaudi/radar/internal/metrics"
@@ -25,6 +24,7 @@ import (
 	"github.com/jacaudi/radar/internal/queue"
 	"github.com/jacaudi/radar/internal/render/geojson"
 	"github.com/jacaudi/radar/internal/scan"
+	"github.com/jacaudi/radar/internal/sites"
 )
 
 var when = time.Date(2026, 9, 18, 14, 32, 7, 0, time.UTC)
@@ -66,7 +66,7 @@ func (f *fakeFetcher) lastProduct() string {
 	return f.lastLatest
 }
 
-func (f *fakeFetcher) Latest(_ context.Context, site radar.Site, product string) (*scan.Ref, error) {
+func (f *fakeFetcher) Latest(_ context.Context, site sites.Site, product string) (*scan.Ref, error) {
 	f.latest.Add(1)
 	f.mu.Lock()
 	defer f.mu.Unlock()

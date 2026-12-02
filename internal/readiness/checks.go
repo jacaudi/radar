@@ -8,7 +8,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/jacaudi/radar"
 	"github.com/jacaudi/radar/internal/basemap"
 	"github.com/jacaudi/radar/internal/clutter"
 	"github.com/jacaudi/radar/internal/config"
@@ -17,6 +16,7 @@ import (
 	"github.com/jacaudi/radar/internal/render/png"
 	"github.com/jacaudi/radar/internal/s3"
 	"github.com/jacaudi/radar/internal/scan"
+	"github.com/jacaudi/radar/internal/sites"
 	"github.com/jacaudi/radar/internal/source/level2"
 	"github.com/jacaudi/radar/internal/source/level3"
 )
@@ -42,11 +42,11 @@ func readSmoke(name string) ([]byte, error) { return smokeFS.ReadFile("smokedata
 // silently rejects valid sites as unknown_site.
 func SitesTable() Check {
 	return withDetail("sites_table", KindStatic, true, func(context.Context) (string, error) {
-		site, ok := radar.Lookup(smokeSite)
+		site, ok := sites.Lookup(smokeSite)
 		if !ok {
 			return "", fmt.Errorf("%s missing from the site table", smokeSite)
 		}
-		if code, _ := radar.NearestSite(site.Lat, site.Lon); code != site.Code {
+		if code, _ := sites.NearestSite(site.Lat, site.Lon); code != site.Code {
 			return "", fmt.Errorf("nearest site to %s is %q", site.Code, code)
 		}
 		return "site table loaded", nil
@@ -107,7 +107,7 @@ func smokeDecodeL2(required bool, read fixtureReader) Check {
 		if err != nil {
 			return "", err
 		}
-		site, ok := radar.Lookup(smokeSite)
+		site, ok := sites.Lookup(smokeSite)
 		if !ok {
 			return "", fmt.Errorf("%s missing from the site table", smokeSite)
 		}
@@ -157,7 +157,7 @@ func smokeRender(cfg config.Config, formats []smokeFormat, read fixtureReader) C
 		if err != nil {
 			return "", err
 		}
-		site, ok := radar.Lookup(smokeSite)
+		site, ok := sites.Lookup(smokeSite)
 		if !ok {
 			return "", fmt.Errorf("%s missing from the site table", smokeSite)
 		}

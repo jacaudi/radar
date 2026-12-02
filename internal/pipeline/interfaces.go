@@ -3,8 +3,8 @@ package pipeline
 import (
 	"context"
 
-	"github.com/jacaudi/radar"
 	"github.com/jacaudi/radar/internal/scan"
+	"github.com/jacaudi/radar/internal/sites"
 )
 
 // Source names and defaults: the wire contract of the source query parameter.
@@ -21,7 +21,7 @@ func SourceNames() []string { return []string{scan.SourceL2, scan.SourceL3} }
 // Fetcher finds, downloads and decodes scans of one source. The Level II and
 // Level III sources satisfy it.
 type Fetcher interface {
-	Latest(ctx context.Context, site radar.Site, product string) (*scan.Ref, error)
+	Latest(ctx context.Context, site sites.Site, product string) (*scan.Ref, error)
 	Download(ctx context.Context, ref scan.Ref) ([]byte, error)
 	Decode(ctx context.Context, raw []byte, ref scan.Ref) (*scan.DecodedScan, error)
 }

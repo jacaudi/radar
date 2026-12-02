@@ -1,5 +1,27 @@
 # Changelog
 
+## [1.0.0](https://github.com/jacaudi/radar/compare/v0.1.0...v1.0.0) (2026-12-02)
+
+
+### ⚠ BREAKING CHANGES
+
+* **sites:** github.com/jacaudi/radar is no longer an importable package; the site table is internal. Use github.com/jacaudi/radar/radarclient (NearestSite, IsValidSite, NormalizeSite).
+
+### Refactors
+
+* **service:** remove the python service ([b7ae9fe](https://github.com/jacaudi/radar/commit/b7ae9fe66b308cce1d10e4a1b08b22219a3c5523))
+* **sites:** move the site table to internal/sites ([9c7a8aa](https://github.com/jacaudi/radar/commit/9c7a8aa0bbe2d0a94c109b483a62bfb749be4f6e))
+
+
+### Dependencies
+
+* **renovate:** upgrading matplotlib from 3.11.1 to 3.11.2 ([#6](https://github.com/jacaudi/radar/issues/6)) ([6838e29](https://github.com/jacaudi/radar/commit/6838e291986e0d80534eb43316c71d9fd1385176))
+
+
+### Documentation
+
+* drop the python service from the docs ([29afb6c](https://github.com/jacaudi/radar/commit/29afb6cb164055571c43bd3c3d4b45a9d5269fd1))
+
 ## 0.1.0 (2026-12-01)
 
 

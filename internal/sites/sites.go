@@ -1,4 +1,4 @@
-package radar
+package sites
 
 import (
 	_ "embed"
@@ -49,10 +49,10 @@ var loadSites = sync.OnceValue(func() siteTable { return mustParseSites(sitesJSO
 func mustParseSites(raw []byte) siteTable {
 	var rows []Site
 	if err := json.Unmarshal(raw, &rows); err != nil {
-		panic(fmt.Sprintf("radar: parse embedded sites.json: %v", err))
+		panic(fmt.Sprintf("sites: parse embedded sites.json: %v", err))
 	}
 	if len(rows) == 0 {
-		panic("radar: embedded sites.json is empty")
+		panic("sites: embedded sites.json is empty")
 	}
 	index := make(map[string]Site, 2*len(rows))
 	for _, r := range rows {

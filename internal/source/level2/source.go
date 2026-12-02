@@ -9,10 +9,10 @@ import (
 
 	"golang.org/x/sync/errgroup"
 
-	"github.com/jacaudi/radar"
 	"github.com/jacaudi/radar/internal/nexrad/archive2"
 	"github.com/jacaudi/radar/internal/s3"
 	"github.com/jacaudi/radar/internal/scan"
+	"github.com/jacaudi/radar/internal/sites"
 )
 
 // downloadWorkers is how many chunks Download fetches at once.
@@ -53,7 +53,7 @@ func checkProduct(product string) error {
 }
 
 // Latest returns the newest volume of site, or nil when it has none.
-func (s *Source) Latest(ctx context.Context, site radar.Site, product string) (*scan.Ref, error) {
+func (s *Source) Latest(ctx context.Context, site sites.Site, product string) (*scan.Ref, error) {
 	if err := checkProduct(product); err != nil {
 		return nil, err
 	}
@@ -61,7 +61,7 @@ func (s *Source) Latest(ctx context.Context, site radar.Site, product string) (*
 }
 
 // History returns the n newest volumes of site, oldest first.
-func (s *Source) History(ctx context.Context, site radar.Site, product string, n int) ([]scan.Ref, error) {
+func (s *Source) History(ctx context.Context, site sites.Site, product string, n int) ([]scan.Ref, error) {
 	if err := checkProduct(product); err != nil {
 		return nil, err
 	}

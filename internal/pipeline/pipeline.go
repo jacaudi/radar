@@ -12,7 +12,6 @@ import (
 
 	"golang.org/x/sync/singleflight"
 
-	"github.com/jacaudi/radar"
 	"github.com/jacaudi/radar/internal/cache"
 	"github.com/jacaudi/radar/internal/clutter"
 	"github.com/jacaudi/radar/internal/config"
@@ -20,6 +19,7 @@ import (
 	"github.com/jacaudi/radar/internal/queue"
 	"github.com/jacaudi/radar/internal/render"
 	"github.com/jacaudi/radar/internal/scan"
+	"github.com/jacaudi/radar/internal/sites"
 )
 
 // Request is one scan request, already parsed by the HTTP layer. Source and
@@ -123,7 +123,7 @@ func (p *Pipeline) Serve(ctx context.Context, r Request) (Response, error) {
 	if !ok {
 		return Response{}, p.unknownFormat()
 	}
-	site, found := radar.Lookup(r.Site)
+	site, found := sites.Lookup(r.Site)
 	if !found {
 		return Response{}, &scan.Error{Code: scan.UnknownSite, Detail: "unknown radar site"}
 	}
@@ -350,7 +350,7 @@ func resolveView(site, view string) (viewPreset, bool) {
 // key folds in the resolved values: two requests that land on the same view
 // share an entry. An unknown view is not an error; it falls back to the
 // radar-centred default.
-func applyView(site radar.Site, opts scan.RenderOptions) scan.RenderOptions {
+func applyView(site sites.Site, opts scan.RenderOptions) scan.RenderOptions {
 	if opts.View == "" {
 		return opts
 	}
@@ -402,7 +402,7 @@ func isDefaultOptions(o scan.RenderOptions) bool {
 // the poller renders: default options, the source's default product and no
 // per-request floor; and only while the target was confirmed within the
 // staleness bound (design §6.9).
-func (p *Pipeline) publishedRef(source string, src Source, site radar.Site, product, format string, opts scan.RenderOptions, minDBZ *float64) *scan.Ref {
+func (p *Pipeline) publishedRef(source string, src Source, site sites.Site, product, format string, opts scan.RenderOptions, minDBZ *float64) *scan.Ref {
 	if minDBZ != nil || product != src.DefaultProduct || !isDefaultOptions(opts) {
 		return nil
 	}

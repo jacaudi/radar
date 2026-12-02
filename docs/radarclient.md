@@ -10,8 +10,9 @@ Go with the `radarclient` package. The import path is
 go get github.com/jacaudi/radar/radarclient
 ```
 
-The module needs Go 1.26.10 or newer (`go.mod`). Import it once; the site
-helpers are re-exported from the same package:
+The module needs Go 1.26.10 or newer (`go.mod`). `radarclient` is the
+module's only public package; everything else is internal. Import it once;
+the site helpers are re-exported from the same package:
 
 ```go
 import "github.com/jacaudi/radar/radarclient"
@@ -194,6 +195,7 @@ code, km := radarclient.NearestSite(47.6, -122.3) // closest site's code, and di
 ```
 
 `NearestSite` returns the three-letter code, which you can pass straight to
-`PNG` or `GeoJSON`. The table holds 163 sites. Source: `radarclient/sites.go`.
+`PNG` or `GeoJSON`. The table holds 163 sites. Sources: `radarclient/sites.go`,
+`internal/sites/sites.go`, `internal/sites/sites.json`.
 
 [← Back to README](../README.md)

@@ -8,10 +8,10 @@ import (
 	"strings"
 	"time"
 
-	"github.com/jacaudi/radar"
 	"github.com/jacaudi/radar/internal/nexrad/nids"
 	"github.com/jacaudi/radar/internal/s3"
 	"github.com/jacaudi/radar/internal/scan"
+	"github.com/jacaudi/radar/internal/sites"
 )
 
 const (
@@ -66,7 +66,7 @@ func checkProduct(product string) error {
 
 // Latest returns the newest scan of site, or nil when it has none. It is the
 // last element of History by construction.
-func (s *Source) Latest(ctx context.Context, site radar.Site, product string) (*scan.Ref, error) {
+func (s *Source) Latest(ctx context.Context, site sites.Site, product string) (*scan.Ref, error) {
 	refs, err := s.History(ctx, site, product, 1)
 	if err != nil || len(refs) == 0 {
 		return nil, err
@@ -78,7 +78,7 @@ func (s *Source) Latest(ctx context.Context, site radar.Site, product string) (*
 // yesterday's UTC date prefix, then today's: keys embed the scan time
 // zero-padded, so key order is chronological across both. A request for N0B
 // never falls back to N0Q, so RequestedProduct always equals Product.
-func (s *Source) History(ctx context.Context, site radar.Site, product string, n int) ([]scan.Ref, error) {
+func (s *Source) History(ctx context.Context, site sites.Site, product string, n int) ([]scan.Ref, error) {
 	if err := checkProduct(product); err != nil {
 		return nil, err
 	}

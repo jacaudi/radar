@@ -18,10 +18,10 @@ pairs. A new source or a new renderer is a new file plus wiring in
 ## Layout
 
 ```
-go.mod, sites.go        package radar: the //go:embed of sites.json, NearestSite,
-                        IsValidSite. At the root because go:embed cannot reach ../.
-sites.json              163 NEXRAD sites, at the repo ROOT for the embed.
-radarclient/            package radarclient: the Go client both parents import.
+go.mod                  the module root holds no Go package.
+radarclient/            package radarclient: the Go client both parents import, and
+                        the only public package. Re-exports NearestSite, IsValidSite,
+                        NormalizeSite from internal/sites.
 cmd/radar/              the one binary (cobra): serve (default), healthcheck, version,
                         plus the developer tools perf and frames.
   main.go               newRootCmd, exit codes (0 / 1 failure / 2 usage), signals.
@@ -50,6 +50,8 @@ internal/
   render/               shared colour tables and range clip; png/ and geojson/ renderers.
   s3/                   anonymous stdlib S3 client for the NOAA buckets.
   scan/                 source-agnostic types and the closed set of error codes.
+  sites/                the 163 NEXRAD sites: sites.json, embedded next to it;
+                        Lookup, NearestSite, IsValidSite, NormalizeSite.
   server/               Huma v2 HTTP surface: /v1/scan/{site}, /health, /ready, /docs.
   source/level2/        Level II discovery, download, decode.
   source/level3/        Level III discovery, download, decode.

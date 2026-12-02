@@ -12,14 +12,14 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jacaudi/radar"
 	"github.com/jacaudi/radar/internal/s3"
 	"github.com/jacaudi/radar/internal/scan"
+	"github.com/jacaudi/radar/internal/sites"
 )
 
 const fixturesDir = "../../../testdata/fixtures"
 
-var tlx = radar.Site{Code: "TLX", ICAO: "KTLX", Lat: 35.333, Lon: -97.278}
+var tlx = sites.Site{Code: "TLX", ICAO: "KTLX", Lat: 35.333, Lon: -97.278}
 
 // testNow is 00:10 UTC, so "yesterday" is a different calendar day.
 var testNow = time.Date(2026, 11, 30, 0, 10, 0, 0, time.UTC)
@@ -134,7 +134,7 @@ func TestLatestPicksTheNewestKeyForToday(t *testing.T) {
 	type shape struct {
 		source, product, requested, fallback string
 		complete                             bool
-		site                                 radar.Site
+		site                                 sites.Site
 	}
 	got := shape{ref.Source, ref.Product, ref.RequestedProduct, ref.Fallback, ref.Complete, ref.Site}
 	if want := (shape{"l3", "N0B", "N0B", "", true, tlx}); got != want {

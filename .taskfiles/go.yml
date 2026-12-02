@@ -10,10 +10,11 @@ vars:
   # `go vet`/`go test` HARD-FAIL on a pattern whose directory does not exist
   # ("lstat ./internal/: no such file or directory", exit 1) — unlike a directory that merely
   # holds no .go files, which is a warning and exit 0. So this list names only directories
-  # that exist.
-  GO_PKGS: ". ./radarclient/... ./internal/... ./cmd/..."
-  # The same set as files and directories, for the formatter. Widened alongside GO_PKGS.
-  GO_FMT_PATHS: "*.go radarclient internal cmd"
+  # that exist. The module root holds no Go package (the site table lives in internal/sites),
+  # so `.` is not in the list: `go test .` on a directory without Go files fails.
+  GO_PKGS: "./radarclient/... ./internal/... ./cmd/..."
+  # The same set as directories, for the formatter. Widened alongside GO_PKGS.
+  GO_FMT_PATHS: "radarclient internal cmd"
 
 tasks:
   ci:

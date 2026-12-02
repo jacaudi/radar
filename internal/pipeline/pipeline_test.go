@@ -14,12 +14,12 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jacaudi/radar"
 	"github.com/jacaudi/radar/internal/cache"
 	"github.com/jacaudi/radar/internal/config"
 	"github.com/jacaudi/radar/internal/metrics"
 	"github.com/jacaudi/radar/internal/queue"
 	"github.com/jacaudi/radar/internal/scan"
+	"github.com/jacaudi/radar/internal/sites"
 )
 
 var when = time.Date(2026, 9, 18, 14, 32, 7, 0, time.UTC)
@@ -64,7 +64,7 @@ func (f *fakeFetcher) set(fn func(*fakeFetcher)) {
 	fn(f)
 }
 
-func (f *fakeFetcher) Latest(ctx context.Context, site radar.Site, product string) (*scan.Ref, error) {
+func (f *fakeFetcher) Latest(ctx context.Context, site sites.Site, product string) (*scan.Ref, error) {
 	f.latest.Add(1)
 	f.mu.Lock()
 	hook, ctxHook := f.onLatest, f.onLatestCtx
@@ -834,7 +834,7 @@ func TestServeIsRaceFree(t *testing.T) {
 					return
 				}
 			}
-			pt.p.Record(config.Target{Site: radar.Site{Code: "ATX"}, Source: "l2", Format: "png"}, nil, pt.clock.Now(), false)
+			pt.p.Record(config.Target{Site: sites.Site{Code: "ATX"}, Source: "l2", Format: "png"}, nil, pt.clock.Now(), false)
 			pt.p.PublishedAges(pt.clock.Now())
 		})
 	}
@@ -921,7 +921,7 @@ func TestNoFallbackNoCountNoHook(t *testing.T) {
 
 func TestDiscoverIsUncachedAndCountsLikeServe(t *testing.T) {
 	pt := newParts(t, func(c *config.Config) { c.DiscoveryTTL = time.Hour })
-	site, _ := radar.Lookup("ATX")
+	site, _ := sites.Lookup("ATX")
 	pt.l2.set(func(f *fakeFetcher) { f.fallback = "rotation" })
 	for range 2 {
 		ref, err := pt.p.Discover(t.Context(), "l2", site, testProduct)
@@ -942,10 +942,10 @@ func TestDiscoverIsUncachedAndCountsLikeServe(t *testing.T) {
 
 // --- published entries ---
 
-var atxL2PNG = config.Target{Site: radar.Site{Code: "ATX", ICAO: "KATX"}, Source: "l2", Format: "png"}
+var atxL2PNG = config.Target{Site: sites.Site{Code: "ATX", ICAO: "KATX"}, Source: "l2", Format: "png"}
 
 func publishedRef() *scan.Ref {
-	site, _ := radar.Lookup("ATX")
+	site, _ := sites.Lookup("ATX")
 	return &scan.Ref{
 		Source: "l2", Site: site, Product: testProduct, RequestedProduct: testProduct,
 		Identity: "pub-1", ScanTime: when, UploadedAt: when, Complete: true, Locator: []string{"k"},
@@ -991,7 +991,7 @@ func TestPublishedEntryIgnoredWhenStale(t *testing.T) {
 
 func TestPublishedBoundGrowsWithTargets(t *testing.T) {
 	two := func(c *config.Config) {
-		other := config.Target{Site: radar.Site{Code: "TLX", ICAO: "KTLX"}, Source: "l3", Format: "geojson"}
+		other := config.Target{Site: sites.Site{Code: "TLX", ICAO: "KTLX"}, Source: "l3", Format: "geojson"}
 		c.PrewarmTargets = []config.Target{atxL2PNG, other}
 	}
 	pt := newParts(t, two) // 180 + 30 = 210 s
@@ -1018,7 +1018,7 @@ func TestNonDefaultOptionsIgnorePublished(t *testing.T) {
 }
 
 func TestMinDBZIgnoresPublishedGeoJSON(t *testing.T) {
-	target := config.Target{Site: radar.Site{Code: "ATX", ICAO: "KATX"}, Source: "l2", Format: "geojson"}
+	target := config.Target{Site: sites.Site{Code: "ATX", ICAO: "KATX"}, Source: "l2", Format: "geojson"}
 	pt := newParts(t, withTarget(target))
 	pt.p.Record(target, publishedRef(), pt.clock.Now(), true)
 	floor := 30.0
@@ -1034,7 +1034,7 @@ func TestMinDBZIgnoresPublishedGeoJSON(t *testing.T) {
 }
 
 func TestNonDefaultProductIgnoresPublished(t *testing.T) {
-	tlx, _ := radar.Lookup("TLX")
+	tlx, _ := sites.Lookup("TLX")
 	target := config.Target{Site: tlx, Source: "l3", Format: "geojson"}
 	pt := newParts(t, withTarget(target))
 	l3 := pt.p.sources["l3"].Fetcher.(*fakeFetcher) //nolint:forcetypeassert // the test wired it
@@ -1100,7 +1100,7 @@ func TestPublishedAges(t *testing.T) {
 func TestStatus(t *testing.T) {
 	pt := newParts(t)
 	pt.l2.set(func(f *fakeFetcher) { f.rays = 720 })
-	site, _ := radar.Lookup("ATX")
+	site, _ := sites.Lookup("ATX")
 	ref, err := pt.p.Discover(t.Context(), "l2", site, testProduct)
 	if err != nil || ref == nil {
 		t.Fatalf("Discover: %v %v", ref, err)
@@ -1119,7 +1119,7 @@ func TestStatus(t *testing.T) {
 
 func TestStatusUsesTheConfiguredGeoJSONFloor(t *testing.T) {
 	pt := newParts(t, func(c *config.Config) { c.GeoJSONMinDBZ = 25 })
-	site, _ := radar.Lookup("ATX")
+	site, _ := sites.Lookup("ATX")
 	ref, _ := pt.p.Discover(t.Context(), "l2", site, testProduct)
 	mustServe(t, pt.p, req(func(r *Request) { r.Format = "geojson" })) // no min_dbz: the configured floor
 	if cached, _, _ := pt.p.Status(*ref, "geojson"); !cached {
@@ -1130,7 +1130,7 @@ func TestStatusUsesTheConfiguredGeoJSONFloor(t *testing.T) {
 // --- key shape, views, min_dbz ---
 
 func TestCacheKeyFields(t *testing.T) {
-	site, _ := radar.Lookup("ATX")
+	site, _ := sites.Lookup("ATX")
 	ref := scan.Ref{
 		Source: "l2", Site: site, Product: "P", RequestedProduct: "RP", Identity: "id",
 		Locator: []string{"a", "b"},
@@ -1213,7 +1213,7 @@ func TestFormats(t *testing.T) {
 // not repeat the full search every cycle (design §6.2 step 6).
 func TestDiscoverMemoisesStaleFallback(t *testing.T) {
 	pt := newParts(t, func(c *config.Config) { c.DiscoveryTTL = 30 * time.Second })
-	site, _ := radar.Lookup("ATX")
+	site, _ := sites.Lookup("ATX")
 	pt.l2.set(func(f *fakeFetcher) { f.fallback = "stale" })
 	discover := func() *scan.Ref {
 		t.Helper()
@@ -1245,7 +1245,7 @@ func TestDiscoverMemoisesStaleFallback(t *testing.T) {
 
 func TestDiscoverDoesNotMemoiseOrdinaryResults(t *testing.T) {
 	pt := newParts(t)
-	site, _ := radar.Lookup("ATX")
+	site, _ := sites.Lookup("ATX")
 	for range 2 {
 		if _, err := pt.p.Discover(t.Context(), "l2", site, testProduct); err != nil {
 			t.Fatal(err)
@@ -1289,7 +1289,7 @@ func TestPollerDiscoveryHasItsOwnTimeout(t *testing.T) {
 			}
 		}
 	})
-	site, _ := radar.Lookup("ATX")
+	site, _ := sites.Lookup("ATX")
 	if _, err := pt.p.Discover(t.Context(), "l2", site, testProduct); err == nil {
 		t.Fatal("a hung discovery returned no error")
 	}

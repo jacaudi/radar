@@ -10,12 +10,12 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/jacaudi/radar"
 	"github.com/jacaudi/radar/internal/basemap"
 	"github.com/jacaudi/radar/internal/config"
 	"github.com/jacaudi/radar/internal/geo"
 	"github.com/jacaudi/radar/internal/render"
 	"github.com/jacaudi/radar/internal/scan"
+	"github.com/jacaudi/radar/internal/sites"
 )
 
 // fullStyle is the deployment default: every layer on (config.go defaults).
@@ -397,7 +397,7 @@ func TestPeaksAreKeyedOnTheICAONotTheCode(t *testing.T) {
 		t.Errorf("KATX draws %d peak markers, want 4", n)
 	}
 	byCode := *d
-	byCode.Site = radar.Site{Code: "ATX", ICAO: "ATX", Lat: d.Site.Lat, Lon: d.Site.Lon}
+	byCode.Site = sites.Site{Code: "ATX", ICAO: "ATX", Lat: d.Site.Lat, Lon: d.Site.Lon}
 	_, rep = renderReport(t, r, &byCode, nil, opts)
 	if _, n := count(rep, kindPeak); n != 0 {
 		t.Errorf("a site whose ICAO field holds the 3-letter code draws %d peaks, want 0", n)

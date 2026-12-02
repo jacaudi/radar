@@ -3,12 +3,12 @@ package scan
 import (
 	"time"
 
-	"github.com/jacaudi/radar"
 	"github.com/jacaudi/radar/internal/geo"
+	"github.com/jacaudi/radar/internal/sites"
 )
 
-// Site is a radar site; see radar.Site.
-type Site = radar.Site
+// Site is a radar site; see sites.Site.
+type Site = sites.Site
 
 // Ref points at one scan in object storage, before it is downloaded.
 // Identity names the scan snapshot (the volume start for Level II, the object

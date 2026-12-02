@@ -13,9 +13,9 @@ import (
 
 	"golang.org/x/sync/errgroup"
 
-	"github.com/jacaudi/radar"
 	"github.com/jacaudi/radar/internal/s3"
 	"github.com/jacaudi/radar/internal/scan"
+	"github.com/jacaudi/radar/internal/sites"
 )
 
 // oldHistory is level2.py:history(site, product, n), written without the code
@@ -105,7 +105,7 @@ func TestHistoryEqualsFanOut(t *testing.T) {
 			f := newListingLister(icao, sl)
 			now := time.Unix(sl.TSec, 0).UTC()
 
-			got, err := History(t.Context(), f, radar.Site{ICAO: icao}, 5, now)
+			got, err := History(t.Context(), f, sites.Site{ICAO: icao}, 5, now)
 			if err != nil {
 				t.Errorf("%s: History: %v", icao, err)
 				return nil
@@ -149,7 +149,7 @@ func historyCase(t *testing.T, r *ring, newestV, n int) []scan.Ref {
 	t.Helper()
 	f := r.finish(false)
 	now := r.stampAt(newestV).Add(4 * time.Minute)
-	got, err := History(t.Context(), f, radar.Site{ICAO: r.icao}, n, now)
+	got, err := History(t.Context(), f, sites.Site{ICAO: r.icao}, n, now)
 	if err != nil {
 		t.Fatalf("History: %v", err)
 	}
@@ -184,7 +184,7 @@ func TestHistoryRingOrder(t *testing.T) {
 		r := newRing()
 		r.fill(span(1, 999), 499, 2000)
 		got := historyCase(t, r, 2000, 1)
-		latest, err := Latest(t.Context(), r.finish(false), radar.Site{ICAO: r.icao}, r.stampAt(2000))
+		latest, err := Latest(t.Context(), r.finish(false), sites.Site{ICAO: r.icao}, r.stampAt(2000))
 		if err != nil || len(got) != 1 {
 			t.Fatalf("Latest = %v, %v; History = %d refs", latest, err, len(got))
 		}
@@ -248,7 +248,7 @@ func TestHistoryRingOrder(t *testing.T) {
 	})
 	t.Run("empty_bucket", func(t *testing.T) {
 		r := newRing()
-		got, err := History(t.Context(), r.finish(false), radar.Site{ICAO: r.icao}, 5, r.base)
+		got, err := History(t.Context(), r.finish(false), sites.Site{ICAO: r.icao}, 5, r.base)
 		if err != nil || len(got) != 0 {
 			t.Errorf("History = %v, %v; want none", got, err)
 		}
@@ -258,7 +258,7 @@ func TestHistoryRingOrder(t *testing.T) {
 		r := newRing()
 		r.fill(span(1, 80), 39, 500)
 		f, now := r.finish(false), r.stampAt(500).Add(time.Minute)
-		site := radar.Site{ICAO: r.icao}
+		site := sites.Site{ICAO: r.icao}
 		h, err := History(t.Context(), f, site, 3, now)
 		if err != nil {
 			t.Fatal(err)
@@ -305,7 +305,7 @@ func TestHistoryStaleRankingUsesFullListing(t *testing.T) {
 	r.fill(span(1, 400), 199, 900)
 	f := r.finish(false)
 	now := r.stampAt(900).Add(3 * time.Hour) // the radar went quiet: stale
-	got, err := History(t.Context(), f, radar.Site{ICAO: r.icao}, 10, now)
+	got, err := History(t.Context(), f, sites.Site{ICAO: r.icao}, 10, now)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -324,7 +324,7 @@ func TestHistoryListErrorPropagates(t *testing.T) {
 	r.fill(span(1, 20), 9, 100)
 	f := r.finish(false)
 	f.failOn = "KTST/5/"
-	if _, err := History(t.Context(), f, radar.Site{ICAO: r.icao}, 20, r.stampAt(100)); err == nil {
+	if _, err := History(t.Context(), f, sites.Site{ICAO: r.icao}, 20, r.stampAt(100)); err == nil {
 		t.Error("History succeeded over a failing LIST")
 	}
 }

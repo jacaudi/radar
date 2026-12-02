@@ -5,8 +5,8 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/jacaudi/radar"
 	"github.com/jacaudi/radar/internal/scan"
+	"github.com/jacaudi/radar/internal/sites"
 )
 
 const (
@@ -41,7 +41,7 @@ type discovered struct {
 // share one flight per key; the flight runs under the service root context
 // with its own deadline, so one caller leaving never cancels the others, and
 // a result nobody waits for still fills the cache.
-func (p *Pipeline) discover(ctx context.Context, source string, src Source, site radar.Site, product string) (*scan.Ref, error) {
+func (p *Pipeline) discover(ctx context.Context, source string, src Source, site sites.Site, product string) (*scan.Ref, error) {
 	key := discKey{source: source, site: site.Code, product: product}
 	if ref, ok := p.cachedDiscovery(key); ok {
 		return ref, nil
@@ -83,7 +83,7 @@ func (p *Pipeline) discover(ctx context.Context, source string, src Source, site
 
 // latest runs one discovery and accounts for it: the duration, and a fallback
 // to the counter and the hook.
-func (p *Pipeline) latest(ctx context.Context, source string, src Source, site radar.Site, product string) (*scan.Ref, error) {
+func (p *Pipeline) latest(ctx context.Context, source string, src Source, site sites.Site, product string) (*scan.Ref, error) {
 	started := time.Now()
 	ref, err := src.Fetcher.Latest(ctx, site, product)
 	p.m.DiscoveryDuration(source, time.Since(started)) //nolint:contextcheck // the instruments record under their own background context
@@ -131,7 +131,7 @@ func (p *Pipeline) storeDiscovery(key discKey, ref *scan.Ref) {
 // answers with a stale fallback is remembered privately for staleTTL, so a
 // radar down for maintenance costs one full search per 10 minutes rather than
 // one per poll cycle (design §6.2 step 6).
-func (p *Pipeline) Discover(ctx context.Context, source string, site radar.Site, product string) (*scan.Ref, error) {
+func (p *Pipeline) Discover(ctx context.Context, source string, site sites.Site, product string) (*scan.Ref, error) {
 	src, err := p.resolveSource(source)
 	if err != nil {
 		return nil, err

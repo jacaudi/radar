@@ -6,7 +6,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jacaudi/radar"
+	"github.com/jacaudi/radar/internal/sites"
 )
 
 // TestDiscoveryConcurrencyIsBoundedAcrossKeys: however many distinct
@@ -15,7 +15,7 @@ import (
 // request still gets its answer.
 func TestDiscoveryConcurrencyIsBoundedAcrossKeys(t *testing.T) {
 	pt := newParts(t)
-	sites := []string{
+	codes := []string{
 		"ATX", "TLX", "IND", "FWS", "OKX", "LOT", "MPX", "DMX", "BOX", "JAX",
 		"MLB", "AMX", "HGX", "LZK", "SHV", "ICT", "EAX", "GRB", "DTX", "CLE",
 	}
@@ -30,8 +30,8 @@ func TestDiscoveryConcurrencyIsBoundedAcrossKeys(t *testing.T) {
 		}
 	})
 	var wg sync.WaitGroup
-	for _, code := range sites {
-		if _, ok := radar.Lookup(code); !ok {
+	for _, code := range codes {
+		if _, ok := sites.Lookup(code); !ok {
 			t.Errorf("test site %q is not in the sites table", code)
 			continue
 		}
@@ -45,7 +45,7 @@ func TestDiscoveryConcurrencyIsBoundedAcrossKeys(t *testing.T) {
 	if got := peak.Load(); got > maxConcurrentDiscoveries {
 		t.Errorf("peak concurrent discoveries = %d, want <= %d", got, maxConcurrentDiscoveries)
 	}
-	if got := pt.l2.latest.Load(); int(got) != len(sites) {
-		t.Errorf("Latest calls = %d, want %d (one per site)", got, len(sites))
+	if got := pt.l2.latest.Load(); int(got) != len(codes) {
+		t.Errorf("Latest calls = %d, want %d (one per site)", got, len(codes))
 	}
 }

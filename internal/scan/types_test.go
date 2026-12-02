@@ -11,14 +11,14 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jacaudi/radar"
+	"github.com/jacaudi/radar/internal/sites"
 )
 
 var when = time.Date(2026, 9, 18, 14, 32, 7, 0, time.UTC)
 
 func tlx(t *testing.T) Site {
 	t.Helper()
-	s, ok := radar.Lookup("TLX")
+	s, ok := sites.Lookup("TLX")
 	if !ok {
 		t.Fatal("TLX missing from the site table")
 	}

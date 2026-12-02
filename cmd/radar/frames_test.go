@@ -12,15 +12,15 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jacaudi/radar"
 	"github.com/jacaudi/radar/internal/scan"
+	"github.com/jacaudi/radar/internal/sites"
 )
 
 const geoBody = `{"type":"FeatureCollection","features":[]}`
 
-func ksgf(t *testing.T) radar.Site {
+func ksgf(t *testing.T) sites.Site {
 	t.Helper()
-	s, ok := radar.Lookup("KSGF")
+	s, ok := sites.Lookup("KSGF")
 	if !ok {
 		t.Fatal("KSGF missing from the site table")
 	}
@@ -115,7 +115,7 @@ func TestFromServiceRejects(t *testing.T) {
 
 type fakeHistory struct{ refs []scan.Ref }
 
-func (f fakeHistory) History(context.Context, radar.Site, string, int) ([]scan.Ref, error) {
+func (f fakeHistory) History(context.Context, sites.Site, string, int) ([]scan.Ref, error) {
 	return f.refs, nil
 }
 

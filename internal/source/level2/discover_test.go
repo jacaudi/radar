@@ -12,8 +12,8 @@ import (
 
 	"golang.org/x/sync/errgroup"
 
-	"github.com/jacaudi/radar"
 	"github.com/jacaudi/radar/internal/scan"
+	"github.com/jacaudi/radar/internal/sites"
 )
 
 // maxCalls is the design's ceiling for a search that does not fall back: the
@@ -37,7 +37,7 @@ func TestLatestEqualsFanOutAllSites(t *testing.T) {
 			f := newListingLister(icao, sl)
 			now := time.Unix(sl.TSec, 0).UTC()
 
-			got, err := Latest(t.Context(), f, radar.Site{ICAO: icao}, now)
+			got, err := Latest(t.Context(), f, sites.Site{ICAO: icao}, now)
 			if err != nil {
 				t.Errorf("%s: Latest: %v", icao, err)
 				return nil
@@ -100,7 +100,7 @@ func checkLatest(t *testing.T, r *ring, newestV int, w want) {
 	t.Helper()
 	f := r.finish(w.query, w.extraPref...)
 	now := r.stampAt(newestV).Add(4 * time.Minute)
-	site := radar.Site{ICAO: r.icao}
+	site := sites.Site{ICAO: r.icao}
 
 	f.calls.Store(0)
 	got, err := Latest(t.Context(), f, site, now)
@@ -250,7 +250,7 @@ func TestLatestCompleteAndUploaded(t *testing.T) {
 	r.put(2, 2, "SII") // in progress
 	f := r.finish(false)
 	now := r.stampAt(2).Add(2 * time.Minute)
-	got, err := Latest(t.Context(), f, radar.Site{ICAO: r.icao}, now)
+	got, err := Latest(t.Context(), f, sites.Site{ICAO: r.icao}, now)
 	if err != nil || got == nil {
 		t.Fatalf("Latest = %v, %v", got, err)
 	}
@@ -267,7 +267,7 @@ func TestLatestOnlyHeaderOnly(t *testing.T) {
 	r.put(1, 1, "S")
 	r.put(2, 2, "S")
 	r.put(3, 3, "S")
-	got, err := Latest(t.Context(), r.finish(false), radar.Site{ICAO: r.icao}, r.stampAt(3).Add(time.Minute))
+	got, err := Latest(t.Context(), r.finish(false), sites.Site{ICAO: r.icao}, r.stampAt(3).Add(time.Minute))
 	if err != nil || got == nil || got.Identity != r.stampAt(3).Format(stampLayoutTest) {
 		t.Fatalf("Latest = %+v, %v", got, err)
 	}
@@ -276,7 +276,7 @@ func TestLatestOnlyHeaderOnly(t *testing.T) {
 func TestLatestNoScan(t *testing.T) {
 	r := newRing()
 	f := r.finish(true, "KTST/odd/")
-	got, err := Latest(t.Context(), f, radar.Site{ICAO: r.icao}, r.base)
+	got, err := Latest(t.Context(), f, sites.Site{ICAO: r.icao}, r.base)
 	if err != nil || got != nil {
 		t.Fatalf("Latest = %v, %v; want nil, nil", got, err)
 	}
@@ -290,7 +290,7 @@ func TestLatestListErrorPropagates(t *testing.T) {
 	r.fill(span(1, 20), 9, 100)
 	f := r.finish(false)
 	f.failOn = "KTST/5/"
-	_, err := Latest(t.Context(), f, radar.Site{ICAO: r.icao}, r.stampAt(100).Add(time.Minute))
+	_, err := Latest(t.Context(), f, sites.Site{ICAO: r.icao}, r.stampAt(100).Add(time.Minute))
 	var se *scan.Error
 	if !errors.As(err, &se) || se.Code != scan.Internal {
 		t.Fatalf("err = %v, want a scan.Internal error", err)
@@ -302,7 +302,7 @@ func TestLatestContextCanceled(t *testing.T) {
 	r.fill(span(1, 999), 499, 2000)
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	if _, err := Latest(ctx, r.finish(false), radar.Site{ICAO: r.icao}, r.stampAt(2000)); err == nil {
+	if _, err := Latest(ctx, r.finish(false), sites.Site{ICAO: r.icao}, r.stampAt(2000)); err == nil {
 		t.Fatal("canceled context returned no error")
 	}
 }
@@ -315,7 +315,7 @@ func BenchmarkLatestPAIH(b *testing.B) {
 	}
 	f := newListingLister("PAIH", sl)
 	now := time.Unix(sl.TSec, 0).UTC()
-	site := radar.Site{ICAO: "PAIH"}
+	site := sites.Site{ICAO: "PAIH"}
 	b.ReportAllocs()
 	for b.Loop() {
 		if _, err := Latest(b.Context(), f, site, now); err != nil {

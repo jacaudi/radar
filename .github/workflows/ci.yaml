@@ -1,8 +1,11 @@
 # Orchestrator (service variant) — local reusable stages, PR-gated builds, one required check `ci`. Rationale: github-actions-align/templates/README.md#ciserviceyaml
 name: CI
 
-# push only, no pull_request — branch-push checks surface on the PR anyway, and
-# adding pull_request would double-run every same-repo PR.
+# Push runs every branch commit. pull_request runs ONLY when a PR is opened or
+# reopened (local modification): a branch pushed before its PR exists got a
+# test-only run, and this run gives the new PR its image and smoke without a
+# manual re-run. Later pushes to the PR go through push alone, so same-repo PRs
+# are not double-run.
 #
 # THIS REQUIRES APP SECRETS. GITHUB_TOKEN cannot trigger workflows, so without
 # them release-please's own release PR gets no run, `ci` never reports, and the
@@ -10,10 +13,14 @@ name: CI
 on:
   push:
     branches: ['**']
+  pull_request:
+    types: [opened, reopened]
   workflow_dispatch:
 
 concurrency:
-  group: ci-${{ github.ref }}
+  # A PR run shares its branch's group, so opening a PR supersedes the
+  # test-only push run still in progress (and a later push supersedes it).
+  group: ci-${{ github.event_name == 'pull_request' && format('refs/heads/{0}', github.head_ref) || github.ref }}
   # Does not cancel a RUNNING main job. A third main push can still cancel the
   # one sitting pending — GitHub allows only one pending run per group.
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
@@ -39,11 +46,23 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           EVENT: ${{ github.event_name }}
+          PR_REPO: ${{ github.event.pull_request.head.repo.full_name }}
         run: |
           set -euo pipefail
           if [ "${GITHUB_REF}" = "refs/heads/main" ] || [ "${EVENT}" = "workflow_dispatch" ]; then
             echo "main or manual dispatch -> build"
             echo "build=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if [ "${EVENT}" = "pull_request" ]; then
+            # A fork's PR gets a read-only token and cannot push an image.
+            if [ "${PR_REPO}" = "${GITHUB_REPOSITORY}" ]; then
+              echo "PR opened from this repo -> build"
+              echo "build=true" >> "$GITHUB_OUTPUT"
+            else
+              echo "PR from fork ${PR_REPO} -> test only"
+              echo "build=false" >> "$GITHUB_OUTPUT"
+            fi
             exit 0
           fi
           n=$(gh pr list --repo "${GITHUB_REPOSITORY}" --head "${GITHUB_REF_NAME}" \

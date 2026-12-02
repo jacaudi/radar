@@ -4,8 +4,8 @@ name: CI
 # Push runs every branch commit. pull_request runs ONLY when a PR is opened or
 # reopened (local modification): a branch pushed before its PR exists got a
 # test-only run, and this run gives the new PR its image and smoke without a
-# manual re-run. Later pushes to the PR go through push alone, so same-repo PRs
-# are not double-run.
+# manual re-run. Later pushes to the PR go through push alone, so only the
+# commit a PR opens on is tested twice.
 #
 # THIS REQUIRES APP SECRETS. GITHUB_TOKEN cannot trigger workflows, so without
 # them release-please's own release PR gets no run, `ci` never reports, and the
@@ -18,9 +18,11 @@ on:
   workflow_dispatch:
 
 concurrency:
-  # A PR run shares its branch's group, so opening a PR supersedes the
-  # test-only push run still in progress (and a later push supersedes it).
-  group: ci-${{ github.event_name == 'pull_request' && format('refs/heads/{0}', github.head_ref) || github.ref }}
+  # The PR-opened run (ref refs/pull/N/merge) gets its own group on purpose:
+  # sharing the branch's group would cancel the push run for the same commit,
+  # and a cancelled required `ci` check blocks the merge even after the PR run
+  # passes.
+  group: ci-${{ github.ref }}
   # Does not cancel a RUNNING main job. A third main push can still cancel the
   # one sitting pending — GitHub allows only one pending run per group.
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}

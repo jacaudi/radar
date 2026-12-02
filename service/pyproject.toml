@@ -1,7 +1,7 @@
 [project]
 name = "radar-service"
 version = "0.0.0"  # real version is injected at build time from the git tag
-requires-python = ">=3.12,<3.13"
+requires-python = ">=3.15,<3.16"
 description = "Unified NEXRAD Level II / Level III rendering service"
 readme = "README.md"
 license = { text = "MIT" }

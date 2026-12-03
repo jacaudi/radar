@@ -93,6 +93,7 @@ any case). An unknown site returns `ErrUnknownSite` with no network request.
 | `WithSource(SourceL2 or SourceL3)` | both | Level II or Level III data. Unset uses the service default, `l2`. |
 | `WithProduct(string)` | both | `base_reflectivity` for Level II; `N0B` or `N0Q` for Level III. An empty string is ignored. |
 | `WithEncoding(EncodingRaw or EncodingBase64)` | both | How the service wraps the answer; see below. |
+| `WithRequire(RequireSweep or RequireVolume)` | both | Serve only a full image: `RequireSweep` a 360° sweep, `RequireVolume` a complete volume. An empty string is ignored. An older service ignores the parameter and may still serve a partial. |
 | `WithWidth(int)`, `WithHeight(int)` | PNG | Pixels, 200 to 4000. Service defaults 1000 and 1100. |
 | `WithRangeKM(float64)` | PNG | Plotted range, 10 to 460 km. Service default 150. |
 | `WithCenter(lat, lon)` | PNG | Re-centres the map; both values are always sent together. |

@@ -165,6 +165,20 @@ jq '.type, (.features | length), .features[0].properties' katx.geojson
 curl -s "http://localhost:8080/v1/scan/KSGF?source=l3&format=geojson&min_dbz=35"
 ```
 
+**A full image only.** A Level II scan can be partial, a pie slice of the
+sweep. `require=sweep` serves the newest image whose sweep spans 360°, and
+`require=volume` the newest whose volume is complete (nearly always one volume
+behind, since the newest is rarely done). Without `require` nothing changes:
+
+```bash
+curl -s -o katx.png "http://localhost:8080/v1/scan/KATX?require=sweep"
+```
+
+Any other value, an empty one included, is `400 unsupported` (`require must be
+sweep or volume`). When no recent scan qualifies the answer is `404
+no_recent_scan` (`no l2 scan for KATX meets require=sweep`), never a partial
+image. Level III scans are always whole, so `require` does nothing there.
+
 **Site identifiers** are interchangeable and case-insensitive (`ATX`, `KATX`,
 `katx`).
 
@@ -266,6 +280,7 @@ and 2 for a usage error such as an unknown command.
 | `radar_render_duration_seconds` | histogram | `source`, `format` |
 | `radar_discovery_duration_seconds` | histogram | `source` |
 | `radar_discovery_fallback_total` | counter | `source`, `reason` |
+| `radar_require_served_total` | counter | `source`, `require`, `rung` |
 | `radar_prewarm_total` | counter | `site`, `source`, `format`, `outcome` |
 | `radar_prewarm_published_age_seconds` | gauge | `site`, `source`, `format` |
 | `radar_dependency_up` | gauge | `name`, `kind` |

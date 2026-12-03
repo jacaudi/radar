@@ -169,6 +169,15 @@ func TestAccessLogClipsClientStrings(t *testing.T) {
 	}
 }
 
+// Go accepts any token as a method, so the method is a client string too.
+func TestAccessLogClipsMethod(t *testing.T) {
+	rec := server.AccessRecord{Method: strings.Repeat("A", 1024), Path: "/x", Status: http.StatusNotFound, Code: scan.Unsupported}
+	l := oneLine(t, slog.LevelDebug, rec)
+	if s, _ := l["method"].(string); len(s) > clipBytes+len("…") {
+		t.Errorf("method logged %d bytes", len(s))
+	}
+}
+
 func TestClipKeepsUTF8(t *testing.T) {
 	if got := clip("KATX"); got != "KATX" {
 		t.Errorf("clip(KATX) = %q", got)

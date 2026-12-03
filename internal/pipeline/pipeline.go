@@ -32,6 +32,9 @@ type Request struct {
 	Opts                          scan.RenderOptions
 	SuppliedPNGParams             []string
 	MinDBZ                        *float64
+	// Require is the minimum completeness the caller demands; zero is unset
+	// (design §4.2).
+	Require scan.Require
 }
 
 // Response is a served payload with the envelope that travels with it.
@@ -157,11 +160,21 @@ func (p *Pipeline) Serve(ctx context.Context, r Request) (Response, error) {
 	if r.MinDBZ != nil {
 		floor = *r.MinDBZ
 	}
-	key := cacheKey(*ref, format, opts, floor)
-	if e, hit := p.cache.Get(key); hit {
-		return p.hitResponse(e, rend, *ref), nil
+	if r.Require == "" {
+		return p.serveRef(ctx, src, rend, *ref, opts, floor, format)
 	}
-	return p.renderMiss(ctx, src, rend, *ref, opts, floor, key)
+	return p.serveRequire(ctx, r, srcName, src, rend, site, product, *ref, opts, floor, format)
+}
+
+// serveRef serves one ref under the request's own options and floor: the
+// cache lookup, then a render flight on a miss. The no-require path and every
+// rung of the require ladder share it.
+func (p *Pipeline) serveRef(ctx context.Context, src Source, rend Renderer, ref scan.Ref, opts scan.RenderOptions, floor float64, format string) (Response, error) {
+	key := cacheKey(ref, format, opts, floor)
+	if e, hit := p.cache.Get(key); hit {
+		return p.hitResponse(e, rend, ref), nil
+	}
+	return p.renderMiss(ctx, src, rend, ref, opts, floor, key)
 }
 
 // renderMiss joins (or starts) the render flight for key. The flight admits,

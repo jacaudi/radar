@@ -376,3 +376,296 @@ func TestFullSnapshotConcurrentWrites(t *testing.T) {
 		t.Fatalf("after concurrent writes: %+v", got)
 	}
 }
+
+// --- the ladder (design §4.2-4.4) ---
+
+func reqWith(rq scan.Require, mods ...func(*Request)) Request {
+	r := req(mods...)
+	r.Require = rq
+	return r
+}
+
+// servedRung is the radar_require_served_total value for one label set, or 0.
+func servedRung(t *testing.T, pt *parts, source, require, rung string) int {
+	t.Helper()
+	for l := range strings.SplitSeq(scrape(t, pt.metrics), "\n") {
+		if !strings.HasPrefix(l, "radar_require_served_total{") ||
+			!strings.Contains(l, `source="`+source+`"`) ||
+			!strings.Contains(l, `require="`+require+`"`) ||
+			!strings.Contains(l, `rung="`+rung+`"`) {
+			continue
+		}
+		var n int
+		if _, err := fmt.Sscan(l[strings.LastIndex(l, " ")+1:], &n); err != nil {
+			t.Fatalf("metric line %q: %v", l, err)
+		}
+		return n
+	}
+	return 0
+}
+
+func serveErr(t *testing.T, pt *parts, r Request) error {
+	t.Helper()
+	_, err := pt.p.Serve(t.Context(), r)
+	if err == nil {
+		t.Fatal("Serve succeeded, want an error")
+	}
+	return err
+}
+
+func setHistory(pt *parts, h ...scan.Ref) { pt.l2.set(func(f *fakeFetcher) { f.history = h }) }
+
+func TestNoRequireIsUnchanged(t *testing.T) {
+	pt := newParts(t) // rays 1: partial
+	setHistory(pt, vol("v1", 3, true, t0.Add(-5*time.Minute)), vol("vol-1", 1, true, t0))
+	resp := mustServe(t, pt.p, req())
+	if string(resp.Payload) != "PNGDATA" || pt.l2.lastDownloaded().Identity != "vol-1" {
+		t.Fatalf("payload %q, downloaded %q", resp.Payload, pt.l2.lastDownloaded().Identity)
+	}
+	if n := pt.l2.historyCalls.Load(); n != 0 {
+		t.Errorf("History calls = %d, want 0", n)
+	}
+	ref := vol("vol-1", 1, true, t0)
+	ref.Product = testProduct
+	if _, ok := pt.cache.Get(cacheKey(ref, "png", scan.DefaultRenderOptions(), pt.cfg.GeoJSONMinDBZ)); !ok {
+		t.Error("the Latest ref's payload is not cached under the default key")
+	}
+	if strings.Contains(scrape(t, pt.metrics), "radar_require_served_total") {
+		t.Error("a request without require created a radar_require_served series")
+	}
+}
+
+func TestRequireVolumeSkipsIncompleteNewest(t *testing.T) {
+	pt := newParts(t)
+	pt.l2.set(func(f *fakeFetcher) { f.complete = false })
+	setHistory(pt, vol("v1", 3, true, t0.Add(-5*time.Minute)), vol("vol-1", 1, false, t0))
+	resp := mustServe(t, pt.p, reqWith(scan.RequireVolume))
+	if !resp.Metadata.Complete {
+		t.Error("served an incomplete volume")
+	}
+	if id := pt.l2.lastDownloaded().Identity; id != "v1" || pt.l2.download.Load() != 1 {
+		t.Errorf("downloaded %q (%d downloads), want only v1", id, pt.l2.download.Load())
+	}
+	if got := servedRung(t, pt, "l2", "volume", "history"); got != 1 {
+		t.Errorf("history rung = %d, want 1", got)
+	}
+}
+
+func TestRequireVolumeServesRejectedOnceComplete(t *testing.T) {
+	pt := newParts(t)
+	pt.l2.set(func(f *fakeFetcher) { f.complete = false })
+	setHistory(pt, vol("v1", 3, true, t0.Add(-5*time.Minute)), vol("vol-1", 2, true, t0))
+	resp := mustServe(t, pt.p, reqWith(scan.RequireVolume))
+	got := pt.l2.lastDownloaded()
+	if !resp.Metadata.Complete || got.Identity != "vol-1" || len(got.Locator) != 2 {
+		t.Fatalf("served %s/%d complete=%v, want the finished vol-1", got.Identity, len(got.Locator), resp.Metadata.Complete)
+	}
+}
+
+func TestRequireSweepNewestFull(t *testing.T) {
+	pt := newParts(t)
+	pt.l2.set(func(f *fakeFetcher) { f.rays = fullRays() })
+	mustServe(t, pt.p, reqWith(scan.RequireSweep))
+	if n := pt.l2.historyCalls.Load(); n != 0 {
+		t.Errorf("History calls = %d, want 0", n)
+	}
+	if got := servedRung(t, pt, "l2", "sweep", "newest"); got != 1 {
+		t.Errorf("newest rung = %d, want 1", got)
+	}
+}
+
+// growFrom1To2 records a full 1-entry snapshot, then makes the newest ref a
+// 2-entry partial view of the same volume.
+func growFrom1To2(t *testing.T, pt *parts) {
+	t.Helper()
+	pt.l2.set(func(f *fakeFetcher) { f.rays = fullRays() })
+	mustServe(t, pt.p, req())
+	pt.l2.set(func(f *fakeFetcher) {
+		f.locator = []string{"k", "k2"}
+		f.raysFor = func(r scan.Ref) int {
+			if len(r.Locator) == 2 {
+				return 1
+			}
+			return fullRays()
+		}
+	})
+}
+
+func TestRequireSweepEarlierSnapshot(t *testing.T) {
+	pt := newParts(t)
+	growFrom1To2(t, pt)
+	resp := mustServe(t, pt.p, reqWith(scan.RequireSweep))
+	if !resp.CacheHit || !resp.Spans360 {
+		t.Errorf("hit=%v spans360=%v, want the remembered full snapshot from the cache", resp.CacheHit, resp.Spans360)
+	}
+	if n := pt.l2.historyCalls.Load(); n != 0 {
+		t.Errorf("History calls = %d, want 0", n)
+	}
+	if got := servedRung(t, pt, "l2", "sweep", "earlier_snapshot"); got != 1 {
+		t.Errorf("earlier_snapshot rung = %d, want 1", got)
+	}
+}
+
+func TestRequireSweepFallsToHistory(t *testing.T) {
+	pt := newParts(t)
+	pt.l2.set(func(f *fakeFetcher) {
+		f.complete = false
+		f.raysFor = func(r scan.Ref) int {
+			if r.Identity == "v1" {
+				return fullRays()
+			}
+			return 1
+		}
+	})
+	setHistory(pt, vol("v1", 3, true, t0.Add(-5*time.Minute)), vol("vol-1", 1, false, t0))
+	mustServe(t, pt.p, reqWith(scan.RequireSweep))
+	if id := pt.l2.lastDownloaded().Identity; id != "v1" {
+		t.Errorf("served %q, want v1", id)
+	}
+	if got := servedRung(t, pt, "l2", "sweep", "history"); got != 1 {
+		t.Errorf("history rung = %d, want 1", got)
+	}
+}
+
+func TestRequireSweepNeverServesPartial(t *testing.T) {
+	pt := newParts(t) // every ref is one ray
+	setHistory(pt, vol("v1", 3, true, t0.Add(-5*time.Minute)), vol("vol-1", 1, true, t0))
+	se := wantCode(t, serveErr(t, pt, reqWith(scan.RequireSweep)), scan.NoRecentScan)
+	if se.Detail != "no l2 scan for ATX meets require=sweep" {
+		t.Errorf("detail = %q", se.Detail)
+	}
+	for _, rung := range []string{"newest", "earlier_snapshot", "history"} {
+		if got := servedRung(t, pt, "l2", "sweep", rung); got != 0 {
+			t.Errorf("rung %s counted %d on a failure", rung, got)
+		}
+	}
+}
+
+func TestRequireDecodeFailure(t *testing.T) {
+	failVol1 := func(err error) func(*fakeFetcher) {
+		return func(f *fakeFetcher) {
+			f.raysFor = func(r scan.Ref) int {
+				if r.Identity == "v1" {
+					return fullRays()
+				}
+				return 1
+			}
+			f.decodeErrFor = func(r scan.Ref) error {
+				if r.Identity == "vol-1" {
+					return err
+				}
+				return nil
+			}
+		}
+	}
+	decodeFailed := &scan.Error{Code: scan.DecodeFailed, Detail: "x"}
+
+	t.Run("incomplete newest falls through", func(t *testing.T) {
+		pt := newParts(t)
+		pt.l2.set(failVol1(decodeFailed))
+		pt.l2.set(func(f *fakeFetcher) { f.complete = false })
+		setHistory(pt, vol("v1", 3, true, t0.Add(-5*time.Minute)), vol("vol-1", 1, false, t0))
+		mustServe(t, pt.p, reqWith(scan.RequireSweep))
+		if id := pt.l2.lastDownloaded().Identity; id != "v1" {
+			t.Errorf("served %q, want v1", id)
+		}
+	})
+	t.Run("complete newest is a real failure", func(t *testing.T) {
+		pt := newParts(t)
+		pt.l2.set(failVol1(decodeFailed))
+		setHistory(pt, vol("v1", 3, true, t0.Add(-5*time.Minute)), vol("vol-1", 1, true, t0))
+		se := wantCode(t, serveErr(t, pt, reqWith(scan.RequireSweep)), scan.DecodeFailed)
+		if se.Detail != "x" {
+			t.Errorf("detail = %q", se.Detail)
+		}
+	})
+	t.Run("other errors are never swallowed", func(t *testing.T) {
+		pt := newParts(t)
+		pt.l2.set(failVol1(&scan.Error{Code: scan.Internal, Detail: "y"}))
+		pt.l2.set(func(f *fakeFetcher) { f.complete = false })
+		setHistory(pt, vol("v1", 3, true, t0.Add(-5*time.Minute)), vol("vol-1", 1, false, t0))
+		se := wantCode(t, serveErr(t, pt, reqWith(scan.RequireSweep)), scan.Internal)
+		if se.Detail != "y" {
+			t.Errorf("detail = %q", se.Detail)
+		}
+	})
+}
+
+func TestRequireLevel3ServesNewest(t *testing.T) {
+	pt := newParts(t)
+	pt.l3.set(func(f *fakeFetcher) { f.rays = fullRays() })
+	for _, rq := range []scan.Require{scan.RequireSweep, scan.RequireVolume} {
+		mustServe(t, pt.p, reqWith(rq, func(r *Request) { r.Source = "l3" }))
+		if got := servedRung(t, pt, "l3", string(rq), "newest"); got != 1 {
+			t.Errorf("l3 %s newest = %d, want 1", rq, got)
+		}
+	}
+	if n := pt.l3.historyCalls.Load(); n != 0 {
+		t.Errorf("l3 History calls = %d, want 0", n)
+	}
+}
+
+func TestRequireRungsUseRequestOptions(t *testing.T) {
+	t.Run("rung 2 renders and caches under the request's PNG options", func(t *testing.T) {
+		pt := newParts(t)
+		growFrom1To2(t, pt)
+		wide := func(r *Request) { r.Opts.Width = 1200; r.SuppliedPNGParams = []string{"width"} }
+		resp := mustServe(t, pt.p, reqWith(scan.RequireSweep, wide))
+		if o, _, _ := pt.png.seen(); o.Width != 1200 {
+			t.Errorf("rendered at width %d, want 1200", o.Width)
+		}
+		if resp.CacheHit {
+			t.Error("served the default-options entry as a hit")
+		}
+		opts := scan.DefaultRenderOptions()
+		opts.Width = 1200
+		ref := vol("vol-1", 1, true, t0)
+		ref.Product = testProduct
+		if _, ok := pt.cache.Get(cacheKey(ref, "png", opts, pt.cfg.GeoJSONMinDBZ)); !ok {
+			t.Error("no entry under the request's own key")
+		}
+		if got := servedRung(t, pt, "l2", "sweep", "earlier_snapshot"); got != 1 {
+			t.Errorf("earlier_snapshot rung = %d, want 1", got)
+		}
+	})
+	t.Run("rung 3 renders and caches under the request's GeoJSON floor", func(t *testing.T) {
+		pt := newParts(t)
+		pt.l2.set(func(f *fakeFetcher) {
+			f.raysFor = func(r scan.Ref) int {
+				if r.Identity == "v1" {
+					return fullRays()
+				}
+				return 1
+			}
+		})
+		v1 := vol("v1", 3, true, t0.Add(-5*time.Minute))
+		setHistory(pt, v1, vol("vol-1", 1, true, t0))
+		mustServe(t, pt.p, reqWith(scan.RequireSweep, func(r *Request) {
+			r.Format = "geojson"
+			m := 35.0
+			r.MinDBZ = &m
+		}))
+		if o, _, _ := pt.gj.seen(); o.Floors == nil || o.Floors.MinDBZ != 35 {
+			t.Errorf("render floors = %+v, want MinDBZ 35", o.Floors)
+		}
+		if _, ok := pt.cache.Get(cacheKey(v1, "geojson", scan.DefaultRenderOptions(), 35)); !ok {
+			t.Error("no entry for v1 under the request's key")
+		}
+		if got := servedRung(t, pt, "l2", "sweep", "history"); got != 1 {
+			t.Errorf("history rung = %d, want 1", got)
+		}
+	})
+}
+
+func TestRequireUsesPublishedRef(t *testing.T) {
+	pt := newParts(t, withTarget(atxL2PNG))
+	pt.l2.set(func(f *fakeFetcher) { f.rays = fullRays() })
+	pt.p.Record(atxL2PNG, publishedRef(), pt.clock.Now().Add(-10*time.Second), true)
+	mustServe(t, pt.p, reqWith(scan.RequireSweep))
+	if n := pt.l2.latest.Load(); n != 0 {
+		t.Errorf("Latest calls = %d, want 0", n)
+	}
+	if got := servedRung(t, pt, "l2", "sweep", "newest"); got != 1 {
+		t.Errorf("newest rung = %d, want 1", got)
+	}
+}

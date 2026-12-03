@@ -2,6 +2,7 @@ package pipeline
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"time"
@@ -157,4 +158,85 @@ func pickStepBack(refs []scan.Ref, rejected scan.Ref) *scan.Ref {
 		}
 	}
 	return nil
+}
+
+// serveRequire is the require ladder (design §4.2-4.4): the newest ref, then
+// the remembered earlier full snapshot of the same volume (sweep only), then
+// the History step-back. Every rung renders under the request's own options
+// and floor, so each has its own cache key. A rung that fails require falls
+// to the next; nothing below require is ever served.
+func (p *Pipeline) serveRequire(ctx context.Context, r Request, srcName string, src Source, rend Renderer, site sites.Site, product string, ref scan.Ref, opts scan.RenderOptions, floor float64, format string) (Response, error) {
+	k := discKey{source: srcName, site: site.Code, product: product}
+	served := func(rung string) { p.m.RequireServed(srcName, string(r.Require), rung) } //nolint:contextcheck // the instruments record under their own background context
+
+	// A volume demand skips an incomplete newest ref without rendering it.
+	if r.Require != scan.RequireVolume || ref.Complete {
+		resp, ok, err := p.tryRung(ctx, r.Require, src, rend, ref, opts, floor, format)
+		if err != nil {
+			return Response{}, err
+		}
+		if ok {
+			served("newest")
+			return resp, nil
+		}
+	}
+	if r.Require == scan.RequireSweep {
+		if lf, ok := p.earlierSnapshot(k, ref); ok {
+			resp, passed, err := p.tryRung(ctx, r.Require, src, rend, lf, opts, floor, format)
+			if err != nil {
+				return Response{}, err
+			}
+			if passed {
+				served("earlier_snapshot")
+				return resp, nil
+			}
+		}
+	}
+	cand, err := p.stepBackRef(ctx, srcName, src, site, product, ref)
+	if err != nil {
+		return Response{}, err
+	}
+	if cand != nil {
+		resp, passed, err := p.tryRung(ctx, r.Require, src, rend, *cand, opts, floor, format)
+		if err != nil {
+			return Response{}, err
+		}
+		if passed {
+			served("history")
+			return resp, nil
+		}
+	}
+	return Response{}, &scan.Error{Code: scan.NoRecentScan, Detail: fmt.Sprintf("no %s scan for %s meets require=%s", srcName, site.Code, r.Require)}
+}
+
+// earlierSnapshot is rung 2's applies-when test: a full-circle snapshot is
+// remembered for k, it is of the same volume as ref, and it is not the view
+// ref already is (design §4.3).
+func (p *Pipeline) earlierSnapshot(k discKey, ref scan.Ref) (scan.Ref, bool) {
+	lf, ok := p.lastFull(k)
+	if !ok || lf.Identity != ref.Identity || sameSnapshot(lf, ref) {
+		return scan.Ref{}, false
+	}
+	return lf, true
+}
+
+// tryRung serves ref and reports whether it meets rq. A decode failure of an
+// incomplete ref is not an error here: the volume was still being written,
+// so the ladder moves on (design §4.2). Any other error, and a decode failure
+// of a complete ref, is returned.
+func (p *Pipeline) tryRung(ctx context.Context, rq scan.Require, src Source, rend Renderer, ref scan.Ref, opts scan.RenderOptions, floor float64, format string) (resp Response, passed bool, err error) {
+	resp, err = p.serveRef(ctx, src, rend, ref, opts, floor, format)
+	if err != nil {
+		if !ref.Complete && isDecodeFailed(err) {
+			return Response{}, false, nil
+		}
+		return Response{}, false, err
+	}
+	return resp, rq.Passes(resp.Metadata.Complete, resp.Spans360), nil
+}
+
+// isDecodeFailed reports whether err is a decode_failed envelope.
+func isDecodeFailed(err error) bool {
+	se, ok := errors.AsType[*scan.Error](err)
+	return ok && se != nil && se.Code == scan.DecodeFailed
 }

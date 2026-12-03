@@ -32,11 +32,11 @@ const apiDescription = "Latest NEXRAD radar scans as PNG images or GeoJSON isoba
 // settings is what the options configure.
 type settings struct {
 	deadline time.Duration
-	hook     func(ctx context.Context, r *http.Request, err error)
+	hook     func(ctx context.Context, rec AccessRecord)
 }
 
 func defaultSettings() settings {
-	return settings{deadline: defaultDeadline, hook: func(context.Context, *http.Request, error) {}}
+	return settings{deadline: defaultDeadline, hook: func(context.Context, AccessRecord) {}}
 }
 
 // Option configures New.
@@ -45,13 +45,6 @@ type Option func(*settings)
 // WithHandlerDeadline bounds every request's context. The default is 50 s.
 func WithHandlerDeadline(d time.Duration) Option {
 	return func(s *settings) { s.deadline = d }
-}
-
-// WithErrorHook registers a function called for every internal outcome and
-// every recovered panic, with the cause. The library logs nothing above Debug;
-// cmd/radar logs through this hook (app.py:256).
-func WithErrorHook(h func(ctx context.Context, r *http.Request, err error)) Option {
-	return func(s *settings) { s.hook = h }
 }
 
 // service holds what the handlers share.
@@ -64,8 +57,8 @@ type service struct {
 	st      settings
 }
 
-// requestKey carries the original *http.Request through the context, so a
-// handler can pass it to the error hook.
+// requestKey carries the request's *AccessRecord through the context, so the
+// resolver, the handler and the Huma transformer can fill it in.
 type requestKey struct{}
 
 // New builds the HTTP handler. ready serves /ready; nil answers 503
@@ -86,6 +79,7 @@ func New(p *pipeline.Pipeline, ready http.Handler, m *metrics.Instruments, versi
 	cfg.Formats = map[string]huma.Format{"application/json": huma.DefaultJSONFormat}
 	cfg.DefaultFormat = "application/json"
 	cfg.DocsRenderer = huma.DocsRendererScalar // design §6.4
+	cfg.Transformers = append(cfg.Transformers, recordCode)
 	api := humago.New(mux, cfg)
 	s.registerHealth(api)
 	s.registerReady(api)
@@ -93,25 +87,31 @@ func New(p *pipeline.Pipeline, ready http.Handler, m *metrics.Instruments, versi
 	return s.guard(mux)
 }
 
-// guard is the outermost handler: it recovers panics, and answers the
-// router's own 404 and 405 in the envelope.
+// guard is the outermost handler: it recovers panics, answers the router's
+// own 404 and 405 in the envelope, and hands every request's record to the
+// access hook exactly once, after the response.
 func (s *service) guard(mux *http.ServeMux) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		started := time.Now()
 		tw := &trackWriter{ResponseWriter: w}
+		rec := &AccessRecord{Method: r.Method, Path: r.URL.Path}
 		defer func() { //nolint:contextcheck // the hook gets the request's own context, r.Context()
 			v := recover()
-			if v == nil {
-				return
+			abort := v == http.ErrAbortHandler //nolint:errorlint // the sentinel is compared by identity, as net/http does
+			if v != nil && !abort {
+				rec.Cause = fmt.Errorf("panic serving %s: %v\n%s", r.URL.Path, v, debug.Stack())
+				rec.Code = scan.Internal
+				if !tw.wrote {
+					writeEnvelope(tw, newAPIError(scan.Internal, internalDetail))
+				}
 			}
-			if v == http.ErrAbortHandler { //nolint:errorlint // the sentinel is compared by identity, as net/http does
+			rec.Status, rec.Bytes, rec.Duration = tw.statusCode(), tw.bytes, time.Since(started)
+			s.st.hook(r.Context(), *rec)
+			if abort {
 				panic(v)
 			}
-			s.st.hook(r.Context(), r, fmt.Errorf("panic serving %s: %v\n%s", r.URL.Path, v, debug.Stack()))
-			if !tw.wrote {
-				writeEnvelope(tw, newAPIError(scan.Internal, internalDetail))
-			}
 		}()
-		r2 := r.WithContext(context.WithValue(r.Context(), requestKey{}, r))
+		r2 := r.WithContext(context.WithValue(r.Context(), requestKey{}, rec))
 		if _, pattern := mux.Handler(r2); pattern == "" {
 			if s.routerMiss(tw, r2, mux) {
 				return
@@ -137,6 +137,9 @@ func (*service) routerMiss(w http.ResponseWriter, r *http.Request, mux *http.Ser
 	}
 	e := newAPIError(scan.Unsupported, http.StatusText(probe.status))
 	e.status = probe.status
+	if rec := recordOf(r.Context()); rec != nil {
+		rec.Code = e.Code
+	}
 	writeEnvelope(w, e)
 	return true
 }
@@ -154,21 +157,28 @@ func (p *statusProbe) Write(b []byte) (int, error) { return len(b), nil }
 func (p *statusProbe) WriteHeader(status int) { p.status = status }
 
 // trackWriter notes whether the response has started, so a panic after the
-// headers went out does not write a second envelope.
+// headers went out does not write a second envelope, and records the status
+// and body size for the access record.
 type trackWriter struct {
 	http.ResponseWriter
 
-	wrote bool
+	wrote  bool
+	status int   // the first status written; net/http ignores later ones
+	bytes  int64 // body bytes the handler wrote
 }
 
 func (w *trackWriter) WriteHeader(status int) {
 	w.wrote = true
+	if w.status == 0 {
+		w.status = status
+	}
 	w.ResponseWriter.WriteHeader(status)
 }
 
 func (w *trackWriter) Write(b []byte) (int, error) {
 	w.wrote = true
 	n, err := w.ResponseWriter.Write(b)
+	w.bytes += int64(n)
 	if err != nil {
 		return n, fmt.Errorf("server: write response: %w", err)
 	}
@@ -178,10 +188,13 @@ func (w *trackWriter) Write(b []byte) (int, error) {
 // Unwrap lets http.ResponseController reach the real writer.
 func (w *trackWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
 
-// reportInternal calls the error hook with the request the guard stored.
-func (s *service) reportInternal(ctx context.Context, err error) {
-	r, _ := ctx.Value(requestKey{}).(*http.Request)
-	s.st.hook(ctx, r, err)
+// statusCode is the status the response carried: the first one written, or
+// 200 when the handler wrote only a body (net/http's implicit status).
+func (w *trackWriter) statusCode() int {
+	if w.status == 0 && w.wrote {
+		return http.StatusOK
+	}
+	return w.status
 }
 
 // healthBody is app.py:118-125.

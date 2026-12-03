@@ -110,9 +110,8 @@ func TestMetadataEncodeFailureIsInternal(t *testing.T) {
 	if b.Detail != "internal error" {
 		t.Errorf("detail = %q", b.Detail)
 	}
-	errs, _ := e.hook.all()
-	if len(errs) != 1 {
-		t.Errorf("hook calls = %d, want 1", len(errs))
+	if errs := errsOf(e); len(errs) != 1 {
+		t.Errorf("hook causes = %d, want 1", len(errs))
 	}
 	if !strings.Contains(e.scrape(t), `outcome="internal"`) {
 		t.Error("the failed request was not counted as internal")
@@ -313,11 +312,6 @@ func TestEveryErrorCodeMapsToItsStatus(t *testing.T) {
 			}
 		})
 	}
-}
-
-func errsOf(e *env) []error {
-	errs, _ := e.hook.all()
-	return errs
 }
 
 // A quiet radar is a 404 no_recent_scan through the real pipeline.
@@ -573,20 +567,24 @@ func TestOpenAPIServed(t *testing.T) {
 
 // readyStub is a readiness handler with a call counter.
 type readyStub struct {
-	calls  atomic.Int32
-	status int
-	body   string
-	panicv any
+	calls      atomic.Int32
+	status     int
+	body       string
+	panicv     any
+	writeFirst bool // panic after the response started, not before
 }
 
 func (s *readyStub) ServeHTTP(w http.ResponseWriter, _ *http.Request) {
 	s.calls.Add(1)
-	if s.panicv != nil {
+	if s.panicv != nil && !s.writeFirst {
 		panic(s.panicv)
 	}
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(s.status)
 	_, _ = io.WriteString(w, s.body)
+	if s.panicv != nil {
+		panic(s.panicv)
+	}
 }
 
 const readyDoc = `{"status":"ready","version":"test","checks":[{"name":"sites_table","status":"pass"}]}`
@@ -963,12 +961,17 @@ func TestErrorHookCalledOnInternal(t *testing.T) {
 	e.l2.set(func(f *fakeFetcher) { f.none = true })
 	e.get(t, "/v1/scan/ATX?width=700") // no_recent_scan: not internal
 	e.get(t, "/v1/scan/ATX?width=10")  // validation: not internal
-	errs, reqs := e.hook.all()
-	if len(errs) != 1 || !errors.Is(errs[0], cause) {
-		t.Fatalf("hook errors = %v, want exactly the internal cause", errs)
+	var failed []AccessRecord
+	for _, r := range e.hook.all() {
+		if r.Cause != nil {
+			failed = append(failed, r)
+		}
 	}
-	if reqs[0] == nil || reqs[0].URL.Path != "/v1/scan/ATX" {
-		t.Errorf("hook request = %v", reqs[0])
+	if len(failed) != 1 || !errors.Is(failed[0].Cause, cause) {
+		t.Fatalf("hook records with a cause = %+v, want exactly the internal cause", failed)
+	}
+	if failed[0].Path != "/v1/scan/ATX" || failed[0].Method != http.MethodGet {
+		t.Errorf("hook record = %s %s", failed[0].Method, failed[0].Path)
 	}
 }
 
@@ -1012,8 +1015,12 @@ func TestClientDisconnectSkipsTheErrorHook(t *testing.T) {
 	if rec.Code != http.StatusInternalServerError {
 		t.Fatalf("status = %d, want 500", rec.Code)
 	}
-	if errs, _ := e.hook.all(); len(errs) != 0 {
-		t.Errorf("the error hook was called for a client disconnect: %v", errs)
+	r := only(t, e)
+	if r.Cause != nil {
+		t.Errorf("a client disconnect carried a cause: %v", r.Cause)
+	}
+	if !r.ClientGone || r.Code != scan.Internal || r.Status != http.StatusInternalServerError {
+		t.Errorf("record = %+v, want ClientGone, internal, 500", r)
 	}
 	if !hasLine(e.scrape(t), "radar_requests_total{", `outcome="internal"`, "} 1") {
 		t.Error("the disconnect was not counted as an internal outcome")

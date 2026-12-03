@@ -247,9 +247,11 @@ func build(ctx context.Context, cfg config.Config, logger *slog.Logger) (servePa
 		return serveParams{}, fmt.Errorf("observables: %w", err)
 	}
 
-	api := server.New(pl, monitor.Handler(), inst, version, server.WithHandlerDeadline(handlerDeadline), server.WithErrorHook(
-		func(ctx context.Context, r *http.Request, err error) {
-			logger.WarnContext(ctx, "unhandled error serving request", append([]any{"method", r.Method, "path", r.URL.Path}, errAttrs(err)...)...)
+	api := server.New(pl, monitor.Handler(), inst, version, server.WithHandlerDeadline(handlerDeadline), server.WithAccessHook(
+		func(ctx context.Context, rec server.AccessRecord) {
+			if rec.Cause != nil {
+				logger.WarnContext(ctx, "unhandled error serving request", append([]any{"method", rec.Method, "path", rec.Path}, errAttrs(rec.Cause)...)...)
+			}
 		}))
 	admin := http.NewServeMux()
 	admin.Handle("GET /metrics", metricsHandler)

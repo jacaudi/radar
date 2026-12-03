@@ -113,6 +113,52 @@ func TestWithProduct_EmptyStringIsANoOp(t *testing.T) {
 	}
 }
 
+func TestWithRequire_WritesTheQuery(t *testing.T) {
+	cases := []struct {
+		name string
+		req  Require
+		want string
+	}{
+		{"sweep", RequireSweep, "sweep"},
+		{"volume", RequireVolume, "volume"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			// Shared option: it must write on both the PNG and GeoJSON side.
+			for side, apply := range map[string]func(url.Values){
+				"png":     func(q url.Values) { WithRequire(tc.req).applyPNG(q) },
+				"geojson": func(q url.Values) { WithRequire(tc.req).applyGeoJSON(q) },
+			} {
+				q := url.Values{}
+				apply(q)
+				if got := q.Get("require"); got != tc.want {
+					t.Errorf("%s: q[require] = %q, want %q", side, got, tc.want)
+				}
+				if len(q) != 1 {
+					t.Errorf("%s: query has %d keys, want exactly 1: %v", side, len(q), q)
+				}
+			}
+		})
+	}
+}
+
+func TestWithRequire_EmptyIsANoOp(t *testing.T) {
+	// Same rule as WithProduct: empty means unset, so require= is never sent.
+	q := url.Values{}
+	WithRequire("").applyPNG(q)
+	WithRequire("").applyGeoJSON(q)
+	if _, ok := q["require"]; ok {
+		t.Errorf("query = %v, want no require key", q)
+	}
+
+	// And with no WithRequire call at all.
+	q = url.Values{}
+	WithSource(SourceL2).applyPNG(q)
+	if _, ok := q["require"]; ok {
+		t.Errorf("query = %v, want no require key without WithRequire", q)
+	}
+}
+
 func TestOptions_FloatsFormatWithoutTrailingZeros(t *testing.T) {
 	// 230, not 230.000000: strconv.FormatFloat(v, 'f', -1, 64).
 	cases := []struct {

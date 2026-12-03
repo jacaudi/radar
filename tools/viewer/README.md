@@ -57,6 +57,10 @@ from one of two places:
 | Over HTTP | `radar frames --frames 1 --from http://localhost:8080` | `task smoke` |
 | In-process | `radar frames --frames 20` | `task viewer` |
 
+`--require sweep|volume` (in-process only) drops any scan that is not a full
+image, so no frame is a pie slice; `task viewer` passes `--require sweep`.
+It cannot be combined with `--from`, and any other value is a usage error.
+
 The HTTP mode is deliberate for smoke testing: it exercises the real route,
 media type and metadata header, so a broken wire contract fails here.
 

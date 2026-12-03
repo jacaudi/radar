@@ -247,12 +247,7 @@ func build(ctx context.Context, cfg config.Config, logger *slog.Logger) (servePa
 		return serveParams{}, fmt.Errorf("observables: %w", err)
 	}
 
-	api := server.New(pl, monitor.Handler(), inst, version, server.WithHandlerDeadline(handlerDeadline), server.WithAccessHook(
-		func(ctx context.Context, rec server.AccessRecord) {
-			if rec.Cause != nil {
-				logger.WarnContext(ctx, "unhandled error serving request", append([]any{"method", rec.Method, "path", rec.Path}, errAttrs(rec.Cause)...)...)
-			}
-		}))
+	api := server.New(pl, monitor.Handler(), inst, version, server.WithHandlerDeadline(handlerDeadline), server.WithAccessHook(accessLog(logger)))
 	admin := http.NewServeMux()
 	admin.Handle("GET /metrics", metricsHandler)
 
@@ -282,14 +277,19 @@ func build(ctx context.Context, cfg config.Config, logger *slog.Logger) (servePa
 // errAttrs are the log attributes of err: the error text, plus the S3 code
 // and status when an S3 response is in its chain (scan.Error.Err carries it).
 func errAttrs(err error) []any {
-	attrs := []any{"error", err}
-	if re, ok := errors.AsType[*s3.ResponseError](err); ok {
-		attrs = append(attrs, "s3_code", re.Code, "s3_status", re.Status)
-	}
+	attrs := append([]any{"error", err}, s3Attrs(err)...)
 	if se, ok := errors.AsType[*scan.Error](err); ok {
 		attrs = append(attrs, "code", string(se.Code))
 	}
 	return attrs
+}
+
+// s3Attrs are the S3 code and status when an S3 response is in err's chain.
+func s3Attrs(err error) []any {
+	if re, ok := errors.AsType[*s3.ResponseError](err); ok {
+		return []any{"s3_code", re.Code, "s3_status", re.Status}
+	}
+	return nil
 }
 
 // prewarmRecorder counts the poller's attempts and logs its errors under the

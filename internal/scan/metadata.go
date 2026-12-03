@@ -15,9 +15,14 @@ const timestampLayout = "2006-01-02T15:04:05Z"
 // converted to UTC first, never relabelled.
 type Timestamp time.Time
 
+// String is the timestamp as the envelope writes it.
+func (t Timestamp) String() string {
+	return time.Time(t).UTC().Format(timestampLayout)
+}
+
 // MarshalJSON implements json.Marshaler.
 func (t Timestamp) MarshalJSON() ([]byte, error) {
-	return json.Marshal(time.Time(t).UTC().Format(timestampLayout))
+	return json.Marshal(t.String())
 }
 
 // Metadata is the X-Radar-Metadata envelope shared by both formats. Field and

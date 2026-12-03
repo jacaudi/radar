@@ -86,11 +86,12 @@ type Pipeline struct {
 	flights   *flights           // render flights
 	discSlots chan struct{}      // one token per running on-demand discovery
 
-	mu       sync.Mutex // guards disc, pollMemo, pub and fullSnap
+	mu       sync.Mutex // guards disc, pollMemo, pub, fullSnap and steps
 	disc     map[discKey]discovered
 	pollMemo map[discKey]discovered // the poller's private stale-fallback memo, never the shared cache
 	pub      map[pubKey]published
 	fullSnap map[discKey]scan.Ref // the newest full-circle snapshot rendered per target, design §4.3
+	steps    map[discKey]stepBack // the last History step-back per target, design §4.4
 
 	pollTimeout time.Duration // bounds one poller discovery
 }
@@ -104,7 +105,7 @@ func New(ctx context.Context, cfg config.Config, version string, sources map[str
 		root: ctx, cfg: cfg, version: version, sources: sources, renderers: renderers,
 		cache: c, queue: q, m: m, now: time.Now, flights: newFlights(),
 		discSlots: make(chan struct{}, maxConcurrentDiscoveries),
-		disc:      make(map[discKey]discovered), pollMemo: make(map[discKey]discovered), pollTimeout: discoveryTimeout, pub: make(map[pubKey]published), fullSnap: make(map[discKey]scan.Ref),
+		disc:      make(map[discKey]discovered), pollMemo: make(map[discKey]discovered), pollTimeout: discoveryTimeout, pub: make(map[pubKey]published), fullSnap: make(map[discKey]scan.Ref), steps: make(map[discKey]stepBack),
 	}
 	for _, o := range opts {
 		o(p)

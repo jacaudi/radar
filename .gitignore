@@ -1,6 +1,9 @@
 # Handoff prompts for fresh sessions — scaffolding, not a project artifact.
 docs/prompts/
 
+# Implementation plans — working documents; the designs are the spec.
+docs/plans/
+
 # viewer artifacts
 tools/viewer/frames/
 tools/viewer/node_modules/

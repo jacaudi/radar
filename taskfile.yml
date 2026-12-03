@@ -232,6 +232,12 @@ tasks:
     desc: Render N consecutive scans and open the animated viewer locally
     vars:
       FRAMES: '{{.FRAMES | default "20"}}'
+      # Lower dBZ limit: both the mask floor and the first contour level,
+      # since the levels alone would still start at the service default of 20.
+      MIN_DBZ: '{{.MIN_DBZ | default "10"}}'
+    env:
+      GEOJSON_MIN_DBZ: '{{.MIN_DBZ}}'
+      GEOJSON_DBZ_LEVELS: '{{.MIN_DBZ}}:80:5'
     cmds:
       - go run ./cmd/radar frames --site {{.SITE}} --frames {{.FRAMES}} --out {{.VIEWER_DIR}}/frames
       - cd {{.VIEWER_DIR}} && (node serve.mjs {{.VIEWER_PORT}} >/dev/null 2>&1 &)

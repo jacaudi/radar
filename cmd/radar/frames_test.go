@@ -5,10 +5,12 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -113,24 +115,52 @@ func TestFromServiceRejects(t *testing.T) {
 	}
 }
 
-type fakeHistory struct{ refs []scan.Ref }
+// fakeHistory records the n it was asked for in *asked when set.
+type fakeHistory struct {
+	refs  []scan.Ref
+	asked *int
+}
 
-func (f fakeHistory) History(context.Context, sites.Site, string, int) ([]scan.Ref, error) {
+func (f fakeHistory) History(_ context.Context, _ sites.Site, _ string, n int) ([]scan.Ref, error) {
+	if f.asked != nil {
+		*f.asked = n
+	}
 	return f.refs, nil
 }
 
-type fakeFetcher struct{}
+// fakeFetcher decodes a one-ray sweep, or a 360-ray one for identities in
+// full; identities in decodeErr fail to decode.
+type fakeFetcher struct {
+	full      map[string]bool
+	decodeErr map[string]error
+}
 
 func (fakeFetcher) Download(context.Context, scan.Ref) ([]byte, error) { return []byte("raw"), nil }
 
 // Decode builds a sweep whose last gate lies beyond 230 km.
-func (fakeFetcher) Decode(_ context.Context, _ []byte, ref scan.Ref) (*scan.DecodedScan, error) {
+func (f fakeFetcher) Decode(_ context.Context, _ []byte, ref scan.Ref) (*scan.DecodedScan, error) {
+	if err := f.decodeErr[ref.Identity]; err != nil {
+		return nil, err
+	}
 	const gates = 4
+	az := []float64{0}
+	if f.full[ref.Identity] {
+		az = make([]float64, 360)
+		for i := range az {
+			az[i] = float64(i)
+		}
+	}
 	d := &scan.DecodedScan{
 		Site: ref.Site, ScanTime: ref.ScanTime, NGates: gates,
 		FirstGateM: 100_000, GateSpacingM: 50_000,
-		Azimuth: []float64{0}, Elevation: []float64{0.5},
-		REF: []float32{30, 30, 30, 30},
+		Azimuth: az, Elevation: make([]float64, len(az)),
+		REF: make([]float32, len(az)*gates),
+	}
+	for i := range d.REF {
+		d.REF[i] = 30
+	}
+	for i := range d.Elevation {
+		d.Elevation[i] = 0.5
 	}
 	return d, nil
 }
@@ -153,13 +183,17 @@ func TestFramesInProcess(t *testing.T) {
 		{Site: ksgf(t), ScanTime: t0.Add(5 * time.Minute), Complete: false},
 	}
 	rend := &fakeRenderer{}
+	var asked int
 	p := localParams{
-		History: fakeHistory{refs}, Fetch: fakeFetcher{}, Render: rend,
+		History: fakeHistory{refs: refs, asked: &asked}, Fetch: fakeFetcher{}, Render: rend,
 		RangeKM: 230, FloorDBZ: 20, MinRHO: 0.7, Despeckle: 1, ClutterFilter: true,
 	}
 	out := t.TempDir()
-	if err := inProcess(t.Context(), p, ksgf(t), 2, out, &bytes.Buffer{}); err != nil {
+	if err := inProcess(t.Context(), p, ksgf(t), 2, "", out, &bytes.Buffer{}); err != nil {
 		t.Fatal(err)
+	}
+	if asked != 2 {
+		t.Fatalf("History asked for %d, want 2", asked)
 	}
 	if len(rend.opts) != 2 {
 		t.Fatalf("rendered %d scans", len(rend.opts))
@@ -187,7 +221,131 @@ func TestFramesInProcess(t *testing.T) {
 
 func TestFramesInProcessNoVolumes(t *testing.T) {
 	p := localParams{History: fakeHistory{}, Fetch: fakeFetcher{}, Render: &fakeRenderer{}, RangeKM: 230, FloorDBZ: 20}
-	if err := inProcess(t.Context(), p, ksgf(t), 3, t.TempDir(), &bytes.Buffer{}); err == nil {
+	if err := inProcess(t.Context(), p, ksgf(t), 3, "", t.TempDir(), &bytes.Buffer{}); err == nil {
 		t.Fatal("want an error for a site with no volumes")
+	}
+}
+
+// requireRun runs inProcess with req over refs and returns the manifest, the
+// n History was asked for and the error.
+func requireRun(t *testing.T, refs []scan.Ref, f fakeFetcher, n int, req scan.Require) (manifestFile, int, error) {
+	t.Helper()
+	var asked int
+	p := localParams{
+		History: fakeHistory{refs: refs, asked: &asked}, Fetch: f, Render: &fakeRenderer{},
+		RangeKM: 230, FloorDBZ: 20, MinRHO: 0.7,
+	}
+	out := t.TempDir()
+	err := inProcess(t.Context(), p, ksgf(t), n, req, out, &bytes.Buffer{})
+	if err != nil {
+		return manifestFile{}, asked, err
+	}
+	return readManifest(t, out), asked, nil
+}
+
+func reqRefs(t *testing.T) (a, b, c scan.Ref, t0 time.Time) {
+	t.Helper()
+	t0 = time.Date(2026, 11, 29, 12, 0, 0, 0, time.UTC)
+	mk := func(id string, off time.Duration, complete bool) scan.Ref {
+		return scan.Ref{Site: ksgf(t), Identity: id, ScanTime: t0.Add(off), Complete: complete}
+	}
+	return mk("A", 0, true), mk("B", 5*time.Minute, true), mk("C", 10*time.Minute, false), t0
+}
+
+func checkFrames(t *testing.T, m manifestFile, times ...time.Time) {
+	t.Helper()
+	if len(m.Frames) != len(times) {
+		t.Fatalf("manifest = %+v, want %d frames", m, len(times))
+	}
+	for i, ts := range times {
+		f := m.Frames[i]
+		if want := fmt.Sprintf("f%02d.geojson", i); f.File != want || f.Time != ts.Format(timeLayout) {
+			t.Errorf("frame %d = %+v, want %s at %s", i, f, want, ts.Format(timeLayout))
+		}
+	}
+}
+
+func TestFramesInProcessRequireSweep(t *testing.T) {
+	a, b, c, t0 := reqRefs(t)
+	f := fakeFetcher{full: map[string]bool{"A": true, "B": true}}
+	m, asked, err := requireRun(t, []scan.Ref{a, b, c}, f, 2, scan.RequireSweep)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if asked != 3 {
+		t.Errorf("History asked for %d, want n+1 = 3", asked)
+	}
+	checkFrames(t, m, t0, t0.Add(5*time.Minute))
+}
+
+func TestFramesInProcessRequireKeepsNewestN(t *testing.T) {
+	a, b, c, t0 := reqRefs(t)
+	c.Complete = true
+	f := fakeFetcher{full: map[string]bool{"A": true, "B": true, "C": true}}
+	m, _, err := requireRun(t, []scan.Ref{a, b, c}, f, 2, scan.RequireSweep)
+	if err != nil {
+		t.Fatal(err)
+	}
+	checkFrames(t, m, t0.Add(5*time.Minute), t0.Add(10*time.Minute))
+}
+
+func TestFramesInProcessRequireVolume(t *testing.T) {
+	a, b, _, t0 := reqRefs(t)
+	b.Complete = false
+	f := fakeFetcher{full: map[string]bool{"B": true}}
+	m, _, err := requireRun(t, []scan.Ref{a, b}, f, 1, scan.RequireVolume)
+	if err != nil {
+		t.Fatal(err)
+	}
+	checkFrames(t, m, t0)
+}
+
+func TestFramesInProcessRequireDropsDecodeFailure(t *testing.T) {
+	a, _, c, t0 := reqRefs(t)
+	bad := map[string]error{"C": &scan.Error{Code: scan.DecodeFailed}}
+	f := fakeFetcher{full: map[string]bool{"A": true}, decodeErr: bad}
+	m, _, err := requireRun(t, []scan.Ref{a, c}, f, 1, scan.RequireSweep)
+	if err != nil {
+		t.Fatalf("incomplete decode failure must be dropped: %v", err)
+	}
+	checkFrames(t, m, t0)
+
+	c.Complete = true
+	if _, _, err := requireRun(t, []scan.Ref{a, c}, f, 1, scan.RequireSweep); err == nil {
+		t.Fatal("a decode failure on a complete ref must abort")
+	}
+}
+
+func TestFramesInProcessNoRequireUnchanged(t *testing.T) {
+	a, b, c, _ := reqRefs(t)
+	m, asked, err := requireRun(t, []scan.Ref{a, b, c}, fakeFetcher{}, 3, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if asked != 3 || len(m.Frames) != 3 {
+		t.Fatalf("asked %d, frames %d; want 3 and 3", asked, len(m.Frames))
+	}
+}
+
+func TestFramesInProcessRequireNoneLeft(t *testing.T) {
+	_, _, c, _ := reqRefs(t)
+	_, _, err := requireRun(t, []scan.Ref{c}, fakeFetcher{}, 1, scan.RequireSweep)
+	if err == nil || err.Error() != "no volumes of SGF meet --require=sweep" {
+		t.Fatalf("err = %v", err)
+	}
+}
+
+func TestFramesRequireFlagErrors(t *testing.T) {
+	for _, tc := range []struct {
+		args []string
+		want string
+	}{
+		{[]string{"frames", "--require", "bogus"}, `--require must be sweep or volume, got "bogus"`},
+		{[]string{"frames", "--require", "sweep", "--from", "http://x"}, "--require cannot be used with --from"},
+	} {
+		_, err := execute(t, tc.args, nil, (&fakeServe{}).serve)
+		if err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("%v: err = %v, want %q", tc.args, err, tc.want)
+		}
 	}
 }

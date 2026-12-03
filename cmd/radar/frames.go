@@ -36,8 +36,8 @@ const (
 
 // framesOptions are the frames command's flags.
 type framesOptions struct {
-	site, from, out string
-	frames          int
+	site, from, out, require string
+	frames                   int
 }
 
 func newFramesCmd(lookup func(string) (string, bool)) *cobra.Command {
@@ -60,6 +60,7 @@ service, which exercises the wire contract.`,
 	f.IntVar(&o.frames, "frames", 20, "number of consecutive scans to render")
 	f.StringVar(&o.from, "from", "", "fetch one frame from a running service at this base URL")
 	f.StringVar(&o.out, "out", "tools/viewer/frames", "output directory")
+	f.StringVar(&o.require, "require", "", "keep only frames that meet this rule: sweep or volume (in process only)")
 	return cmd
 }
 
@@ -68,6 +69,15 @@ func runFrames(cmd *cobra.Command, lookup func(string) (string, bool), o framesO
 	site, ok := sites.Lookup(o.site)
 	if !ok {
 		return usageError(fmt.Sprintf("unknown site %q", o.site))
+	}
+	var req scan.Require
+	if o.require != "" {
+		if o.from != "" {
+			return usageError("--require cannot be used with --from")
+		}
+		if req, ok = scan.ParseRequire(o.require); !ok {
+			return usageError(fmt.Sprintf("--require must be sweep or volume, got %q", o.require))
+		}
 	}
 	if o.from != "" {
 		return fromService(ctx, &http.Client{Timeout: fetchTimeout}, o.from, site, o.out, w)
@@ -91,7 +101,7 @@ func runFrames(cmd *cobra.Command, lookup func(string) (string, bool), o framesO
 		FloorDBZ: cfg.GeoJSONMinDBZ, MinRHO: cfg.Style.ClutterMinRhoHV,
 		Despeckle: cfg.Style.DespeckleSize, ClutterFilter: cfg.Style.ClutterFilter,
 	}
-	return inProcess(ctx, p, site, o.frames, o.out, w)
+	return inProcess(ctx, p, site, o.frames, req, o.out, w)
 }
 
 // historyLister is the part of a scan source that names recent volumes.
@@ -209,13 +219,27 @@ func fromService(ctx context.Context, client *http.Client, baseURL string, site 
 	return writeManifest(out, site, []frame{{File: name, Time: header.ScanTime, BBox: header.BBox, Complete: header.Complete}}, w)
 }
 
+// rendered is one volume's GeoJSON held in memory until the survivors are known.
+type rendered struct {
+	ref     scan.Ref
+	payload []byte
+	bbox    []float64
+}
+
 // inProcess renders the n newest volumes of site locally: download, decode,
-// clip to range, mask, render, as the service's pipeline does.
-func inProcess(ctx context.Context, p localParams, site sites.Site, n int, out string, w io.Writer) error {
+// clip to range, mask, render, as the service's pipeline does. A non-empty req
+// keeps only the volumes that pass it, by the rule the service applies
+// (design §6): it asks for one more volume than n, because the newest is often
+// still being written and fails, and keeps the newest n survivors.
+func inProcess(ctx context.Context, p localParams, site sites.Site, n int, req scan.Require, out string, w io.Writer) error {
 	if err := prepareOut(out); err != nil {
 		return err
 	}
-	refs, err := p.History.History(ctx, site, p.Product, n)
+	ask := n
+	if req != "" {
+		ask = n + 1
+	}
+	refs, err := p.History.History(ctx, site, p.Product, ask)
 	if err != nil {
 		return fmt.Errorf("history: %w", err)
 	}
@@ -225,52 +249,95 @@ func inProcess(ctx context.Context, p localParams, site sites.Site, n int, out s
 	if _, err := fmt.Fprintf(w, "  %d volumes from the source history\n", len(refs)); err != nil {
 		return fmt.Errorf("write log: %w", err)
 	}
-	frames := make([]frame, 0, len(refs))
-	for i := range refs {
-		ref := &refs[i]
-		start := time.Now()
-		payload, bbox, err := p.renderRef(ctx, *ref)
-		if err != nil {
-			return fmt.Errorf("frame %d: %w", i, err)
-		}
+	kept, err := p.renderKept(ctx, refs, req, w)
+	if err != nil {
+		return err
+	}
+	if len(kept) == 0 {
+		return fmt.Errorf("no volumes of %s meet --require=%s", site.Code, req)
+	}
+	kept = kept[max(0, len(kept)-n):]
+	frames := make([]frame, 0, len(kept))
+	for i := range kept {
+		k := &kept[i]
 		name := fmt.Sprintf("f%02d.geojson", i)
-		if err := os.WriteFile(filepath.Join(out, name), payload, fileMode); err != nil {
+		if err := os.WriteFile(filepath.Join(out, name), k.payload, fileMode); err != nil {
 			return fmt.Errorf("write %s: %w", name, err)
 		}
-		frames = append(frames, frame{File: name, Time: ref.ScanTime.UTC().Format(timeLayout), BBox: bbox, Complete: ref.Complete})
-		clock, mb, secs := ref.ScanTime.UTC().Format("15:04:05Z"), float64(len(payload))/bytesPerMB, time.Since(start).Seconds()
-		if _, err := fmt.Fprintf(w, "  %2d  %s  %5.2f MB  %4.1fs\n", i, clock, mb, secs); err != nil {
-			return fmt.Errorf("write log: %w", err)
-		}
+		frames = append(frames, frame{File: name, Time: k.ref.ScanTime.UTC().Format(timeLayout), BBox: k.bbox, Complete: k.ref.Complete})
 	}
 	return writeManifest(out, site, frames, w)
 }
 
-func (p localParams) renderRef(ctx context.Context, ref scan.Ref) ([]byte, []float64, error) {
+// renderKept renders refs oldest first and drops the ones req rejects, logging
+// each. A decode failure on an incomplete volume is a drop under a
+// requirement, not an error: the volume may still be mid-write.
+func (p localParams) renderKept(ctx context.Context, refs []scan.Ref, req scan.Require, w io.Writer) ([]rendered, error) {
+	kept := make([]rendered, 0, len(refs))
+	for i := range refs {
+		ref := refs[i]
+		start := time.Now()
+		payload, bbox, spans360, err := p.renderRef(ctx, ref)
+		clock := ref.ScanTime.UTC().Format("15:04:05Z")
+		reason := ""
+		switch {
+		case err != nil && req != "" && !ref.Complete && isDecodeFailed(err):
+			reason = "decode failed"
+		case err != nil:
+			return nil, fmt.Errorf("frame %d: %w", i, err)
+		case !req.Passes(ref.Complete, spans360):
+			reason = "partial sweep"
+			if req == scan.RequireVolume {
+				reason = "incomplete volume"
+			}
+		}
+		if reason != "" {
+			if _, err := fmt.Fprintf(w, "  skip  %s  %s\n", clock, reason); err != nil {
+				return nil, fmt.Errorf("write log: %w", err)
+			}
+			continue
+		}
+		kept = append(kept, rendered{ref: ref, payload: payload, bbox: bbox})
+		if _, err := fmt.Fprintf(w, "  %2d  %s  %5.2f MB  %4.1fs\n", i, clock, float64(len(payload))/bytesPerMB, time.Since(start).Seconds()); err != nil {
+			return nil, fmt.Errorf("write log: %w", err)
+		}
+	}
+	return kept, nil
+}
+
+func isDecodeFailed(err error) bool {
+	se, ok := errors.AsType[*scan.Error](err)
+	return ok && se.Code == scan.DecodeFailed
+}
+
+// renderRef also reports whether the decoded sweep spans 360 degrees, the
+// input to scan.Require.Passes.
+func (p localParams) renderRef(ctx context.Context, ref scan.Ref) (payload []byte, bbox []float64, spans360 bool, err error) {
 	raw, err := p.Fetch.Download(ctx, ref)
 	if err != nil {
-		return nil, nil, fmt.Errorf("download: %w", err)
+		return nil, nil, false, fmt.Errorf("download: %w", err)
 	}
 	d, err := p.Fetch.Decode(ctx, raw, ref)
 	if err != nil {
-		return nil, nil, fmt.Errorf("decode: %w", err)
+		return nil, nil, false, fmt.Errorf("decode: %w", err)
 	}
 	// The service does this between decode and render; a tool driving the
 	// renderer directly has to, or it renders a wider extent than the API.
 	render.ClipToRange(d, p.RangeKM)
+	spans360 = d.Spans360()
 	excluded, err := clutter.Mask(ctx, d, p.FloorDBZ, p.MinRHO, p.Despeckle, p.ClutterFilter)
 	if err != nil {
-		return nil, nil, fmt.Errorf("mask: %w", err)
+		return nil, nil, false, fmt.Errorf("mask: %w", err)
 	}
 	opts := scan.DefaultRenderOptions()
 	// Without the floors the renderer cannot tell a gate cut by the dBZ floor
 	// from the rest, and falls back to whole-quad contouring.
 	opts.Floors = &scan.MaskFloors{MinDBZ: p.FloorDBZ, MinRHO: p.MinRHO}
-	payload, bbox, err := p.Render.Render(ctx, d, excluded, opts)
+	payload, bbox, err = p.Render.Render(ctx, d, excluded, opts)
 	if err != nil {
-		return nil, nil, fmt.Errorf("render: %w", err)
+		return nil, nil, false, fmt.Errorf("render: %w", err)
 	}
-	return payload, bbox, nil
+	return payload, bbox, spans360, nil
 }
 
 func writeManifest(out string, site sites.Site, frames []frame, w io.Writer) error {

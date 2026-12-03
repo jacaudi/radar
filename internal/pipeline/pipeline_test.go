@@ -49,6 +49,13 @@ type fakeFetcher struct {
 	onLatest    func()
 	onLatestCtx func(context.Context)
 	onDownload  func()
+
+	history      []scan.Ref
+	historyErr   error
+	historyCalls atomic.Int32
+	onHistory    func()
+	raysFor      func(scan.Ref) int
+	decodeErrFor func(scan.Ref) error
 }
 
 func newFetcher(source string, products ...string) *fakeFetcher {
@@ -93,6 +100,26 @@ func (f *fakeFetcher) Latest(ctx context.Context, site sites.Site, product strin
 	}, nil
 }
 
+// History returns the last n of history, oldest first, as the real sources do.
+func (f *fakeFetcher) History(_ context.Context, site sites.Site, _ string, n int) ([]scan.Ref, error) {
+	f.historyCalls.Add(1)
+	f.mu.Lock()
+	hook, err, all := f.onHistory, f.historyErr, f.history
+	f.mu.Unlock()
+	if hook != nil {
+		hook()
+	}
+	if err != nil {
+		return nil, err
+	}
+	out := slices.Clone(all[max(0, len(all)-n):])
+	for i := range out {
+		out[i].Site = site
+		out[i].Locator = slices.Clone(out[i].Locator)
+	}
+	return out, nil
+}
+
 func (f *fakeFetcher) Download(_ context.Context, ref scan.Ref) ([]byte, error) {
 	f.download.Add(1)
 	f.mu.Lock()
@@ -113,12 +140,20 @@ func (f *fakeFetcher) Download(_ context.Context, ref scan.Ref) ([]byte, error) 
 func (f *fakeFetcher) Decode(_ context.Context, _ []byte, ref scan.Ref) (*scan.DecodedScan, error) {
 	f.decode.Add(1)
 	f.mu.Lock()
-	rays := f.rays
+	rays, raysFor, decodeErrFor := f.rays, f.raysFor, f.decodeErrFor
 	f.mu.Unlock()
+	if raysFor != nil {
+		rays = raysFor(ref)
+	}
+	if decodeErrFor != nil {
+		if err := decodeErrFor(ref); err != nil {
+			return nil, err
+		}
+	}
 	const gates = 3
 	d := &scan.DecodedScan{
 		Site: ref.Site, Source: f.source, Product: ref.Product, RequestedProduct: ref.RequestedProduct,
-		ScanTime: when, UploadedAt: ref.UploadedAt, ElevationDeg: 0.48, VCP: 35, Complete: true,
+		ScanTime: ref.ScanTime, UploadedAt: ref.UploadedAt, ElevationDeg: 0.48, VCP: 35, Complete: ref.Complete,
 		RadarLat: ref.Site.Lat, RadarLon: ref.Site.Lon,
 		FirstGateM: 50000, GateSpacingM: 100000, NGates: gates,
 		REF: make([]float32, rays*gates),
@@ -223,6 +258,8 @@ func (c *fakeClock) set(t time.Time) {
 type parts struct {
 	p       *Pipeline
 	l2      *fakeFetcher
+	l3      *fakeFetcher
+	gj      *fakeRenderer
 	png     *fakeRenderer
 	cache   *cache.Cache
 	queue   *queue.Queue
@@ -287,7 +324,7 @@ func newPartsQ(t *testing.T, workers, depth int, mods ...func(*config.Config)) *
 	}
 	l2 := newFetcher("l2", testProduct)
 	l3 := newFetcher("l3", "N0B", "N0Q")
-	png := newPNG()
+	png, gj := newPNG(), newGeoJSON()
 	clock := &fakeClock{t: when.Add(10 * time.Second)}
 	hooked := &hookLog{}
 	p := New(t.Context(), cfg, testVersion,
@@ -295,9 +332,9 @@ func newPartsQ(t *testing.T, workers, depth int, mods ...func(*config.Config)) *
 			"l2": {Products: []string{testProduct}, DefaultProduct: testProduct, Fetcher: l2},
 			"l3": {Products: []string{"N0B", "N0Q"}, DefaultProduct: "N0B", Fetcher: l3},
 		},
-		map[string]Renderer{"png": png, "geojson": newGeoJSON()},
+		map[string]Renderer{"png": png, "geojson": gj},
 		c, q, m, WithClock(clock.Now), WithFallbackHook(hooked.add))
-	return &parts{p: p, l2: l2, png: png, cache: c, queue: q, clock: clock, metrics: h, cfg: cfg, hooked: hooked}
+	return &parts{p: p, l2: l2, l3: l3, gj: gj, png: png, cache: c, queue: q, clock: clock, metrics: h, cfg: cfg, hooked: hooked}
 }
 
 func req(mods ...func(*Request)) Request {
@@ -1294,3 +1331,6 @@ func TestPollerDiscoveryHasItsOwnTimeout(t *testing.T) {
 		t.Fatal("a hung discovery returned no error")
 	}
 }
+
+// fullRays is a ray count that spans 360 degrees.
+func fullRays() int { return 360 }

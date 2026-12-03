@@ -1,6 +1,6 @@
 # One log line per `/v1/scan` request
 
-**Date:** 2026-12-03 · **Status:** draft, awaiting the owner's approval · **Issue:** [#32](https://github.com/jacaudi/radar/issues/32) · **Release:** `fix` (patch)
+**Date:** 2026-12-03 · **Status:** approved by the owner 2026-12-03 · **Issue:** [#32](https://github.com/jacaudi/radar/issues/32) · **Release:** `fix` (patch)
 
 ## 1. Intent
 

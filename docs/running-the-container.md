@@ -176,7 +176,7 @@ curl -s -o katx.png "http://localhost:8080/v1/scan/KATX?require=sweep"
 
 Any other value, an empty one included, is `400 unsupported` (`require must be
 sweep or volume`). When no recent scan qualifies the answer is `404
-no_recent_scan` (`no l2 scan for KATX meets require=sweep`), never a partial
+no_recent_scan` (`no l2 scan for ATX meets require=sweep`), never a partial
 image. Level III scans are always whole, so `require` does nothing there.
 
 **Site identifiers** are interchangeable and case-insensitive (`ATX`, `KATX`,

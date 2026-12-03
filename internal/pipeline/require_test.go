@@ -189,7 +189,8 @@ func TestStepBackStaleUsesStaleTTL(t *testing.T) {
 }
 
 func TestHistoryErrorIsNotMemoised(t *testing.T) {
-	e := newStepEnv(t, []scan.Ref{vol("v1", 3, true, t0)})
+	// A TTL, so a memoised error stored as "none" would be reused (Review Focus 5).
+	e := newStepEnv(t, []scan.Ref{vol("v1", 3, true, t0)}, func(c *config.Config) { c.DiscoveryTTL = 30 * time.Second })
 	e.l2.set(func(f *fakeFetcher) { f.historyErr = &scan.Error{Code: scan.Internal, Detail: "boom"} })
 	rej := vol("v2", 1, false, t1)
 	_, err := e.p.stepBackRef(t.Context(), "l2", e.src, e.site, testProduct, rej)

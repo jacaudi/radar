@@ -39,7 +39,7 @@ per request.
 - New metadata fields. `complete` and `scan_time` already describe the served
   scan.
 - `require` on `radar frames --from`: that path requests `source=l3`
-  (`cmd/radar/frames.go:168`), where `require` does nothing.
+  (`cmd/radar/frames.go:178`), where `require` does nothing.
 
 **Anti-goals**
 
@@ -55,16 +55,16 @@ per request.
 
 ## 3. Today (what the change touches)
 
-- `GET /v1/scan/{site}` → `server.scan` (`internal/server/scan.go:194`) →
-  `pipeline.Serve` (`internal/pipeline/pipeline.go:115`): the ref comes from
+- `GET /v1/scan/{site}` → `service.scan` (`internal/server/scan.go:210`) →
+  `pipeline.Serve` (`internal/pipeline/pipeline.go:122`): the ref comes from
   `publishedRef` (the poller's newest render, default options only) or
   `discover` (`Fetcher.Latest`; single-flight, a concurrency slot, the root
   context and a 30 s deadline; cached per `discKey` for `DISCOVERY_TTL`;
   `internal/pipeline/discovery.go:44-88`).
 - The cache key holds the ref identity and its locator length (`cacheKey`,
-  `pipeline.go:370`), so each growing snapshot of a volume is its own payload.
+  `pipeline.go:390`), so each growing snapshot of a volume is its own payload.
 - Every `cache.Entry` carries `Spans360` of the sweep it was rendered from
-  (`pipeline.go:249`); `scan.DecodedScan.Spans360()` ports Py-ART's
+  (`pipeline.go:266`); `scan.DecodedScan.Spans360()` ports Py-ART's
   `_check_for_360`.
 - `scan.Ref.Complete` is true when the volume's end object (`-E`) is listed
   (`level2/discover.go:379`). Level III refs are always complete
@@ -81,14 +81,15 @@ per request.
 `require` is an optional query parameter on `GET /v1/scan/{site}`, valid with
 both formats and both sources, values `sweep | volume`. It is not a Huma enum
 tag (Huma treats an empty value as unsent). The handler checks it the way
-`optional` checks its keys (`scan.go:122-127`): **when `in.present["require"]`
+`optional` checks its keys (`scan.go:138`): **when `in.present["require"]`
 is true, the raw value must be `sweep` or `volume`; anything else, the empty
 value included, returns 400 `unsupported`** with the detail `require must be
 sweep or volume`, matching the repo's fail-loud rule. Absent means unset. One parameter holding one value makes the two
 rules exclusive by construction.
 
-The names live in `internal/scan` (beside the source and format names in
-`names.go`): `type Require string`, `RequireSweep`, `RequireVolume`, and one
+The names live in `internal/scan/require.go`: `type Require string`,
+`RequireSweep`, `RequireVolume`, `ParseRequire(s string) (Require, bool)` (a
+case-sensitive exact match, used by the handler and by `radar frames`), and one
 predicate used by the pipeline and by `radar frames`:
 
 ```go
@@ -137,18 +138,26 @@ it after a flight.
 The pipeline remembers, per `discKey` (source, site, product), the last ref
 whose render reported `d.Spans360()` true: one map entry per key, overwritten,
 so it is bounded like the discovery map. It is written under `p.mu` (the lock that
-guards `disc`, `pollMemo` and `pub`, `pipeline.go:87`) in `renderWork` right
-after the entry is built (`pipeline.go:249`), by any render: on demand, the
+guards `disc`, `pollMemo` and `pub`, `pipeline.go:92`) in `renderWork` right
+after the entry is built (`pipeline.go:266`), by any render: on demand, the
 poller's pre-render, and the ladder's own. It never moves backwards: it is
 overwritten only by a ref with a later `ScanTime`, or the same identity with a
 longer locator.
 
 Rung 2 applies only when the remembered ref has the **same identity** as rung
-1's ref. Its payload is usually still cached (the poller rendered it with
+1's ref and is not the same snapshot (`earlierSnapshot`, `internal/pipeline/require.go`):
+a remembered view identical to rung 1's ref, at the same locator length, has
+already failed rung 1 and is not tried again. Its payload is usually still cached (the poller rendered it with
 default options minutes earlier); otherwise it renders like any candidate.
 This rung is what keeps a VCP 35 display from jumping back a volume during
 the mid-volume repeat cut. On a fresh process, or right after a new volume
 starts, there is no same-volume snapshot and the ladder goes to rung 3.
+
+Rung memory is per process. With two or more replicas, successive polls of
+one display can be served rung 2 by one replica and rung 3 by another; each
+answer still stays within anti-goal 2. The `earlier_snapshot` label can also
+mean a newer full snapshot than a published ref that lags it, because the
+memory is written by every render.
 
 ### 4.4 Rung 3: the previous volume
 
@@ -175,18 +184,26 @@ the whole ring twice (`level2/discover.go:117-121`, `history.go:29-30`), still
 under the discovery deadline; a History error (including that deadline) is
 returned as discovery errors are today and is not memoised.
 
-Its result is memoised per `discKey` (the choice does not depend on the
-rule) in one overwritten map entry under `p.mu`, holding `{rejected identity,
-chosen ref or none, at}`:
+The ladder lives in `internal/pipeline/require.go`. The flight returns the
+**listing** (`[]scan.Ref`), not a pick, and every caller (the flight's leader,
+a joiner, a memo hit) runs `pickStepBack` on it for its **own** rejected
+snapshot, so a caller is never handed a pick computed for another caller's
+snapshot. The listing is memoised per `discKey` (the choice does not depend on
+the rule) in one overwritten map entry under `p.mu`, holding `{refs, at,
+ttl}`. A memoised listing is reused by a caller when:
 
-- a chosen ref is reused whenever rung 1's ref has the same identity as the
-  stored rejected identity, regardless of `DISCOVERY_TTL` (the volume before a
-  given volume never changes), so a longer locator of the same volume makes no
-  second `History` call;
-- "none" is reused only when the rejected identity matches **and** it is
-  younger than `DISCOVERY_TTL` (`staleTTL` in the stale-fallback state, as
-  discovery does), so a volume that completes is picked up; with
-  `DISCOVERY_TTL=0` "none" is never reused.
+- the caller's rejected identity appears in the listing (so the listing is at
+  least as new as that caller's view), **and**
+- either `pickStepBack` on it yields a ref for that caller, regardless of
+  `DISCOVERY_TTL` (the volume before a given volume never changes, so a longer
+  locator of the same volume makes no second `History` call), or the entry is
+  younger than its `ttl` with `ttl > 0`: `DISCOVERY_TTL`, or `staleTTL` in the
+  stale-fallback state as discovery does, so a volume that completes is picked
+  up. With `DISCOVERY_TTL=0` a "none" is never reused.
+
+Callers alternating between two volumes that one listing contains therefore
+cost one `History` call. A listing is never reused for a caller whose rejected
+volume it does not contain, and a History error is never memoised.
 
 Bounded by sites × products.
 
@@ -219,7 +236,7 @@ entry). Both rules pass at rung 1.
 `newest | earlier_snapshot | history`, incremented once per `require` request
 that `Serve` returns successfully. Requests that end in an error are counted
 as that error in `radar_requests` only. (`radar_requests` counts after the
-header is encoded, `scan.go:223-238`; a header encoding failure after a
+header is encoded, `scan.go:244-262`; a header encoding failure after a
 successful `Serve` would appear in both. That failure means a NaN in metadata
 and is not expected.)
 
@@ -243,18 +260,27 @@ same release.
 ## 6. Clients
 
 - **`radarclient`**: `type Require string` with `RequireSweep` and
-  `RequireVolume`; `WithRequire(Require) SharedOption` (valid for PNG and
+  `RequireVolume`; `Require.String()` (as `Source.String()`) and `WithRequire(Require) SharedOption` (valid for PNG and
   GeoJSON); omitted from the query when the option is not given, and also
   when given the empty value (`WithRequire("")` means unset).
   `docs/radarclient.md` gains the row.
 - **`radar frames`** (in process only): new `--require sweep|volume` flag,
   default unset. With it set, fetch `History(n+1)`, decode each ref, drop refs
   for which `scan.Require.Passes(ref.Complete, d.Spans360())` is false, and
-  keep the newest `n`. A decode failure on an incomplete ref drops that frame
+  keep the newest `n`. Under `volume` an incomplete ref is dropped before it
+  is downloaded. A decode failure on an incomplete ref drops that frame
   instead of aborting; any other error aborts as today. Without the flag,
-  behaviour is unchanged. `radar frames` renders one snapshot per volume, so
+  the manifest and the frame set are unchanged, but `radar frames` now renders
+  every volume first and writes the frame files afterwards, so a failed run
+  leaves no partial frame set (an old `frames.json` may remain, as before) and
+  holds all rendered payloads in memory. `radar frames` renders one snapshot per volume, so
   it has no rung 2: an in-progress newest volume whose current snapshot is
-  partial is simply dropped. `--require` with `--from` is a usage error.
+  partial is simply dropped. `--require` with `--from` is a usage error, and so is a value other than
+  `sweep` or `volume` (`--require must be sweep or volume, got "<v>"`). When
+  no volume passes, the run fails with `no volumes of <site> meet
+  --require=<value>`. Each dropped volume is logged as `skip <hh:mm:ssZ>
+  partial sweep|incomplete volume|decode failed`; the per-frame line is printed
+  only for frames that are written, numbered as their files.
 - **`task viewer`**: passes `--require sweep`.
 - **iPhone Shortcut** (`tools/shortcut/radar-image-on-demand.cherri:34`): the
   URL gains `&require=sweep`.
@@ -292,8 +318,14 @@ full sweep):
     identity and a longer locator makes no second `History` call, also with
     `DISCOVERY_TTL=0`.
 15. "None" expiry: a "none" memo is not reused after `DISCOVERY_TTL`, nor
-    for a different rejected identity.
+    for a rejected volume the listing does not contain.
 16. Rung 3 exclusion: a complete ref that failed rung 1 is not picked again.
+17. Per-caller pick: a joiner (or a later request) whose rejected snapshot
+    differs from the one the listing was first taken for is served the ref
+    picked for its own snapshot, not a 404.
+18. Callers alternating between two volumes of one listing make one `History`
+    call.
+19. Rung 3 asks `History` for exactly two volumes.
 
 Fake changes the tests need: the pipeline fake's `Decode` hard-codes
 `Complete: true` and one `ScanTime` for every ref (`pipeline_test.go:91,121`);

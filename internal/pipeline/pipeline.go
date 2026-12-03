@@ -40,6 +40,8 @@ type Response struct {
 	Metadata  scan.Metadata
 	MediaType string
 	CacheHit  bool
+	// Spans360 is whether the served sweep covers the full circle (design §4.2).
+	Spans360 bool
 }
 
 // Option configures New.
@@ -84,10 +86,11 @@ type Pipeline struct {
 	flights   *flights           // render flights
 	discSlots chan struct{}      // one token per running on-demand discovery
 
-	mu       sync.Mutex // guards disc, pollMemo and pub
+	mu       sync.Mutex // guards disc, pollMemo, pub and fullSnap
 	disc     map[discKey]discovered
 	pollMemo map[discKey]discovered // the poller's private stale-fallback memo, never the shared cache
 	pub      map[pubKey]published
+	fullSnap map[discKey]scan.Ref // the newest full-circle snapshot rendered per target, design §4.3
 
 	pollTimeout time.Duration // bounds one poller discovery
 }
@@ -101,7 +104,7 @@ func New(ctx context.Context, cfg config.Config, version string, sources map[str
 		root: ctx, cfg: cfg, version: version, sources: sources, renderers: renderers,
 		cache: c, queue: q, m: m, now: time.Now, flights: newFlights(),
 		discSlots: make(chan struct{}, maxConcurrentDiscoveries),
-		disc:      make(map[discKey]discovered), pollMemo: make(map[discKey]discovered), pollTimeout: discoveryTimeout, pub: make(map[pubKey]published),
+		disc:      make(map[discKey]discovered), pollMemo: make(map[discKey]discovered), pollTimeout: discoveryTimeout, pub: make(map[pubKey]published), fullSnap: make(map[discKey]scan.Ref),
 	}
 	for _, o := range opts {
 		o(p)
@@ -199,14 +202,14 @@ func (p *Pipeline) flightWork(src Source, rend Renderer, ref scan.Ref, opts scan
 		if err != nil {
 			return Response{}, err
 		}
-		return Response{Payload: e.Payload, Metadata: e.Metadata, MediaType: e.MediaType}, nil
+		return Response{Payload: e.Payload, Metadata: e.Metadata, MediaType: e.MediaType, Spans360: e.Spans360}, nil
 	}
 }
 
 // hitResponse serves a cached entry with its age recomputed.
 func (p *Pipeline) hitResponse(e cache.Entry, rend Renderer, ref scan.Ref) Response {
 	e.Metadata.DataAgeSeconds = p.dataAge(ref)
-	return Response{Payload: e.Payload, Metadata: e.Metadata, MediaType: rend.MediaType(), CacheHit: true}
+	return Response{Payload: e.Payload, Metadata: e.Metadata, MediaType: rend.MediaType(), CacheHit: true, Spans360: e.Spans360}
 }
 
 // renderWork is the expensive part, run only while a worker is held: the
@@ -248,6 +251,9 @@ func (p *Pipeline) renderWork(ctx context.Context, src Source, rend Renderer, re
 	md := scan.NewMetadata(d, rend.Name(), bbox, p.dataAge(ref), p.version)
 	e := cache.Entry{Payload: payload, Metadata: md, MediaType: rend.MediaType(), Spans360: d.Spans360()}
 	p.cache.Set(key, e)
+	if e.Spans360 {
+		p.recordFull(ref)
+	}
 	return e, nil
 }
 

@@ -24,6 +24,9 @@ type Fetcher interface {
 	Latest(ctx context.Context, site sites.Site, product string) (*scan.Ref, error)
 	Download(ctx context.Context, ref scan.Ref) ([]byte, error)
 	Decode(ctx context.Context, raw []byte, ref scan.Ref) (*scan.DecodedScan, error)
+	// History returns the n newest scans of site, oldest first; the require
+	// ladder's rung 3 (design §4.4).
+	History(ctx context.Context, site sites.Site, product string, n int) ([]scan.Ref, error)
 }
 
 // Source is one configured source: the products it serves, the one used when

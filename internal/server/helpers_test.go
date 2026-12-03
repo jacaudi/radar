@@ -80,6 +80,15 @@ func (f *fakeFetcher) Latest(_ context.Context, site sites.Site, product string)
 	}, nil
 }
 
+// History returns the same ref Latest does, or nothing for a quiet radar.
+func (f *fakeFetcher) History(ctx context.Context, site sites.Site, product string, _ int) ([]scan.Ref, error) {
+	ref, err := f.Latest(ctx, site, product)
+	if err != nil || ref == nil {
+		return nil, err
+	}
+	return []scan.Ref{*ref}, nil
+}
+
 func (f *fakeFetcher) Download(context.Context, scan.Ref) ([]byte, error) {
 	f.download.Add(1)
 	return []byte("raw"), nil

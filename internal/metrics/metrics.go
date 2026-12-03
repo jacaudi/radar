@@ -43,6 +43,7 @@ type Instruments struct {
 	prewarm           metric.Int64Counter
 	discoveryDuration metric.Float64Histogram
 	discoveryFallback metric.Int64Counter
+	requireServed     metric.Int64Counter
 }
 
 // builder creates instruments and keeps the first error, so a constructor
@@ -124,6 +125,7 @@ func New() (*Instruments, http.Handler, error) {
 	i.prewarm = b.counter("radar_prewarm", "Prewarm attempts, by site, source, format and outcome")
 	i.discoveryDuration = b.histogram("radar_discovery_duration", "Time spent discovering the latest scan")
 	i.discoveryFallback = b.counter("radar_discovery_fallback", "Discovery fell back from the primary search")
+	i.requireServed = b.counter("radar_require_served", "Scan requests with require served, by source, require and the rung that served them")
 	if b.err != nil {
 		return nil, nil, b.err
 	}
@@ -144,6 +146,15 @@ func (i *Instruments) Request(source, format, outcome string) {
 		attribute.String("source", source),
 		attribute.String("format", format),
 		attribute.String("outcome", outcome)))
+}
+
+// RequireServed counts one scan request with require that was served, by the
+// rung that served it (design §4.7).
+func (i *Instruments) RequireServed(source, require, rung string) {
+	i.requireServed.Add(context.Background(), 1, metric.WithAttributes(
+		attribute.String("source", source),
+		attribute.String("require", require),
+		attribute.String("rung", rung)))
 }
 
 // RenderDuration records the time spent serving one scan request.

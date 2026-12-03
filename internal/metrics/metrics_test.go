@@ -150,6 +150,7 @@ var designAdditions = []string{
 	"radar_cache_bytes", "radar_cache_entries", "radar_prewarm_total",
 	"radar_prewarm_published_age_seconds", "radar_discovery_duration_seconds",
 	"radar_discovery_fallback_total", "radar_labels_dropped_total",
+	"radar_require_served_total",
 }
 
 func TestExpositionNamesMatchPython(t *testing.T) {
@@ -188,8 +189,24 @@ func TestNewMetricsPresent(t *testing.T) {
 	inst.Prewarm("KTLX", "l2", "png", "ok")
 	inst.DiscoveryDuration("l2", time.Second)
 	inst.DiscoveryFallback("l2", "rotation")
+	inst.RequireServed("l2", "sweep", "newest")
 	body, _ := scrape(t, h)
 	got := families(body)
+	// The exporter puts otel_scope_* labels first, so find the line by prefix
+	// and check each label and the value separately.
+	var served bool
+	for line := range strings.SplitSeq(body, "\n") {
+		if strings.HasPrefix(line, "radar_require_served_total{") &&
+			strings.Contains(line, `require="sweep"`) &&
+			strings.Contains(line, `rung="newest"`) &&
+			strings.Contains(line, `source="l2"`) &&
+			strings.HasSuffix(line, " 1") {
+			served = true
+		}
+	}
+	if !served {
+		t.Error("exposition lacks a radar_require_served_total line for l2/sweep/newest with value 1")
+	}
 	for _, n := range designAdditions {
 		if !slices.Contains(got, n) {
 			t.Errorf("missing %s", n)

@@ -48,6 +48,7 @@ type scanInput struct {
 	CenterLon float64 `query:"center_lon" minimum:"-180" maximum:"180" doc:"PNG view centre longitude; see center_lat"`
 	View      string  `query:"view" maxLength:"32" doc:"A named PNG view, such as metro"`
 	MinDBZ    float64 `query:"min_dbz" minimum:"-32" maximum:"95" doc:"GeoJSON reflectivity floor in dBZ"`
+	Require   string  `query:"require" doc:"Serve only a full image: sweep (the newest image whose sweep spans 360°) or volume (the newest complete volume). Any other value, the empty value included, returns 400."`
 
 	// present is the set of query keys the caller sent; see Resolve.
 	present map[string]bool
@@ -105,6 +106,21 @@ func (in *scanInput) choice(name, dflt string) string {
 		return in.raw[name]
 	}
 	return dflt
+}
+
+// require is the parsed require parameter; unset is the zero value. It is
+// checked here, not by Huma tags, because Huma treats an empty value as unsent
+// and a Huma-level rejection would not carry the design's detail text
+// (design §4.1).
+func (in *scanInput) require() (scan.Require, error) {
+	if !in.present["require"] {
+		return "", nil
+	}
+	r, ok := scan.ParseRequire(in.raw["require"])
+	if !ok {
+		return "", newAPIError(scan.Unsupported, "require must be sweep or volume")
+	}
+	return r, nil
 }
 
 // supplied lists the PNG-only parameters the caller sent.
@@ -204,6 +220,11 @@ func (s *service) scan(ctx context.Context, in *scanInput) (*scanOutput, error) 
 		return nil, newAPIError(scan.Unsupported, fmt.Sprintf("format must be one of %v", formats))
 	}
 
+	req, err := in.require()
+	if err != nil {
+		return nil, err
+	}
+
 	ctx, cancel := context.WithTimeout(ctx, s.st.deadline)
 	defer cancel()
 	started := time.Now()
@@ -215,6 +236,7 @@ func (s *service) scan(ctx context.Context, in *scanInput) (*scanOutput, error) 
 		},
 		SuppliedPNGParams: in.supplied(),
 		MinDBZ:            in.optional("min_dbz", in.MinDBZ),
+		Require:           req,
 	})
 	if err != nil {
 		return nil, s.fail(ctx, source, format, err)

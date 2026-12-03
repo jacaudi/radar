@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -313,6 +314,79 @@ func TestFramesInProcessRequireDropsDecodeFailure(t *testing.T) {
 	c.Complete = true
 	if _, _, err := requireRun(t, []scan.Ref{a, c}, f, 1, scan.RequireSweep); err == nil {
 		t.Fatal("a decode failure on a complete ref must abort")
+	}
+}
+
+func TestFramesInProcessDecodeFailureGuard(t *testing.T) {
+	a, _, c, _ := reqRefs(t)
+	for name, tc := range map[string]struct {
+		req scan.Require
+		err error
+	}{
+		"no require aborts on a decode failure": {"", &scan.Error{Code: scan.DecodeFailed}},
+		"a rule aborts on another error":        {scan.RequireSweep, &scan.Error{Code: scan.Internal}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := fakeFetcher{full: map[string]bool{"A": true}, decodeErr: map[string]error{"C": tc.err}}
+			if _, _, err := requireRun(t, []scan.Ref{a, c}, f, 2, tc.req); err == nil {
+				t.Fatal("want an error: the incomplete ref's failure must abort")
+			}
+		})
+	}
+}
+
+// downloadLog records the identities fetched.
+type downloadLog struct {
+	fakeFetcher
+
+	ids *[]string
+}
+
+func (d downloadLog) Download(ctx context.Context, ref scan.Ref) ([]byte, error) {
+	*d.ids = append(*d.ids, ref.Identity)
+	return d.fakeFetcher.Download(ctx, ref)
+}
+
+func TestFramesInProcessVolumeSkipsIncompleteBeforeDownload(t *testing.T) {
+	a, b, _, _ := reqRefs(t)
+	b.Complete = false
+	var ids []string
+	var log bytes.Buffer
+	p := localParams{
+		History: fakeHistory{refs: []scan.Ref{a, b}, asked: new(int)}, Fetch: downloadLog{fakeFetcher{}, &ids}, Render: &fakeRenderer{},
+		RangeKM: 230, FloorDBZ: 20, MinRHO: 0.7,
+	}
+	if err := inProcess(t.Context(), p, ksgf(t), 1, scan.RequireVolume, t.TempDir(), &log); err != nil {
+		t.Fatal(err)
+	}
+	if len(ids) != 1 || ids[0] != "A" {
+		t.Errorf("downloaded %v, want only A", ids)
+	}
+	if !strings.Contains(log.String(), "  skip  12:05:00Z  incomplete volume\n") {
+		t.Errorf("log = %q, want the skip line for the incomplete volume", log.String())
+	}
+}
+
+func TestFramesInProcessLogsOnlyWrittenFrames(t *testing.T) {
+	a, b, c, _ := reqRefs(t)
+	c.Complete = true
+	f := fakeFetcher{full: map[string]bool{"A": true, "B": true, "C": true}}
+	var log bytes.Buffer
+	p := localParams{
+		History: fakeHistory{refs: []scan.Ref{a, b, c}, asked: new(int)}, Fetch: f, Render: &fakeRenderer{},
+		RangeKM: 230, FloorDBZ: 20, MinRHO: 0.7,
+	}
+	if err := inProcess(t.Context(), p, ksgf(t), 2, scan.RequireSweep, t.TempDir(), &log); err != nil {
+		t.Fatal(err)
+	}
+	var frames []string
+	for l := range strings.SplitSeq(log.String(), "\n") {
+		if strings.Contains(l, " MB ") && strings.Contains(l, "Z") {
+			frames = append(frames, strings.Fields(l)[0]+" "+strings.Fields(l)[1])
+		}
+	}
+	if want := []string{"0 12:05:00Z", "1 12:10:00Z"}; !slices.Equal(frames, want) {
+		t.Errorf("frame lines = %v, want %v (written frames, numbered as their files)", frames, want)
 	}
 }
 

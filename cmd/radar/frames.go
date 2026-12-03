@@ -224,6 +224,7 @@ type rendered struct {
 	ref     scan.Ref
 	payload []byte
 	bbox    []float64
+	took    time.Duration
 }
 
 // inProcess renders the n newest volumes of site locally: download, decode,
@@ -264,45 +265,60 @@ func inProcess(ctx context.Context, p localParams, site sites.Site, n int, req s
 		if err := os.WriteFile(filepath.Join(out, name), k.payload, fileMode); err != nil {
 			return fmt.Errorf("write %s: %w", name, err)
 		}
+		if _, err := fmt.Fprintf(w, "  %2d  %s  %5.2f MB  %4.1fs\n", i, k.ref.ScanTime.UTC().Format(clockLayout), float64(len(k.payload))/bytesPerMB, k.took.Seconds()); err != nil {
+			return fmt.Errorf("write log: %w", err)
+		}
 		frames = append(frames, frame{File: name, Time: k.ref.ScanTime.UTC().Format(timeLayout), BBox: k.bbox, Complete: k.ref.Complete})
 	}
 	return writeManifest(out, site, frames, w)
 }
 
 // renderKept renders refs oldest first and drops the ones req rejects, logging
-// each. A decode failure on an incomplete volume is a drop under a
-// requirement, not an error: the volume may still be mid-write.
+// each drop; the per-frame line is logged when the frame is written. A
+// decode failure on an incomplete volume is a drop under a requirement, not an
+// error: the volume may still be mid-write. Under --require volume an
+// incomplete ref is dropped before it is downloaded, as the pipeline does.
 func (p localParams) renderKept(ctx context.Context, refs []scan.Ref, req scan.Require, w io.Writer) ([]rendered, error) {
 	kept := make([]rendered, 0, len(refs))
 	for i := range refs {
 		ref := refs[i]
-		start := time.Now()
-		payload, bbox, spans360, err := p.renderRef(ctx, ref)
-		clock := ref.ScanTime.UTC().Format("15:04:05Z")
 		reason := ""
-		switch {
-		case err != nil && req != "" && !ref.Complete && isDecodeFailed(err):
-			reason = "decode failed"
-		case err != nil:
-			return nil, fmt.Errorf("frame %d: %w", i, err)
-		case !req.Passes(ref.Complete, spans360):
-			reason = "partial sweep"
-			if req == scan.RequireVolume {
-				reason = "incomplete volume"
+		var r rendered
+		if req == scan.RequireVolume && !ref.Complete {
+			reason = "incomplete volume"
+		} else {
+			var err error
+			if r, reason, err = p.renderOne(ctx, ref, req); err != nil {
+				return nil, fmt.Errorf("frame %d: %w", i, err)
 			}
 		}
 		if reason != "" {
-			if _, err := fmt.Fprintf(w, "  skip  %s  %s\n", clock, reason); err != nil {
+			if _, err := fmt.Fprintf(w, "  skip  %s  %s\n", ref.ScanTime.UTC().Format(clockLayout), reason); err != nil {
 				return nil, fmt.Errorf("write log: %w", err)
 			}
 			continue
 		}
-		kept = append(kept, rendered{ref: ref, payload: payload, bbox: bbox})
-		if _, err := fmt.Fprintf(w, "  %2d  %s  %5.2f MB  %4.1fs\n", i, clock, float64(len(payload))/bytesPerMB, time.Since(start).Seconds()); err != nil {
-			return nil, fmt.Errorf("write log: %w", err)
-		}
+		kept = append(kept, r)
 	}
 	return kept, nil
+}
+
+// clockLayout is the time of day the frame log lines show.
+const clockLayout = "15:04:05Z"
+
+// renderOne renders ref and reports why req drops it, if it does.
+func (p localParams) renderOne(ctx context.Context, ref scan.Ref, req scan.Require) (r rendered, reason string, err error) {
+	start := time.Now()
+	payload, bbox, spans360, err := p.renderRef(ctx, ref)
+	switch {
+	case err != nil && req != "" && !ref.Complete && isDecodeFailed(err):
+		return rendered{}, "decode failed", nil
+	case err != nil:
+		return rendered{}, "", err
+	case !req.Passes(ref.Complete, spans360):
+		return rendered{}, "partial sweep", nil
+	}
+	return rendered{ref: ref, payload: payload, bbox: bbox, took: time.Since(start)}, "", nil
 }
 
 func isDecodeFailed(err error) bool {

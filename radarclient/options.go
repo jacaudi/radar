@@ -20,6 +20,21 @@ const (
 // String returns the wire value.
 func (s Source) String() string { return string(s) }
 
+// Require names the completeness a scan must have to be served: a full
+// sweep, or the whole volume. Defined here, not imported, because this
+// package must not depend on the service's internal packages.
+type Require string
+
+const (
+	// RequireSweep asks for a complete sweep.
+	RequireSweep Require = "sweep"
+	// RequireVolume asks for a complete volume.
+	RequireVolume Require = "volume"
+)
+
+// String returns the wire value.
+func (r Require) String() string { return string(r) }
+
 // Encoding is a transport detail: raw returns the payload under its own
 // media type with metadata in a header; base64 wraps both in one JSON body.
 // Scan.Data is byte-identical either way.
@@ -116,6 +131,25 @@ func WithProduct(p string) SharedOption {
 			return
 		}
 		q.Set("product", p)
+	}}
+}
+
+// WithRequire asks the service for a scan that is complete to the given
+// level. Unset means the service's default (the newest scan, which may be
+// partial).
+//
+// A service older than this release ignores the parameter and may serve a
+// partial sweep (design §4.8). The client does not validate the value: the
+// service answers 400 unsupported for anything but sweep or volume, which
+// surfaces as ErrUnsupported.
+//
+// The empty string is a no-op, as with WithProduct: require= is never sent.
+func WithRequire(r Require) SharedOption {
+	return SharedOption{setShared: func(q url.Values) {
+		if r == "" {
+			return
+		}
+		q.Set("require", string(r))
 	}}
 }
 

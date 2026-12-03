@@ -9,9 +9,10 @@ import (
 	"github.com/jacaudi/radar/internal/server"
 )
 
-// clipBytes bounds every client-supplied string in the access line (OWASP
-// Logging Cheat Sheet, event data sanitization). Real values are far shorter:
-// a site is 3-4 letters and a product at most 32.
+// clipBytes bounds every client-supplied string in the access line, the
+// method included, since Go accepts any token as one (OWASP Logging Cheat
+// Sheet, event data sanitization). Real values are far shorter: a site is 3-4
+// letters and a product at most 32.
 const clipBytes = 128
 
 // accessLog turns each request's record into one line (design
@@ -49,7 +50,7 @@ func accessLevel(rec server.AccessRecord) slog.Level {
 // accessAttrs are the line's attributes in the documented order.
 func accessAttrs(rec server.AccessRecord) []any {
 	attrs := []any{
-		"method", rec.Method, "path", clip(rec.Path), "status", rec.Status, "error", string(rec.Code),
+		"method", clip(rec.Method), "path", clip(rec.Path), "status", rec.Status, "error", string(rec.Code),
 		"duration_ms", rec.Duration.Milliseconds(), "bytes", rec.Bytes,
 	}
 	if sc := rec.Scan; sc != nil {

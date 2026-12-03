@@ -2,6 +2,7 @@ package server
 
 import (
 	"net/http"
+	"strings"
 	"testing"
 
 	"github.com/jacaudi/radar/internal/scan"
@@ -122,6 +123,35 @@ func TestAccessRecordPanicBeforeWrite(t *testing.T) {
 	e.get(t, "/ready")
 	r := only(t, e)
 	if r.Status != http.StatusInternalServerError || r.Code != scan.Internal || r.Cause == nil {
+		t.Errorf("record = %+v", r)
+	}
+}
+
+// A panic's cause does not repeat the request path: the path is client input,
+// and the access line already carries it, cut to size.
+func TestAccessRecordPanicCauseOmitsPath(t *testing.T) {
+	e := newEnv(t, func(c *envCfg) { c.ready = &readyStub{panicv: "boom"} })
+	e.get(t, "/ready")
+	r := only(t, e)
+	if r.Cause == nil || strings.Contains(r.Cause.Error(), "/ready") {
+		t.Errorf("cause = %v, want one without the path", r.Cause)
+	}
+	if !strings.Contains(r.Cause.Error(), "boom") {
+		t.Errorf("cause = %v, want the panic value", r.Cause)
+	}
+}
+
+// A panic inside the scan operation keeps the scan record and its cause, so
+// cmd/radar logs it as a WARN scan line.
+func TestAccessRecordPanicInScan(t *testing.T) {
+	e := newEnv(t)
+	e.png.set(func(r *fakeRenderer) { r.panicv = "render exploded" })
+	wantEnvelope(t, e.get(t, "/v1/scan/ATX"), http.StatusInternalServerError, "internal")
+	r := only(t, e)
+	if r.Scan == nil || r.Scan.Site != "ATX" || r.Scan.Served != nil {
+		t.Errorf("scan = %+v, want the request fields and nothing served", r.Scan)
+	}
+	if r.Cause == nil || r.Code != scan.Internal || r.Status != http.StatusInternalServerError {
 		t.Errorf("record = %+v", r)
 	}
 }

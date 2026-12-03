@@ -99,7 +99,9 @@ func (s *service) guard(mux *http.ServeMux) http.Handler {
 			v := recover()
 			abort := v == http.ErrAbortHandler //nolint:errorlint // the sentinel is compared by identity, as net/http does
 			if v != nil && !abort {
-				rec.Cause = fmt.Errorf("panic serving %s: %v\n%s", r.URL.Path, v, debug.Stack())
+				// The path stays out of the cause: it is client input, and the
+				// access line already carries it, cut to size.
+				rec.Cause = fmt.Errorf("panic: %v\n%s", v, debug.Stack())
 				rec.Code = scan.Internal
 				if !tw.wrote {
 					writeEnvelope(tw, newAPIError(scan.Internal, internalDetail))

@@ -14,12 +14,12 @@ import (
 // request, after the response.
 type AccessRecord struct {
 	Method, Path string
-	Status       int            // the first status written; 200 when only the body was written
+	Status       int            // the first status written; 200 when only the body was written; 0 when nothing was (an aborted handler)
 	Bytes        int64          // body bytes the handler wrote (a HEAD response sends none of them)
 	Duration     time.Duration  // from the handler's entry to its exit
 	Code         scan.ErrorCode // the envelope's code; "" on success; internal after any recovered panic
 	Cause        error          // an internal outcome's cause or a recovered panic; nil otherwise
-	ClientGone   bool           // the request's own context was cancelled: the client hung up
+	ClientGone   bool           // the scan failed because the client hung up (its own context was cancelled); not set on other paths
 	Scan         *ScanRecord    // nil unless the request reached the scan operation
 }
 

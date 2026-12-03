@@ -31,5 +31,5 @@ const siteChoice = menu "Radar Site" {
 @site = siteChoice
 
 // Cherri v2.4.0 panics on a nested action call: quicklook(downloadURL(...)).
-const image = downloadURL("https://radar.example.com/v1/scan/{@site}?source={@source}")
+const image = downloadURL("https://radar.example.com/v1/scan/{@site}?source={@source}&require=sweep")
 quicklook(image)

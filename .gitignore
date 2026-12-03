@@ -14,3 +14,6 @@ tools/viewer/*.png
 
 # chart dependencies — built from Chart.lock by `task repo:chart:deps`
 /chart/charts/
+
+# shortcut build outputs — signed on macOS by `cherri`
+tools/shortcut/*.shortcut

@@ -1,0 +1,35 @@
+#define name Radar Image On-Demand
+// Cherri's glyph table has no cloud-with-bolt; pick it in Shortcuts after import.
+#define glyph raincloud
+#define color yellow
+
+#include 'actions/web'
+
+// Cherri only allows control flow output in a const, so copy each menu result into a variable.
+const sourceChoice = menu "Radar Source" {
+    item "Level 2 (Raw Data)":
+        text('l2')
+    item "Level 3 (Processed)":
+        text('l3')
+}
+@source = sourceChoice
+
+const siteChoice = menu "Radar Site" {
+    item "Seattle":
+        text('KATX')
+    item "Raleigh-Durham":
+        text('KRAX')
+    item "Greenville-Spartanburg":
+        text('KGSP')
+    item "Blacksburg":
+        text('KFCX')
+    item "Santa Ana Mtns (Disneyland)":
+        text('KSOX')
+    item "Melbourne (Disney World)":
+        text('KMLB')
+}
+@site = siteChoice
+
+// Cherri v2.4.0 panics on a nested action call: quicklook(downloadURL(...)).
+const image = downloadURL("https://radar.example.com/v1/scan/{@site}?source={@source}")
+quicklook(image)

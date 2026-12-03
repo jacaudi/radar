@@ -71,6 +71,14 @@ func (in *scanInput) Resolve(ctx huma.Context) []error {
 	for k, v := range q {
 		in.present[k], in.raw[k] = true, v[0]
 	}
+	// Huma runs resolvers before it writes validation errors, so a request it
+	// rejects still records what was asked.
+	if rec := recordOf(ctx.Context()); rec != nil {
+		rec.Scan = &ScanRecord{
+			Site: in.Site, Source: in.choice("source", in.Source), Format: in.choice("format", in.Format),
+			Product: in.Product, Require: in.raw["require"],
+		}
+	}
 	var errs []error
 	for _, k := range numericParams() {
 		if in.present[k] && in.raw[k] == "" {
@@ -281,13 +289,16 @@ func (s *service) scan(ctx context.Context, in *scanInput) (*scanOutput, error) 
 	}
 	s.m.Request(source, format, "ok")                       //nolint:contextcheck // metrics.Instruments records under its own background context
 	s.m.RenderDuration(source, format, time.Since(started)) //nolint:contextcheck // as above
+	if rec := recordOf(ctx); rec != nil && rec.Scan != nil {
+		rec.Scan.Served = new(res.Metadata)
+	}
 	return out, nil
 }
 
 // fail counts the request under its error code and maps err to the envelope.
 // The code is the outcome label: there is no separate S3 counter, because an
 // S3 failure and an oversized payload are both internal (app.py:242-252). An
-// internal outcome goes to the error hook with its cause.
+// internal outcome puts its cause in the access record.
 func (s *service) fail(ctx context.Context, source, format string, err error) error {
 	e := classify(err)
 	s.m.Request(source, format, string(e.Code)) //nolint:contextcheck // metrics.Instruments records under its own background context
@@ -295,8 +306,11 @@ func (s *service) fail(ctx context.Context, source, format string, err error) er
 	// the service. A deadline is, so only the request context's own Canceled
 	// is skipped.
 	disconnected := errors.Is(err, context.Canceled) && errors.Is(ctx.Err(), context.Canceled)
-	if e.Code == scan.Internal && !disconnected {
-		s.reportInternal(ctx, err)
+	if rec := recordOf(ctx); rec != nil {
+		rec.ClientGone = disconnected
+		if e.Code == scan.Internal && !disconnected {
+			rec.Cause = err
+		}
 	}
 	return e
 }

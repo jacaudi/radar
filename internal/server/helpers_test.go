@@ -191,24 +191,45 @@ func (r *fakeRenderer) seen() scan.RenderOptions {
 	return r.opts
 }
 
-// hookLog records what the error hook saw.
+// hookLog records what the access hook saw.
 type hookLog struct {
 	mu   sync.Mutex
-	errs []error
-	reqs []*http.Request
+	recs []AccessRecord
 }
 
-func (h *hookLog) hook(_ context.Context, r *http.Request, err error) {
+func (h *hookLog) hook(_ context.Context, rec AccessRecord) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	h.errs = append(h.errs, err)
-	h.reqs = append(h.reqs, r)
+	h.recs = append(h.recs, rec)
 }
 
-func (h *hookLog) all() ([]error, []*http.Request) {
+func (h *hookLog) all() []AccessRecord {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	return slices.Clone(h.errs), slices.Clone(h.reqs)
+	return slices.Clone(h.recs)
+}
+
+// errsOf is the causes the access hook carried: one per request the service
+// failed (an internal outcome or a recovered panic).
+func errsOf(e *env) []error {
+	var errs []error
+	for _, r := range e.hook.all() {
+		if r.Cause != nil {
+			errs = append(errs, r.Cause)
+		}
+	}
+	return errs
+}
+
+// only is the single record the access hook saw, failing the test unless
+// there was exactly one.
+func only(t *testing.T, e *env) AccessRecord {
+	t.Helper()
+	recs := e.hook.all()
+	if len(recs) != 1 {
+		t.Fatalf("access hook calls = %d, want 1: %+v", len(recs), recs)
+	}
+	return recs[0]
 }
 
 // envCfg is what newEnv wires; tests change it before the server is built.
@@ -279,7 +300,7 @@ func newEnv(t *testing.T, mods ...func(*envCfg)) *env {
 		},
 		renderers,
 		c, q, m, pipeline.WithClock(func() time.Time { return when.Add(ec.age) }))
-	opts := append([]Option{WithErrorHook(e.hook.hook)}, ec.opts...)
+	opts := append([]Option{WithAccessHook(e.hook.hook)}, ec.opts...)
 	e.h = New(p, ec.ready, m, ec.version, opts...)
 	return e
 }

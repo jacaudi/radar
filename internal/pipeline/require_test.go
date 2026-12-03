@@ -3,8 +3,10 @@ package pipeline
 import (
 	"errors"
 	"fmt"
+	"runtime"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -70,6 +72,9 @@ func TestStepBackPicksNewestComplete(t *testing.T) {
 	wantStep(t, e.step(t, vol("v2", 1, false, t1)), "v1", 3)
 	if got := e.l2.historyCalls.Load(); got != 1 {
 		t.Errorf("History calls = %d, want 1", got)
+	}
+	if n := e.l2.historyN.Load(); n != 2 {
+		t.Errorf("History asked for %d volumes, want 2", n)
 	}
 }
 
@@ -207,6 +212,7 @@ func TestHistoryErrorIsNotMemoised(t *testing.T) {
 
 func TestStepBackSingleFlight(t *testing.T) {
 	e := newStepEnv(t, []scan.Ref{vol("v1", 3, true, t0), vol("v2", 1, false, t1)})
+	const callers = 10
 	entered, release := make(chan struct{}, 1), make(chan struct{})
 	e.l2.set(func(f *fakeFetcher) {
 		f.onHistory = func() {
@@ -217,10 +223,12 @@ func TestStepBackSingleFlight(t *testing.T) {
 			<-release
 		}
 	})
+	var started atomic.Int32
 	var wg sync.WaitGroup
-	got := make([]*scan.Ref, 10)
+	got := make([]*scan.Ref, callers)
 	for i := range got {
 		wg.Go(func() {
+			started.Add(1)
 			got[i], _ = e.p.stepBackRef(t.Context(), "l2", e.src, e.site, testProduct, vol("v2", 1, false, t1))
 		})
 	}
@@ -228,6 +236,14 @@ func TestStepBackSingleFlight(t *testing.T) {
 	case <-entered:
 	case <-time.After(5 * time.Second):
 		t.Fatal("History never called")
+	}
+	// Release only once every caller is in or about to join the flight, so a
+	// missing flight shows as extra History calls and not as a lucky memo hit.
+	for deadline := time.Now().Add(5 * time.Second); started.Load() < callers; {
+		if time.Now().After(deadline) {
+			t.Fatalf("only %d of %d callers started", started.Load(), callers)
+		}
+		runtime.Gosched()
 	}
 	close(release)
 	wg.Wait()
@@ -258,9 +274,23 @@ func TestHistoryFlightDoesNotShareDiscoveryKey(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("History never called")
 	}
-	ref, err := e.p.discover(t.Context(), "l2", e.src, e.site, testProduct)
-	if err != nil || ref == nil || ref.Identity != "vol-1" {
-		t.Fatalf("discover = %+v, %v, want the Latest ref vol-1", ref, err)
+	type discovered struct {
+		ref *scan.Ref
+		err error
+	}
+	disc := make(chan discovered, 1)
+	go func() {
+		ref, err := e.p.discover(t.Context(), "l2", e.src, e.site, testProduct)
+		disc <- discovered{ref, err}
+	}()
+	select {
+	case d := <-disc:
+		if d.err != nil || d.ref == nil || d.ref.Identity != "vol-1" {
+			t.Fatalf("discover = %+v, %v, want the Latest ref vol-1", d.ref, d.err)
+		}
+	case <-time.After(5 * time.Second):
+		close(release)
+		t.Fatal("discover shared the History flight")
 	}
 	if got := e.l2.latest.Load(); got != 1 {
 		t.Errorf("Latest calls = %d, want 1", got)
@@ -667,5 +697,107 @@ func TestRequireUsesPublishedRef(t *testing.T) {
 	}
 	if got := servedRung(t, pt, "l2", "sweep", "newest"); got != 1 {
 		t.Errorf("newest rung = %d, want 1", got)
+	}
+}
+
+// --- listing memo: each caller picks for its own rejected snapshot (design §4.4) ---
+
+func TestRequireLadderPicksPerCaller(t *testing.T) {
+	pt := newParts(t)
+	pt.l2.set(func(f *fakeFetcher) {
+		f.complete = false
+		f.raysFor = func(r scan.Ref) int {
+			if r.Identity == "v1" {
+				return fullRays()
+			}
+			return 1
+		}
+	})
+	setHistory(pt, vol("v1", 3, true, t0.Add(-5*time.Minute)), vol("vol-1", 2, true, t0))
+	mustServe(t, pt.p, reqWith(scan.RequireVolume))
+	if got := pt.l2.lastDownloaded(); got.Identity != "vol-1" || len(got.Locator) != 2 {
+		t.Fatalf("volume request served %s/%d, want vol-1/2", got.Identity, len(got.Locator))
+	}
+	// The newest ref is now the finished vol-1/2, which is a partial sweep.
+	pt.l2.set(func(f *fakeFetcher) { f.complete, f.locator = true, []string{"k", "k2"} })
+	resp := mustServe(t, pt.p, reqWith(scan.RequireSweep))
+	if got := pt.l2.lastDownloaded(); got.Identity != "v1" || !resp.Spans360 {
+		t.Fatalf("sweep request served %s (spans360=%v), want v1", got.Identity, resp.Spans360)
+	}
+}
+
+func TestStepBackJoinerPicksForItsOwnSnapshot(t *testing.T) {
+	e := newStepEnv(t, []scan.Ref{vol("v1", 3, true, t0), vol("v2", 4, true, t1)})
+	entered, release := make(chan struct{}), make(chan struct{})
+	e.l2.set(func(f *fakeFetcher) {
+		f.onHistory = func() {
+			close(entered)
+			<-release
+		}
+	})
+	type result struct {
+		ref *scan.Ref
+		err error
+	}
+	call := func(rej scan.Ref) chan result {
+		ch := make(chan result, 1)
+		go func() {
+			ref, err := e.p.stepBackRef(t.Context(), "l2", e.src, e.site, testProduct, rej)
+			ch <- result{ref, err}
+		}()
+		return ch
+	}
+	leader := call(vol("v2", 2, false, t1))
+	select {
+	case <-entered:
+	case <-time.After(5 * time.Second):
+		t.Fatal("History never called")
+	}
+	joiner := call(vol("v2", 4, true, t1))
+	runtime.Gosched()
+	close(release)
+	for name, ch := range map[string]chan result{"leader": leader, "joiner": joiner} {
+		select {
+		case r := <-ch:
+			if r.err != nil {
+				t.Fatalf("%s: %v", name, r.err)
+			}
+			if name == "leader" {
+				wantStep(t, r.ref, "v2", 4)
+			} else {
+				wantStep(t, r.ref, "v1", 3)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatalf("%s never returned", name)
+		}
+	}
+}
+
+func TestStepBackListingServesAlternatingRejected(t *testing.T) {
+	ttl := func(c *config.Config) { c.DiscoveryTTL = 30 * time.Second }
+	e := newStepEnv(t, []scan.Ref{vol("v1", 3, false, t0), vol("v2", 1, false, t1)}, ttl)
+	for range 5 {
+		if e.step(t, vol("v1", 3, false, t0)) != nil || e.step(t, vol("v2", 1, false, t1)) != nil {
+			t.Fatal("want no step-back")
+		}
+	}
+	if got := e.l2.historyCalls.Load(); got != 1 {
+		t.Errorf("History calls = %d, want 1 for callers alternating between two listed volumes", got)
+	}
+}
+
+func TestRequireRungThreeAsksForTwoVolumes(t *testing.T) {
+	pt := newParts(t)
+	pt.l2.set(func(f *fakeFetcher) { f.complete = false })
+	setHistory(pt, vol("v0", 3, true, t0.Add(-10*time.Minute)), vol("v1", 1, false, t0.Add(-5*time.Minute)), vol("vol-1", 1, false, t0))
+	se := wantCode(t, serveErr(t, pt, reqWith(scan.RequireVolume)), scan.NoRecentScan)
+	if se.Detail != "no l2 scan for ATX meets require=volume" {
+		t.Errorf("detail = %q", se.Detail)
+	}
+	if n := pt.l2.historyN.Load(); n != 2 {
+		t.Errorf("History asked for %d volumes, want 2", n)
+	}
+	if got := pt.l2.download.Load(); got != 0 {
+		t.Errorf("%d downloads, want 0: the third-newest volume is out of reach", got)
 	}
 }

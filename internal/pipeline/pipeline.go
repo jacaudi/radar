@@ -94,7 +94,7 @@ type Pipeline struct {
 	pollMemo map[discKey]discovered // the poller's private stale-fallback memo, never the shared cache
 	pub      map[pubKey]published
 	fullSnap map[discKey]scan.Ref // the newest full-circle snapshot rendered per target, design §4.3
-	steps    map[discKey]stepBack // the last History step-back per target, design §4.4
+	steps    map[discKey]stepBack // the last History listing per target, design §4.4
 
 	pollTimeout time.Duration // bounds one poller discovery
 }

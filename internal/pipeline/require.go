@@ -16,14 +16,14 @@ import (
 // History result (design §4.4).
 const historyFlightPrefix = "history|"
 
-// stepBack is the memo of one History step-back: the rejected volume it was
-// computed for, the ref it chose (nil for "none") and, for "none", how long
-// it may be reused.
+// stepBack is the memo of one History listing: the listed refs (oldest
+// first), when it was taken and, for a listing that yields no pick, how long
+// it may be reused. It holds a listing and not a pick so that every caller
+// chooses for its own rejected snapshot (design §4.4).
 type stepBack struct {
-	rejected string
-	ref      *scan.Ref
-	at       time.Time
-	ttl      time.Duration
+	refs []scan.Ref
+	at   time.Time
+	ttl  time.Duration
 }
 
 // refKey is the rung-memory key of ref: the same discKey Serve builds from
@@ -64,14 +64,15 @@ func sameSnapshot(a, b scan.Ref) bool {
 // stepBackRef is rung 3 (design §4.4): the newest Complete ref among the two
 // newest listed volumes that is not rejected's snapshot, or nil when there is
 // none. The listing runs under its own single flight, keyed apart from
-// discovery, and is memoised per target for the rejected volume it answered.
+// discovery, and is memoised per target; each caller picks from the listing
+// for its own rejected snapshot.
 func (p *Pipeline) stepBackRef(ctx context.Context, source string, src Source, site sites.Site, product string, rejected scan.Ref) (*scan.Ref, error) {
 	k := discKey{source: source, site: site.Code, product: product}
-	ref, ok := p.cachedStepBack(k, rejected)
+	refs, ok := p.cachedListing(k, rejected)
 	if !ok {
 		ch := p.group.DoChan(historyFlightPrefix+k.String(), func() (any, error) { //nolint:contextcheck // the flight runs under the service root context, never a caller's (design §6.1)
-			if ref, ok := p.cachedStepBack(k, rejected); ok {
-				return ref, nil
+			if refs, ok := p.cachedListing(k, rejected); ok {
+				return refs, nil
 			}
 			return guard(func() (any, error) {
 				fctx, cancel := context.WithTimeout(p.root, discoveryTimeout)
@@ -82,7 +83,7 @@ func (p *Pipeline) stepBackRef(ctx context.Context, source string, src Source, s
 				case <-fctx.Done():
 					return nil, &scan.Error{Code: scan.Internal, Detail: deadlineDetail, Err: fmt.Errorf("history: %w", fctx.Err())}
 				}
-				return p.listStepBack(fctx, source, src, site, product, rejected)
+				return p.listStepBack(fctx, source, src, site, product)
 			})
 		})
 		select {
@@ -90,37 +91,35 @@ func (p *Pipeline) stepBackRef(ctx context.Context, source string, src Source, s
 			if res.Err != nil {
 				return nil, res.Err
 			}
-			ref, _ = res.Val.(*scan.Ref)
+			refs, _ = res.Val.([]scan.Ref)
 		case <-ctx.Done():
 			return nil, &scan.Error{Code: scan.Internal, Detail: deadlineDetail, Err: fmt.Errorf("history: %w", ctx.Err())}
 		}
 	}
-	// A joiner may have rejected a different snapshot of the same volume.
-	if ref != nil && sameSnapshot(*ref, rejected) {
-		return nil, nil //nolint:nilnil // no earlier ref is a nil ref, as in Fetcher.Latest
-	}
-	return ref, nil
+	return pickStepBack(refs, rejected), nil
 }
 
-// cachedStepBack is the memo lookup: a hit needs the same rejected volume,
-// and either a chosen ref or an unexpired "none".
-func (p *Pipeline) cachedStepBack(k discKey, rejected scan.Ref) (*scan.Ref, bool) {
+// cachedListing is the memo lookup. A listing serves a caller only when it
+// contains the caller's rejected volume (so it is at least as new as the
+// caller's view) and either yields a pick for that caller (the volume before
+// a given volume never changes) or is an unexpired "none".
+func (p *Pipeline) cachedListing(k discKey, rejected scan.Ref) ([]scan.Ref, bool) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	e, ok := p.steps[k]
-	if !ok || e.rejected != rejected.Identity {
+	if !ok || !slices.ContainsFunc(e.refs, func(r scan.Ref) bool { return r.Identity == rejected.Identity }) {
 		return nil, false
 	}
-	if e.ref != nil || (e.ttl > 0 && p.now().Sub(e.at) < e.ttl) {
-		return e.ref, true
+	if pickStepBack(e.refs, rejected) != nil || (e.ttl > 0 && p.now().Sub(e.at) < e.ttl) {
+		return e.refs, true
 	}
 	return nil, false
 }
 
 // listStepBack lists the two newest volumes, accounts for the listing like
-// latest does, picks the step-back and memoises it. An error is returned
-// as is and never memoised, so the next request lists again.
-func (p *Pipeline) listStepBack(ctx context.Context, source string, src Source, site sites.Site, product string, rejected scan.Ref) (*scan.Ref, error) {
+// latest does and memoises it. An error is returned as is and never
+// memoised, so the next request lists again.
+func (p *Pipeline) listStepBack(ctx context.Context, source string, src Source, site sites.Site, product string) ([]scan.Ref, error) {
 	started := time.Now()
 	refs, err := src.Fetcher.History(ctx, site, product, 2)
 	p.m.DiscoveryDuration(source, time.Since(started)) //nolint:contextcheck // the instruments record under their own background context
@@ -140,12 +139,11 @@ func (p *Pipeline) listStepBack(ctx context.Context, source string, src Source, 
 			}
 		}
 	}
-	picked := pickStepBack(refs, rejected)
 	k := discKey{source: source, site: site.Code, product: product}
 	p.mu.Lock()
-	p.steps[k] = stepBack{rejected: rejected.Identity, ref: picked, at: p.now(), ttl: ttl}
+	p.steps[k] = stepBack{refs: slices.Clone(refs), at: p.now(), ttl: ttl}
 	p.mu.Unlock()
-	return picked, nil
+	return refs, nil
 }
 
 // pickStepBack is the newest Complete listed ref that is not rejected's
@@ -154,6 +152,7 @@ func pickStepBack(refs []scan.Ref, rejected scan.Ref) *scan.Ref {
 	for i := range slices.Backward(refs) {
 		if refs[i].Complete && !sameSnapshot(refs[i], rejected) {
 			picked := refs[i]
+			picked.Locator = slices.Clone(picked.Locator) // callers never share the memo's slice
 			return &picked
 		}
 	}

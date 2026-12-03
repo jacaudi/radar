@@ -832,6 +832,9 @@ Anonymous `GET` only, two operations: `ListObjectsV2` (XML; `prefix`,
 ## 8. Observability
 
 - `log/slog` JSON to stdout, `LOG_LEVEL`.
+- One access line per `/v1/scan` request at `INFO` (`WARN` on a service
+  failure or 5xx), probes at `DEBUG`: added after the port, which had dropped
+  uvicorn's access log (#32; `2026-12-03-scan-access-log-design.md`).
 - OpenTelemetry metrics with the Prometheus exporter (pinned; pre-1.0), served
   at `/metrics` on the **admin port** `ADMIN_PORT` (default 9090), per
   go-standards §14.2 (owner decision 4).

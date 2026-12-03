@@ -53,6 +53,7 @@ type fakeFetcher struct {
 	history      []scan.Ref
 	historyErr   error
 	historyCalls atomic.Int32
+	historyN     atomic.Int32 // the n of the latest History call
 	onHistory    func()
 	raysFor      func(scan.Ref) int
 	decodeErrFor func(scan.Ref) error
@@ -103,6 +104,7 @@ func (f *fakeFetcher) Latest(ctx context.Context, site sites.Site, product strin
 // History returns the last n of history, oldest first, as the real sources do.
 func (f *fakeFetcher) History(_ context.Context, site sites.Site, _ string, n int) ([]scan.Ref, error) {
 	f.historyCalls.Add(1)
+	f.historyN.Store(int32(n))
 	f.mu.Lock()
 	hook, err, all := f.onHistory, f.historyErr, f.history
 	f.mu.Unlock()

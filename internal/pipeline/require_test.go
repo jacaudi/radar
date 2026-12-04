@@ -53,7 +53,7 @@ func newStepEnv(t *testing.T, hist []scan.Ref, mods ...func(*config.Config)) ste
 
 func (e stepEnv) step(t *testing.T, rejected scan.Ref) *scan.Ref {
 	t.Helper()
-	ref, err := e.p.stepBackRef(t.Context(), "l2", e.src, e.site, testProduct, rejected)
+	ref, err := e.p.stepBackRef(t.Context(), "l2", e.src, e.site, testProduct, rejected, window{})
 	if err != nil {
 		t.Fatalf("stepBackRef: %v", err)
 	}
@@ -97,7 +97,7 @@ func TestStepBackMemoIsPerTarget(t *testing.T) {
 	rej := vol("v2", 1, false, t1)
 	wantStep(t, e.step(t, rej), "v1", 3)
 	e.l3.set(func(f *fakeFetcher) { f.history = []scan.Ref{vol("w1", 2, true, t0), vol("v2", 1, false, t1)} })
-	got, err := e.p.stepBackRef(t.Context(), "l3", e.p.sources["l3"], e.site, "N0Q", rej)
+	got, err := e.p.stepBackRef(t.Context(), "l3", e.p.sources["l3"], e.site, "N0Q", rej, window{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -198,7 +198,7 @@ func TestHistoryErrorIsNotMemoised(t *testing.T) {
 	e := newStepEnv(t, []scan.Ref{vol("v1", 3, true, t0)}, func(c *config.Config) { c.DiscoveryTTL = 30 * time.Second })
 	e.l2.set(func(f *fakeFetcher) { f.historyErr = &scan.Error{Code: scan.Internal, Detail: "boom"} })
 	rej := vol("v2", 1, false, t1)
-	_, err := e.p.stepBackRef(t.Context(), "l2", e.src, e.site, testProduct, rej)
+	_, err := e.p.stepBackRef(t.Context(), "l2", e.src, e.site, testProduct, rej, window{})
 	se, ok := errors.AsType[*scan.Error](err)
 	if !ok || se.Code != scan.Internal || se.Detail != "boom" {
 		t.Fatalf("error = %v, want internal/boom", err)
@@ -229,7 +229,7 @@ func TestStepBackSingleFlight(t *testing.T) {
 	for i := range got {
 		wg.Go(func() {
 			started.Add(1)
-			got[i], _ = e.p.stepBackRef(t.Context(), "l2", e.src, e.site, testProduct, vol("v2", 1, false, t1))
+			got[i], _ = e.p.stepBackRef(t.Context(), "l2", e.src, e.site, testProduct, vol("v2", 1, false, t1), window{})
 		})
 	}
 	select {
@@ -266,7 +266,7 @@ func TestHistoryFlightDoesNotShareDiscoveryKey(t *testing.T) {
 	})
 	done := make(chan *scan.Ref, 1)
 	go func() {
-		ref, _ := e.p.stepBackRef(t.Context(), "l2", e.src, e.site, testProduct, vol("v2", 1, false, t1))
+		ref, _ := e.p.stepBackRef(t.Context(), "l2", e.src, e.site, testProduct, vol("v2", 1, false, t1), window{})
 		done <- ref
 	}()
 	select {
@@ -774,7 +774,7 @@ func TestStepBackJoinerPicksForItsOwnSnapshot(t *testing.T) {
 	call := func(rej scan.Ref) chan result {
 		ch := make(chan result, 1)
 		go func() {
-			ref, err := e.p.stepBackRef(t.Context(), "l2", e.src, e.site, testProduct, rej)
+			ref, err := e.p.stepBackRef(t.Context(), "l2", e.src, e.site, testProduct, rej, window{})
 			ch <- result{ref, err}
 		}()
 		return ch
@@ -831,5 +831,95 @@ func TestRequireRungThreeAsksForTwoVolumes(t *testing.T) {
 	}
 	if got := pt.l2.download.Load(); got != 0 {
 		t.Errorf("%d downloads, want 0: the third-newest volume is out of reach", got)
+	}
+}
+
+// --- the time window (at= design §4.3 step 2.2) ---
+
+func TestWindowContains(t *testing.T) {
+	for _, tm := range []time.Time{{}, t0, t2.Add(time.Hour)} {
+		if !(window{}).contains(tm) {
+			t.Errorf("the zero window does not contain %v", tm)
+		}
+	}
+	w := window{notBefore: t0, notAfter: t1}
+	for tm, want := range map[time.Time]bool{
+		t0: true, t1: true, t0.Add(-time.Second): false, t1.Add(time.Second): false,
+	} {
+		if got := w.contains(tm); got != want {
+			t.Errorf("[t0, t1].contains(%v) = %v, want %v", tm, got, want)
+		}
+	}
+}
+
+func TestPickStepBackHonoursWindow(t *testing.T) {
+	refs := []scan.Ref{vol("a", 3, true, t0), vol("c", 3, true, t2)}
+	rejected := vol("b", 1, false, t1)
+	if got := pickStepBack(refs, rejected, window{notBefore: t0.Add(-scan.StaleAfter), notAfter: t1}); got == nil || got.Identity != "a" {
+		t.Errorf("[t0-20m, t1]: picked %+v, want a (t0)", got)
+	}
+	if got := pickStepBack(refs, rejected, window{notBefore: t1, notAfter: t1}); got != nil {
+		t.Errorf("[t1, t1]: picked %+v, want nil", got)
+	}
+	if got := pickStepBack(refs, rejected, window{}); got == nil || got.Identity != "c" {
+		t.Errorf("zero window: picked %+v, want c (t2)", got)
+	}
+}
+
+// serveWindowed runs the ladder for require=volume on the incomplete newest
+// ref vol-1 at when, bounded by the 20 minutes up to at.
+func serveWindowed(t *testing.T, e stepEnv, at time.Time) (Response, error) {
+	t.Helper()
+	n := vol("vol-1", 1, false, when)
+	w := window{notBefore: at.Add(-scan.StaleAfter), notAfter: at}
+	return e.p.serveRequire(t.Context(), reqWith(scan.RequireVolume), "l2", e.src, e.p.renderers["png"], e.site, testProduct, n, scan.DefaultRenderOptions(), e.cfg.GeoJSONMinDBZ, "png", w)
+}
+
+func TestServeRequireWindowFloor(t *testing.T) {
+	at := when.Add(15 * time.Minute)
+	t.Run("21 minutes before at is out", func(t *testing.T) {
+		e := newStepEnv(t, []scan.Ref{vol("p", 3, true, when.Add(-6*time.Minute)), vol("vol-1", 1, false, when)})
+		_, err := serveWindowed(t, e, at)
+		se := wantCode(t, err, scan.NoRecentScan)
+		if want := "no l2 scan for ATX in the 20 minutes up to 2026-09-18T14:47:07Z meets require=volume"; se.Detail != want {
+			t.Errorf("detail = %q, want %q", se.Detail, want)
+		}
+		if n := e.l2.download.Load(); n != 0 {
+			t.Errorf("%d downloads (last %q), want 0", n, e.l2.lastDownloaded().Identity)
+		}
+	})
+	t.Run("19 minutes before at is in", func(t *testing.T) {
+		e := newStepEnv(t, []scan.Ref{vol("p", 3, true, when.Add(-4*time.Minute)), vol("vol-1", 1, false, when)})
+		if _, err := serveWindowed(t, e, at); err != nil {
+			t.Fatalf("serveRequire: %v", err)
+		}
+		if id := e.l2.lastDownloaded().Identity; id != "p" {
+			t.Errorf("served %q, want p", id)
+		}
+		if got := servedRung(t, e.parts, "l2", "volume", "history"); got != 1 {
+			t.Errorf("history rung = %d, want 1", got)
+		}
+	})
+}
+
+func TestServeRequireWindowCeiling(t *testing.T) {
+	e := newStepEnv(t, []scan.Ref{vol("vol-1", 1, false, when), vol("late", 3, true, when.Add(10*time.Minute))})
+	_, err := serveWindowed(t, e, when.Add(time.Minute))
+	wantCode(t, err, scan.NoRecentScan)
+	if n := e.l2.download.Load(); n != 0 {
+		t.Errorf("%d downloads (last %q), want 0: late starts after at", n, e.l2.lastDownloaded().Identity)
+	}
+}
+
+func TestServeRequireWindowPicksOlderInWindow(t *testing.T) {
+	e := newStepEnv(t, []scan.Ref{vol("p", 3, true, when.Add(-4*time.Minute)), vol("late", 3, true, when.Add(10*time.Minute))})
+	if _, err := serveWindowed(t, e, when.Add(time.Minute)); err != nil {
+		t.Fatalf("serveRequire: %v", err)
+	}
+	if id, n := e.l2.lastDownloaded().Identity, e.l2.download.Load(); id != "p" || n != 1 {
+		t.Errorf("downloaded %q (%d downloads), want only p", id, n)
+	}
+	if got := servedRung(t, e.parts, "l2", "volume", "history"); got != 1 {
+		t.Errorf("history rung = %d, want 1", got)
 	}
 }

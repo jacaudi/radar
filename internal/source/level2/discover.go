@@ -17,7 +17,6 @@ import (
 const (
 	sampleCount  = 32 // slots sampled per round; also the batch size
 	maxSlot      = 999
-	staleAfter   = 20 * time.Minute
 	stampLen     = len("YYYYMMDD-HHMMSS")
 	stampLayout  = "20060102-150405"
 	productL2    = "base_reflectivity"
@@ -114,7 +113,7 @@ func locate(ctx context.Context, l Lister, site sites.Site, now time.Time) (*fou
 	if err != nil {
 		return nil, err
 	}
-	if fallback == "" && v != nil && v.uploaded().Before(now.Add(-staleAfter)) {
+	if fallback == "" && v != nil && v.uploaded().Before(now.Add(-scan.StaleAfter)) {
 		fallback = scan.FallbackStale
 		if v, err = s.fanOut(ctx, ring); err != nil {
 			return nil, err

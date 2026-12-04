@@ -328,7 +328,9 @@ and 2 for a usage error such as an unknown command.
 | `radar_labels_dropped_total` | counter | — |
 
 `rung` is `newest`, `earlier_snapshot` or `history` for the `require` ladder, and
-`at` for a past scan served under `at=`.
+`at` for a `require` request under `at=` served below the newest scan (one
+served from the newest scan counts under the ladder's rungs). An `at=` request
+without `require` is not counted.
 
 Synchronous families appear only after something records on them, so an idle
 service exposes the gauges alone. `radar_render_duration_seconds` times the

@@ -127,20 +127,19 @@ func (p *Pipeline) serveCandidate(ctx context.Context, r Request, srcName string
 
 // newestIn is the archive/listing leg (at= design §4.3 step 3): the source's
 // newest scan in w, under its own single flight keyed by target and at, with
-// a discovery slot and the service root context. Nothing is memoised: a past
-// window's answer is fetched again, and an error is never reused.
+// an at slot, a discovery slot and the service root context. Nothing is
+// memoised: a past window's answer is fetched again, and an error is never
+// reused.
 func (p *Pipeline) newestIn(ctx context.Context, source string, src Source, site sites.Site, product string, w window) (*scan.Ref, error) {
 	k := discKey{source: source, site: site.Code, product: product}
 	ch := p.group.DoChan(atFlightPrefix+k.String()+"|"+w.notAfter.Format(time.RFC3339), func() (any, error) { //nolint:contextcheck // the flight runs under the service root context, never a caller's (design §6.1)
 		return guard(func() (any, error) {
 			fctx, cancel := context.WithTimeout(p.root, discoveryTimeout)
 			defer cancel()
-			select {
-			case p.discSlots <- struct{}{}:
-				defer func() { <-p.discSlots }()
-			case <-fctx.Done():
-				return nil, &scan.Error{Code: scan.Internal, Detail: deadlineDetail, Err: fmt.Errorf("at: %w", fctx.Err())}
+			if err := p.atSlotsAcquire(fctx); err != nil {
+				return nil, err
 			}
+			defer p.atSlotsRelease()
 			started := time.Now()
 			ref, err := src.Fetcher.NewestIn(fctx, site, product, w.notBefore, w.notAfter)
 			p.m.DiscoveryDuration(source, time.Since(started))
@@ -157,4 +156,27 @@ func (p *Pipeline) newestIn(ctx context.Context, source string, src Source, site
 	case <-ctx.Done():
 		return nil, &scan.Error{Code: scan.Internal, Detail: deadlineDetail, Err: fmt.Errorf("at: %w", ctx.Err())}
 	}
+}
+
+// atSlotsAcquire takes an at slot, then a discovery slot, both within ctx, so
+// at listings never hold more than maxConcurrentAtListings discovery slots.
+func (p *Pipeline) atSlotsAcquire(ctx context.Context) error {
+	select {
+	case p.atSlots <- struct{}{}:
+	case <-ctx.Done():
+		return &scan.Error{Code: scan.Internal, Detail: deadlineDetail, Err: fmt.Errorf("at: %w", ctx.Err())}
+	}
+	select {
+	case p.discSlots <- struct{}{}:
+		return nil
+	case <-ctx.Done():
+		<-p.atSlots
+		return &scan.Error{Code: scan.Internal, Detail: deadlineDetail, Err: fmt.Errorf("at: %w", ctx.Err())}
+	}
+}
+
+// atSlotsRelease gives back the slots atSlotsAcquire took.
+func (p *Pipeline) atSlotsRelease() {
+	<-p.discSlots
+	<-p.atSlots
 }

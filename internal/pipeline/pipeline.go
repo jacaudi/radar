@@ -91,6 +91,7 @@ type Pipeline struct {
 	group     singleflight.Group // discovery flights
 	flights   *flights           // render flights
 	discSlots chan struct{}      // one token per running on-demand discovery
+	atSlots   chan struct{}      // one token per at listing holding a discovery slot
 
 	mu       sync.Mutex // guards disc, pollMemo, pub, fullSnap and steps
 	disc     map[discKey]discovered
@@ -110,8 +111,8 @@ func New(ctx context.Context, cfg config.Config, version string, sources map[str
 	p := &Pipeline{
 		root: ctx, cfg: cfg, version: version, sources: sources, renderers: renderers,
 		cache: c, queue: q, m: m, now: time.Now, flights: newFlights(),
-		discSlots: make(chan struct{}, maxConcurrentDiscoveries),
-		disc:      make(map[discKey]discovered), pollMemo: make(map[discKey]discovered), pollTimeout: discoveryTimeout, pub: make(map[pubKey]published), fullSnap: make(map[discKey]scan.Ref), steps: make(map[discKey]stepBack),
+		discSlots: make(chan struct{}, maxConcurrentDiscoveries), atSlots: make(chan struct{}, maxConcurrentAtListings),
+		disc: make(map[discKey]discovered), pollMemo: make(map[discKey]discovered), pollTimeout: discoveryTimeout, pub: make(map[pubKey]published), fullSnap: make(map[discKey]scan.Ref), steps: make(map[discKey]stepBack),
 	}
 	for _, o := range opts {
 		o(p)

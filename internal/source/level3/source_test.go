@@ -399,6 +399,106 @@ func TestDecodeAzimuthIsRadialStart(t *testing.T) {
 	}
 }
 
+func nov30(h, m, sec int) time.Time {
+	return time.Date(2026, 11, 30, h, m, sec, 0, time.UTC)
+}
+
+func identity(ref *scan.Ref) string {
+	if ref == nil {
+		return "<nil>"
+	}
+	return ref.Identity
+}
+
+// sameRef compares every field of two refs.
+func sameRef(a, b scan.Ref) bool {
+	return a.Source == b.Source && a.Site == b.Site && a.Product == b.Product &&
+		a.RequestedProduct == b.RequestedProduct && a.Identity == b.Identity &&
+		a.ScanTime.Equal(b.ScanTime) && a.UploadedAt.Equal(b.UploadedAt) &&
+		a.Complete == b.Complete && slices.Equal(a.Locator, b.Locator) &&
+		a.Fallback == b.Fallback && a.Archive == b.Archive
+}
+
+func TestNewestInPicksNewestAtOrBefore(t *testing.T) {
+	s, b := newTestSource()
+	const (
+		k1708 = "TLX_N0B_2026_11_30_16_17_08"
+		k2417 = "TLX_N0B_2026_11_30_16_24_17"
+	)
+	b.put(k1708, []byte("x"))
+	b.put(k2417, []byte("x"))
+	ref, err := s.NewestIn(t.Context(), tlx, "N0B", nov30(16, 0, 0), nov30(16, 20, 0))
+	if err != nil || ref == nil || ref.Identity != k1708 {
+		t.Fatalf("NewestIn = %+v, %v, want %s", ref, err, k1708)
+	}
+	s.now = func() time.Time { return nov30(23, 0, 0) }
+	hist, err := s.History(t.Context(), tlx, "N0B", 2)
+	if err != nil || len(hist) != 2 || hist[0].Identity != k1708 {
+		t.Fatalf("History = %+v, %v", hist, err)
+	}
+	if !sameRef(*ref, hist[0]) {
+		t.Errorf("NewestIn ref = %+v, History ref = %+v", *ref, hist[0])
+	}
+}
+
+func TestNewestInBoundsInclusive(t *testing.T) {
+	const k = "TLX_N0B_2026_11_30_16_17_08"
+	for _, tc := range []struct {
+		name     string
+		from, to time.Time
+		want     string
+	}{
+		{"to equals the key", nov30(16, 0, 0), nov30(16, 17, 8), k},
+		{"to one second before", nov30(16, 0, 0), nov30(16, 17, 7), "<nil>"},
+		{"from equals the key", nov30(16, 17, 8), nov30(16, 20, 0), k},
+		{"from one second after", nov30(16, 17, 9), nov30(16, 20, 0), "<nil>"},
+	} {
+		s, b := newTestSource()
+		b.put(k, []byte("x"))
+		ref, err := s.NewestIn(t.Context(), tlx, "N0B", tc.from, tc.to)
+		if err != nil {
+			t.Fatalf("%s: %v", tc.name, err)
+		}
+		if got := identity(ref); got != tc.want {
+			t.Errorf("%s: got %s, want %s", tc.name, got, tc.want)
+		}
+	}
+}
+
+func TestNewestInFromAfterTo(t *testing.T) {
+	s, b := newTestSource()
+	b.put("TLX_N0B_2026_11_30_16_17_08", []byte("x"))
+	ref, err := s.NewestIn(t.Context(), tlx, "N0B", nov30(16, 20, 0), nov30(16, 0, 0))
+	if ref != nil || err != nil || len(b.lists) != 0 {
+		t.Fatalf("ref, err, lists = %+v, %v, %v; want nil, nil, none", ref, err, b.lists)
+	}
+}
+
+func TestNewestInCrossesMidnight(t *testing.T) {
+	s, b := newTestSource()
+	const k = "TLX_N0B_2026_11_29_23_58_00"
+	b.put(k, []byte("x"))
+	ref, err := s.NewestIn(t.Context(), tlx, "N0B", time.Date(2026, 11, 29, 23, 45, 0, 0, time.UTC), nov30(0, 5, 0))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := identity(ref); got != k {
+		t.Errorf("got %s, want %s", got, k)
+	}
+	if want := []string{"TLX_N0B_2026_11_29", "TLX_N0B_2026_11_30"}; !slices.Equal(b.lists, want) {
+		t.Errorf("lists %v, want %v", b.lists, want)
+	}
+}
+
+func TestNewestInUnknownProduct(t *testing.T) {
+	s, b := newTestSource()
+	_, err := s.NewestIn(t.Context(), tlx, "base_reflectivity", nov30(16, 0, 0), nov30(16, 20, 0))
+	wantCode(t, err, scan.Unsupported)
+	if len(b.lists) != 0 {
+		t.Errorf("lists %v, want no List call", b.lists)
+	}
+}
+
 func TestDecodeRejectsGarbage(t *testing.T) {
 	// test_decode_rejects_garbage
 	s, _ := newTestSource()

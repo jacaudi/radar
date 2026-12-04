@@ -98,19 +98,61 @@ func (s *Source) History(ctx context.Context, site sites.Site, product string, n
 	objs = objs[max(0, len(objs)-n):]
 	refs := make([]scan.Ref, len(objs))
 	for i, o := range objs {
-		refs[i] = scan.Ref{
-			Source:           sourceName,
-			Site:             site,
-			Product:          product,
-			RequestedProduct: product,
-			Identity:         o.Key,
-			ScanTime:         scanTimeFromKey(o.Key, o.LastModified),
-			UploadedAt:       o.LastModified,
-			Complete:         true, // a NIDS object is whole or absent
-			Locator:          []string{o.Key},
-		}
+		refs[i] = refFor(site, product, o)
 	}
 	return refs, nil
+}
+
+// NewestIn returns the newest product of site whose key time lies in
+// [from, to], or nil when there is none. It lists each UTC day of the window,
+// oldest first.
+func (s *Source) NewestIn(ctx context.Context, site sites.Site, product string, from, to time.Time) (*scan.Ref, error) {
+	if err := checkProduct(product); err != nil {
+		return nil, err
+	}
+	if from.After(to) {
+		return nil, nil //nolint:nilnil // nil means no product in the window
+	}
+	var (
+		best  *s3.Object
+		bestT time.Time
+	)
+	last := to.UTC().Truncate(24 * time.Hour)
+	for day := from.UTC().Truncate(24 * time.Hour); !day.After(last); day = day.AddDate(0, 0, 1) {
+		objs, _, err := s.b.List(ctx, site.Code+"_"+product+"_"+day.Format(datePrefixFmt), "")
+		if err != nil {
+			return nil, err
+		}
+		for _, o := range objs {
+			t := scanTimeFromKey(o.Key, o.LastModified)
+			if t.Before(from) || t.After(to) {
+				continue
+			}
+			if best == nil || t.After(bestT) {
+				best, bestT = &o, t
+			}
+		}
+	}
+	if best == nil {
+		return nil, nil //nolint:nilnil // nil means no product in the window
+	}
+	ref := refFor(site, product, *best)
+	return &ref, nil
+}
+
+// refFor is the ref of the NIDS object o.
+func refFor(site sites.Site, product string, o s3.Object) scan.Ref {
+	return scan.Ref{
+		Source:           sourceName,
+		Site:             site,
+		Product:          product,
+		RequestedProduct: product,
+		Identity:         o.Key,
+		ScanTime:         scanTimeFromKey(o.Key, o.LastModified),
+		UploadedAt:       o.LastModified,
+		Complete:         true, // a NIDS object is whole or absent
+		Locator:          []string{o.Key},
+	}
 }
 
 // scanTimeFromKey parses the SSS_PPP_YYYY_MM_DD_HH_MM_SS stamp of key (UTC);

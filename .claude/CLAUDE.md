@@ -102,7 +102,7 @@ task go:lint | go:fmt | go:fmt:check | go:tidy:check | go:vuln | go:sync
 
 Overridable on the command line or environment: `CONTAINER_CLI` (default
 `docker`), `BUILD_FLAGS`, `SMOKE_VIEWER` (default `true`), `PORT` (8080),
-`VIEWER_PORT` (8931), `SITE` (KSGF), `SMOKE_L3_SITES` (`KTLX KATX KIND`), `IMAGE` (`radar:dev`). Under podman:
+`VIEWER_PORT` (8931), `SITE` (KSGF), `SMOKE_L3_SITES` (ten sites across regions), `IMAGE` (`radar:dev`). Under podman:
 `task smoke CONTAINER_CLI=podman BUILD_FLAGS="--format docker"` — podman drops
 `HEALTHCHECK` from OCI-format images. `task build:multiarch` with podman builds
 the manifest list `IMAGE`; with docker, pushing or loading a manifest list needs
@@ -202,8 +202,9 @@ In run order:
 with `RADAR_BASE_URL`/`RADAR_SITE` set inline).
 
 `smoke:viewer` first picks its site: the first of `SITE` then `SMOKE_L3_SITES`
-whose newest Level III scan the service serves (a 404 `no_recent_scan` moves on;
-any other answer fails), because one radar's Level III feed can stop for days.
+whose newest Level III frame has at least one feature. A 404 `no_recent_scan`
+(empty feed) or a frame with no features (clear sky) moves on; any other answer
+fails. One radar's feed can stop for days and one sky can be clear.
 Then `radar frames --frames 1 --from http://localhost:PORT` for that site, and
 `tools/viewer/smoke.mjs`: every frame loads with no page error, the first
 frame's GeoJSON is a `FeatureCollection`, and **at least 500 pixels are

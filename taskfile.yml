@@ -15,10 +15,11 @@ vars:
   PORT: '{{.PORT | default "8080"}}'
   VIEWER_PORT: '{{.VIEWER_PORT | default "8931"}}'
   SITE: '{{.SITE | default "KSGF"}}'
-  # Sites the viewer leg tries for Level III after SITE, in order. One radar's
-  # Level III feed can stop for days (SGF had none from 2026-12-02 18:41 UTC),
-  # and the leg must not depend on any single feed.
-  SMOKE_L3_SITES: '{{.SMOKE_L3_SITES | default "KTLX KATX KIND"}}'
+  # Sites the viewer leg tries after SITE, in order, spread across regions. The
+  # leg needs a Level III frame with echoes to draw; one radar's feed can stop
+  # for days (SGF had none from 2026-12-02 18:41 UTC) and one sky can be clear
+  # (KTLX at 08:11 UTC on 2026-12-04), so it must not depend on a single site.
+  SMOKE_L3_SITES: '{{.SMOKE_L3_SITES | default "KATX KIND KHGX KFWS KMOB KLOT KMPX KAMX KTLX KRTX"}}'
 
 includes:
   repo:
@@ -202,21 +203,26 @@ tasks:
       - |
         set -e
         echo "== viewer =="
-        # The first site whose newest Level III scan the service can serve. A
-        # 404 no_recent_scan means that radar's feed is empty right now; any
-        # other answer is a failure of the service under test, never skipped.
+        # The first site whose newest Level III frame has something to draw. A
+        # 404 no_recent_scan means that radar's feed is empty right now, and a
+        # FeatureCollection with no Feature means a clear sky; both move on.
+        # Any other answer is a failure of the service under test, never skipped.
         site=""
         for s in {{.SITE}} {{.SMOKE_L3_SITES}}; do
           code=$(curl -s --max-time 120 -o /tmp/smoke-l3.json -w '%{http_code}' \
             "http://localhost:{{.PORT}}/v1/scan/$s?source=l3&format=geojson")
-          if [ "$code" = "200" ]; then site=$s; break; fi
+          if [ "$code" = "200" ]; then
+            if grep -q '"type":"Feature"' /tmp/smoke-l3.json; then site=$s; break; fi
+            echo "  skip $s: newest Level III scan has no echoes"
+            continue
+          fi
           if [ "$code" = "404" ] && grep -q '"error":"no_recent_scan"' /tmp/smoke-l3.json; then
             echo "  skip $s: no recent Level III scan"
             continue
           fi
           echo "  FAIL $s Level III returned $code"; cat /tmp/smoke-l3.json; exit 1
         done
-        [ -n "$site" ] || { echo "  FAIL no site in {{.SITE}} {{.SMOKE_L3_SITES}} has a recent Level III scan"; exit 1; }
+        [ -n "$site" ] || { echo "  FAIL no site in {{.SITE}} {{.SMOKE_L3_SITES}} has a recent Level III scan with echoes"; exit 1; }
         echo "  ok  viewer site $site"
         go run ./cmd/radar frames --site "$site" --frames 1 --from http://localhost:{{.PORT}} --out {{.VIEWER_DIR}}/frames
       - |

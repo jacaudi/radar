@@ -12,6 +12,11 @@ import (
 const (
 	// discoveryTimeout bounds one shared discovery flight (design §6.1).
 	discoveryTimeout = 30 * time.Second
+	// liveWindow is how far before now an at may be for the live path (the
+	// newest ref and the require ladder's History listing) to be consulted
+	// before the archive: it covers two volumes plus the archive's lag
+	// (at= design §4.2).
+	liveWindow = 30 * time.Minute
 	// staleTTL is how long a Level II "stale" fallback result is cached, so a
 	// radar down for maintenance costs one full search per 10 minutes rather
 	// than one per DISCOVERY_TTL_SECONDS (design §6.2).

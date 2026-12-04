@@ -188,7 +188,7 @@ curl -s -o katx.png "http://localhost:8080/v1/scan/KATX?at=2026-11-30T16:20:00Z"
 ```
 
 `at` is RFC 3339; encode a `+` offset as `%2B`. Anything else, an empty value
-included, is `400 unsupported` (`at must be an RFC 3339 time such as
+and the zero time `0001-01-01T00:00:00Z` included, is `400 unsupported` (`at must be an RFC 3339 time such as
 2026-11-30T16:20:00Z (encode + as %2B)`); more than a minute ahead of the
 service's clock is `400 unsupported` (`at is in the future`). When no volume
 started in the 20 minutes up to `at` the answer is `404 no_recent_scan` (`no l2
@@ -198,8 +198,8 @@ also when none in the window meets it (`… meets require=volume`). Works with
 
 A Level II image shows one sweep, which can start minutes after its volume: the
 request above serves the 16:17:08 volume, and `scan_time` reads 16:20:46. Level
-II reaches back to 2016-06-02; older volumes exist only as `.gz` and return
-`502 decode_failed`. `data_age_seconds` counts from the object's upload, and
+II reaches back to about 2016-06-02 (older volumes stored only as `.gz` return
+`502 decode_failed`); the exact cut-over varies by site. `data_age_seconds` counts from the object's upload, and
 for archive objects from before about August 2025 that is the date the bucket
 was copied, not the scan's.
 

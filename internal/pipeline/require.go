@@ -61,12 +61,31 @@ func sameSnapshot(a, b scan.Ref) bool {
 	return a.Identity == b.Identity && len(a.Locator) == len(b.Locator)
 }
 
-// stepBackRef is rung 3 (design §4.4): the newest Complete ref among the two
-// newest listed volumes that is not rejected's snapshot, or nil when there is
-// none. The listing runs under its own single flight, keyed apart from
-// discovery, and is memoised per target; each caller picks from the listing
-// for its own rejected snapshot.
-func (p *Pipeline) stepBackRef(ctx context.Context, source string, src Source, site sites.Site, product string, rejected scan.Ref) (*scan.Ref, error) {
+// window bounds the scans a request may be served: a volume that started
+// before notBefore or after notAfter is out (at= design §4.3). A zero bound
+// is unbounded on that side, so the zero window holds every scan.
+type window struct{ notBefore, notAfter time.Time }
+
+// contains reports whether t is inside w, both bounds inclusive.
+func (w window) contains(t time.Time) bool {
+	return (w.notBefore.IsZero() || !t.Before(w.notBefore)) && (w.notAfter.IsZero() || !t.After(w.notAfter))
+}
+
+// stepBackRef is rung 3 (design §4.4): the newest Complete ref inside w among
+// the two newest listed volumes that is not rejected's snapshot, or nil when
+// there is none.
+func (p *Pipeline) stepBackRef(ctx context.Context, source string, src Source, site sites.Site, product string, rejected scan.Ref, w window) (*scan.Ref, error) {
+	refs, err := p.stepBackListing(ctx, source, src, site, product, rejected)
+	if err != nil {
+		return nil, err
+	}
+	return pickStepBack(refs, rejected, w), nil
+}
+
+// stepBackListing is the History listing rung 3 picks from. It runs under its
+// own single flight, keyed apart from discovery, and is memoised per target;
+// each caller picks from the listing for its own rejected snapshot.
+func (p *Pipeline) stepBackListing(ctx context.Context, source string, src Source, site sites.Site, product string, rejected scan.Ref) ([]scan.Ref, error) {
 	k := discKey{source: source, site: site.Code, product: product}
 	refs, ok := p.cachedListing(k, rejected)
 	if !ok {
@@ -96,7 +115,7 @@ func (p *Pipeline) stepBackRef(ctx context.Context, source string, src Source, s
 			return nil, &scan.Error{Code: scan.Internal, Detail: deadlineDetail, Err: fmt.Errorf("history: %w", ctx.Err())}
 		}
 	}
-	return pickStepBack(refs, rejected), nil
+	return refs, nil
 }
 
 // cachedListing is the memo lookup. A listing serves a caller only when it
@@ -110,7 +129,7 @@ func (p *Pipeline) cachedListing(k discKey, rejected scan.Ref) ([]scan.Ref, bool
 	if !ok || !slices.ContainsFunc(e.refs, func(r scan.Ref) bool { return r.Identity == rejected.Identity }) {
 		return nil, false
 	}
-	if pickStepBack(e.refs, rejected) != nil || (e.ttl > 0 && p.now().Sub(e.at) < e.ttl) {
+	if pickStepBack(e.refs, rejected, window{}) != nil || (e.ttl > 0 && p.now().Sub(e.at) < e.ttl) {
 		return e.refs, true
 	}
 	return nil, false
@@ -146,11 +165,11 @@ func (p *Pipeline) listStepBack(ctx context.Context, source string, src Source, 
 	return refs, nil
 }
 
-// pickStepBack is the newest Complete listed ref that is not rejected's
-// snapshot, or nil.
-func pickStepBack(refs []scan.Ref, rejected scan.Ref) *scan.Ref {
+// pickStepBack is the newest Complete listed ref inside w that is not
+// rejected's snapshot, or nil.
+func pickStepBack(refs []scan.Ref, rejected scan.Ref, w window) *scan.Ref {
 	for i := range slices.Backward(refs) {
-		if refs[i].Complete && !sameSnapshot(refs[i], rejected) {
+		if refs[i].Complete && !sameSnapshot(refs[i], rejected) && w.contains(refs[i].ScanTime) {
 			picked := refs[i]
 			picked.Locator = slices.Clone(picked.Locator) // callers never share the memo's slice
 			return &picked
@@ -163,13 +182,14 @@ func pickStepBack(refs []scan.Ref, rejected scan.Ref) *scan.Ref {
 // the remembered earlier full snapshot of the same volume (sweep only), then
 // the History step-back. Every rung renders under the request's own options
 // and floor, so each has its own cache key. A rung that fails require falls
-// to the next; nothing below require is ever served.
-func (p *Pipeline) serveRequire(ctx context.Context, r Request, srcName string, src Source, rend Renderer, site sites.Site, product string, ref scan.Ref, opts scan.RenderOptions, floor float64, format string) (Response, error) {
+// to the next; nothing below require is ever served. Every rung skips,
+// without rendering, a candidate that started outside w.
+func (p *Pipeline) serveRequire(ctx context.Context, r Request, srcName string, src Source, rend Renderer, site sites.Site, product string, ref scan.Ref, opts scan.RenderOptions, floor float64, format string, w window) (Response, error) {
 	k := discKey{source: srcName, site: site.Code, product: product}
 	served := func(rung string) { p.m.RequireServed(srcName, string(r.Require), rung) } //nolint:contextcheck // the instruments record under their own background context
 
 	// A volume demand skips an incomplete newest ref without rendering it.
-	if r.Require != scan.RequireVolume || ref.Complete {
+	if (r.Require != scan.RequireVolume || ref.Complete) && w.contains(ref.ScanTime) {
 		resp, ok, err := p.tryRung(ctx, r.Require, src, rend, ref, opts, floor, format)
 		if err != nil {
 			return Response{}, err
@@ -180,7 +200,7 @@ func (p *Pipeline) serveRequire(ctx context.Context, r Request, srcName string, 
 		}
 	}
 	if r.Require == scan.RequireSweep {
-		if lf, ok := p.earlierSnapshot(k, ref); ok {
+		if lf, ok := p.earlierSnapshot(k, ref, w); ok {
 			resp, passed, err := p.tryRung(ctx, r.Require, src, rend, lf, opts, floor, format)
 			if err != nil {
 				return Response{}, err
@@ -191,7 +211,7 @@ func (p *Pipeline) serveRequire(ctx context.Context, r Request, srcName string, 
 			}
 		}
 	}
-	cand, err := p.stepBackRef(ctx, srcName, src, site, product, ref)
+	cand, err := p.stepBackRef(ctx, srcName, src, site, product, ref, w)
 	if err != nil {
 		return Response{}, err
 	}
@@ -205,15 +225,25 @@ func (p *Pipeline) serveRequire(ctx context.Context, r Request, srcName string, 
 			return resp, nil
 		}
 	}
-	return Response{}, &scan.Error{Code: scan.NoRecentScan, Detail: fmt.Sprintf("no %s scan for %s meets require=%s", srcName, site.Code, r.Require)}
+	return Response{}, &scan.Error{Code: scan.NoRecentScan, Detail: requireMissDetail(srcName, site, r.Require, w)}
+}
+
+// requireMissDetail is the 404 detail when no rung meets rq: a request
+// bounded by a window names it (at= design §4.3).
+func requireMissDetail(srcName string, site sites.Site, rq scan.Require, w window) string {
+	if w == (window{}) {
+		return fmt.Sprintf("no %s scan for %s meets require=%s", srcName, site.Code, rq)
+	}
+	return fmt.Sprintf("no %s scan for %s in the %d minutes up to %s meets require=%s",
+		srcName, site.Code, int(scan.StaleAfter.Minutes()), w.notAfter.UTC().Format(time.RFC3339), rq)
 }
 
 // earlierSnapshot is rung 2's applies-when test: a full-circle snapshot is
 // remembered for k, it is of the same volume as ref, and it is not the view
-// ref already is (design §4.3).
-func (p *Pipeline) earlierSnapshot(k discKey, ref scan.Ref) (scan.Ref, bool) {
+// ref already is (design §4.3), and it started inside w.
+func (p *Pipeline) earlierSnapshot(k discKey, ref scan.Ref, w window) (scan.Ref, bool) {
 	lf, ok := p.lastFull(k)
-	if !ok || lf.Identity != ref.Identity || sameSnapshot(lf, ref) {
+	if !ok || lf.Identity != ref.Identity || sameSnapshot(lf, ref) || !w.contains(lf.ScanTime) {
 		return scan.Ref{}, false
 	}
 	return lf, true

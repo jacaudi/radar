@@ -163,7 +163,7 @@ func (p *Pipeline) Serve(ctx context.Context, r Request) (Response, error) {
 	if r.Require == "" {
 		return p.serveRef(ctx, src, rend, *ref, opts, floor, format)
 	}
-	return p.serveRequire(ctx, r, srcName, src, rend, site, product, *ref, opts, floor, format)
+	return p.serveRequire(ctx, r, srcName, src, rend, site, product, *ref, opts, floor, format, window{})
 }
 
 // serveRef serves one ref under the request's own options and floor: the

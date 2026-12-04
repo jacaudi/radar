@@ -17,9 +17,10 @@ func atInput(v string) *scanInput {
 
 // TestAtRejectsBadValues pins design §4.1: any value that is not an RFC 3339
 // time, the empty value and an unencoded + (decoded to a space) included, is a
-// 400 with the parse detail.
+// 400 with the parse detail. So is the zero time, which the pipeline would
+// read as no bound.
 func TestAtRejectsBadValues(t *testing.T) {
-	for _, q := range []string{"at=", "at=2026-11-30", "at=2026-11-30T08:20:00%2008:00", "at=yesterday"} {
+	for _, q := range []string{"at=", "at=2026-11-30", "at=2026-11-30T08:20:00%2008:00", "at=yesterday", "at=0001-01-01T00:00:00Z", "at=0001-01-01T00:00:00.5Z"} {
 		t.Run(q, func(t *testing.T) {
 			e := newEnv(t)
 			rec := e.get(t, "/v1/scan/ATX?"+q)

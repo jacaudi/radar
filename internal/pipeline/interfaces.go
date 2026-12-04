@@ -2,6 +2,7 @@ package pipeline
 
 import (
 	"context"
+	"time"
 
 	"github.com/jacaudi/radar/internal/scan"
 	"github.com/jacaudi/radar/internal/sites"
@@ -27,6 +28,9 @@ type Fetcher interface {
 	// History returns the n newest scans of site, oldest first; the require
 	// ladder's rung 3 (design §4.4).
 	History(ctx context.Context, site sites.Site, product string, n int) ([]scan.Ref, error)
+	// NewestIn returns the newest scan of site whose ScanTime lies in [from, to],
+	// or nil when there is none.
+	NewestIn(ctx context.Context, site sites.Site, product string, from, to time.Time) (*scan.Ref, error)
 }
 
 // Source is one configured source: the products it serves, the one used when

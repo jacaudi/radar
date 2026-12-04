@@ -39,7 +39,7 @@ type fakeFetcher struct {
 	source   string
 	products []string
 
-	latest, download atomic.Int32
+	latest, download, newestInCalls atomic.Int32
 
 	mu         sync.Mutex
 	none       bool
@@ -71,13 +71,31 @@ func (f *fakeFetcher) Latest(_ context.Context, site sites.Site, product string)
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.lastLatest = product
+	return f.latestRef(site, product), nil
+}
+
+// latestRef is the ref Latest returns, nil for a quiet radar. f.mu is held.
+func (f *fakeFetcher) latestRef(site sites.Site, product string) *scan.Ref {
 	if f.none {
-		return nil, nil //nolint:nilnil // a quiet radar is a nil ref, as in the real sources
+		return nil
 	}
 	return &scan.Ref{
 		Source: f.source, Site: site, Product: product, RequestedProduct: product,
 		Identity: "vol-1", ScanTime: when, UploadedAt: when, Complete: true, Locator: []string{"k"},
-	}, nil
+	}
+}
+
+// NewestIn returns the ref Latest does when its ScanTime lies in [from, to],
+// else nil. It counts the call but not as a Latest call.
+func (f *fakeFetcher) NewestIn(_ context.Context, site sites.Site, product string, from, to time.Time) (*scan.Ref, error) {
+	f.newestInCalls.Add(1)
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	ref := f.latestRef(site, product)
+	if ref == nil || ref.ScanTime.Before(from) || ref.ScanTime.After(to) {
+		return nil, nil //nolint:nilnil // none in the window is a nil ref, as in the real sources
+	}
+	return ref, nil
 }
 
 // History returns the same ref Latest does, or nothing for a quiet radar.

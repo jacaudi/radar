@@ -407,6 +407,38 @@ func TestFullSnapshotConcurrentWrites(t *testing.T) {
 	}
 }
 
+func TestCacheKeyTagsArchiveRefs(t *testing.T) {
+	r := vol("20261130-161708", 1, true, t0)
+	chunk := cacheKey(r, "png", scan.DefaultRenderOptions(), 20)
+	r.Archive = true
+	arch := cacheKey(r, "png", scan.DefaultRenderOptions(), 20)
+	if chunk == arch || !strings.Contains(arch, "|a1|") || !strings.Contains(chunk, "|n1|") {
+		t.Fatalf("keys %q / %q", chunk, arch)
+	}
+}
+
+// Spec §4.5 / gate M1: an archive render never enters the rung-2 memory.
+func TestArchiveRenderLeavesFullSnapshotUnchanged(t *testing.T) {
+	pt := newParts(t)
+	pt.l2.set(func(f *fakeFetcher) { f.raysFor = func(scan.Ref) int { return fullRays() } })
+	ref := vol("20261130-161708", 1, true, t0)
+	ref.Archive = true
+	k := refKey(ref)
+	if _, ok := pt.p.lastFull(k); ok {
+		t.Fatal("the memory was set before any render")
+	}
+	resp, err := pt.p.serveRef(t.Context(), pt.p.sources["l2"], pt.png, ref, scan.DefaultRenderOptions(), pt.cfg.GeoJSONMinDBZ, "png")
+	if err != nil {
+		t.Fatalf("serveRef: %v", err)
+	}
+	if !resp.Spans360 {
+		t.Fatal("the archive render did not span 360, so the test proves nothing")
+	}
+	if got, ok := pt.p.lastFull(k); ok {
+		t.Fatalf("an archive render entered the rung-2 memory: %+v", got)
+	}
+}
+
 // --- the ladder (design §4.2-4.4) ---
 
 func reqWith(rq scan.Require, mods ...func(*Request)) Request {

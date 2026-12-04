@@ -49,6 +49,7 @@ type scanInput struct {
 	View      string  `query:"view" maxLength:"32" doc:"A named PNG view, such as metro"`
 	MinDBZ    float64 `query:"min_dbz" minimum:"-32" maximum:"95" doc:"GeoJSON reflectivity floor in dBZ"`
 	Require   string  `query:"require" doc:"Serve only a full image: sweep (the newest image whose sweep spans 360°) or volume (the newest complete volume). Any other value, the empty value included, returns 400."`
+	At        string  `query:"at" doc:"Serve the newest scan whose volume started at or before this RFC 3339 time (within 20 minutes), e.g. 2026-11-30T16:20:00Z; encode + as %2B. Any other value, the empty value included, returns 400."`
 
 	// present is the set of query keys the caller sent; see Resolve.
 	present map[string]bool
@@ -123,6 +124,21 @@ func (in *scanInput) require() (scan.Require, error) {
 	return r, nil
 }
 
+// at is the parsed at parameter, UTC and whole seconds; unset is nil. Like
+// require it is checked here, not by Huma tags, so the empty value is a 400
+// with the design's detail text (at= design §4.1).
+func (in *scanInput) at() (*time.Time, error) {
+	if !in.present["at"] {
+		return nil, nil
+	}
+	t, err := time.Parse(time.RFC3339, in.raw["at"])
+	if err != nil {
+		return nil, newAPIError(scan.Unsupported, "at must be an RFC 3339 time such as 2026-11-30T16:20:00Z (encode + as %2B)")
+	}
+	t = t.UTC().Truncate(time.Second)
+	return &t, nil
+}
+
 // supplied lists the PNG-only parameters the caller sent.
 func (in *scanInput) supplied() []string {
 	var out []string
@@ -188,8 +204,9 @@ func (s *service) registerScan(api huma.API) {
 		OperationID: "getScan",
 		Method:      http.MethodGet,
 		Path:        "/v1/scan/{site}",
-		Summary:     "The latest scan of a radar site",
+		Summary:     "A scan of a radar site: the latest, or the one at a given time",
 		Description: "Renders the site's most recent scan as a PNG image or as GeoJSON isobands. " +
+			"With at=<RFC 3339 time>, it renders the newest scan whose volume started at or before that time, within 20 minutes. " +
 			"The metadata envelope travels in the X-Radar-Metadata header; with encoding=base64 it " +
 			"is also the metadata member of a JSON body.",
 		Responses: map[string]*huma.Response{
@@ -224,6 +241,10 @@ func (s *service) scan(ctx context.Context, in *scanInput) (*scanOutput, error) 
 	if err != nil {
 		return nil, err
 	}
+	at, err := in.at()
+	if err != nil {
+		return nil, err
+	}
 
 	ctx, cancel := context.WithTimeout(ctx, s.st.deadline)
 	defer cancel()
@@ -237,6 +258,7 @@ func (s *service) scan(ctx context.Context, in *scanInput) (*scanOutput, error) 
 		SuppliedPNGParams: in.supplied(),
 		MinDBZ:            in.optional("min_dbz", in.MinDBZ),
 		Require:           req,
+		At:                at,
 	})
 	if err != nil {
 		return nil, s.fail(ctx, source, format, err)

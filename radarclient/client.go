@@ -208,7 +208,8 @@ func defaultBaseTransport() http.RoundTripper {
 	return c
 }
 
-// PNG renders the site's most recent scan as a Cartopy PPI image.
+// PNG renders the site's most recent scan, or the scan at the WithAt time, as
+// a Cartopy PPI image.
 func (c *Client) PNG(ctx context.Context, site string, opts ...PNGOption) (*Scan, error) {
 	q := url.Values{"format": []string{"png"}}
 	for _, o := range opts {
@@ -217,7 +218,8 @@ func (c *Client) PNG(ctx context.Context, site string, opts ...PNGOption) (*Scan
 	return c.do(ctx, site, q)
 }
 
-// GeoJSON renders the site's most recent scan as reflectivity isobands.
+// GeoJSON renders the site's most recent scan, or the scan at the WithAt
+// time, as reflectivity isobands.
 func (c *Client) GeoJSON(ctx context.Context, site string, opts ...GeoJSONOption) (*Scan, error) {
 	q := url.Values{"format": []string{"geojson"}}
 	for _, o := range opts {

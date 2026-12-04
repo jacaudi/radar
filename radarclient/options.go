@@ -3,6 +3,7 @@ package radarclient
 import (
 	"net/url"
 	"strconv"
+	"time"
 )
 
 // Source selects Level II volume chunks or Level III NIDS products. The wire
@@ -150,6 +151,28 @@ func WithRequire(r Require) SharedOption {
 			return
 		}
 		q.Set("require", string(r))
+	}}
+}
+
+// WithAt asks for the scan at a past time instead of the newest one: the
+// newest volume that started at or before t, and no more than 20 minutes
+// before it. When no volume started in that window the service answers 404,
+// which surfaces as ErrNoRecentScan. Unset means the newest scan.
+//
+// t is sent in UTC as RFC 3339 with whole seconds; sub-second precision is
+// dropped. The client does not check t: the service answers 400 unsupported
+// for a time in the future, which surfaces as ErrUnsupported.
+//
+// A service older than this release ignores the parameter and serves the
+// newest scan (design §4.9), so deploy the service before relying on it.
+//
+// The zero time.Time is a no-op, as with WithRequire: at= is never sent.
+func WithAt(t time.Time) SharedOption {
+	return SharedOption{setShared: func(q url.Values) {
+		if t.IsZero() {
+			return
+		}
+		q.Set("at", t.UTC().Format(time.RFC3339))
 	}}
 }
 

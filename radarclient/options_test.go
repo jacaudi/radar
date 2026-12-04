@@ -3,6 +3,7 @@ package radarclient
 import (
 	"net/url"
 	"testing"
+	"time"
 )
 
 func TestOptions_WritePresenceIntoTheQuery(t *testing.T) {
@@ -156,6 +157,44 @@ func TestWithRequire_EmptyIsANoOp(t *testing.T) {
 	WithSource(SourceL2).applyPNG(q)
 	if _, ok := q["require"]; ok {
 		t.Errorf("query = %v, want no require key without WithRequire", q)
+	}
+}
+
+func TestWithAtSetsUTCSeconds(t *testing.T) {
+	// An offset time is converted to UTC and its sub-second part dropped.
+	at := time.Date(2026, 11, 30, 8, 20, 0, 700_000_000, time.FixedZone("PST", -8*3600))
+	q := url.Values{}
+	WithAt(at).applyPNG(q)
+	if got, want := q.Get("at"), "2026-11-30T16:20:00Z"; got != want {
+		t.Errorf("q[at] = %q, want %q", got, want)
+	}
+	if len(q) != 1 {
+		t.Errorf("query has %d keys, want exactly 1: %v", len(q), q)
+	}
+}
+
+func TestWithAtZeroIsNoOp(t *testing.T) {
+	// Same rule as WithRequire: the zero value means unset, so at= is never sent.
+	q := url.Values{}
+	WithAt(time.Time{}).applyPNG(q)
+	WithAt(time.Time{}).applyGeoJSON(q)
+	if _, ok := q["at"]; ok {
+		t.Errorf("query = %v, want no at key", q)
+	}
+}
+
+func TestWithAtOnBothFormats(t *testing.T) {
+	// Shared option: it must be accepted, and write, on both sides.
+	opt := WithAt(time.Date(2026, 11, 30, 16, 20, 0, 0, time.UTC))
+	for side, apply := range map[string]func(url.Values){
+		"png":     func(q url.Values) { PNGOption(opt).applyPNG(q) },
+		"geojson": func(q url.Values) { GeoJSONOption(opt).applyGeoJSON(q) },
+	} {
+		q := url.Values{}
+		apply(q)
+		if got, want := q.Get("at"), "2026-11-30T16:20:00Z"; got != want {
+			t.Errorf("%s: q[at] = %q, want %q", side, got, want)
+		}
 	}
 }
 

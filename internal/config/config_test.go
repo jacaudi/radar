@@ -278,6 +278,9 @@ func TestComputedDefaults(t *testing.T) {
 			if cfg.RenderWorkers != tc.wantWorkers || cfg.RenderQueueDepth != tc.want {
 				t.Errorf("workers/depth = %d/%d, want %d/%d", cfg.RenderWorkers, cfg.RenderQueueDepth, tc.wantWorkers, tc.want)
 			}
+			if cfg.S3BucketL2Archive != "unidata-nexrad-level2" {
+				t.Errorf("S3BucketL2Archive = %q, want %q", cfg.S3BucketL2Archive, "unidata-nexrad-level2")
+			}
 		})
 	}
 }

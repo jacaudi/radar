@@ -63,7 +63,8 @@ GET /v1/scan/KATX?at=2026-11-30T16:20:00Z
   belongs to the require follow-up (Q5).
 - A request without `at` does no extra work, and its path is unchanged.
   (`at` requests share the render queue, the cache, and the 8 discovery slots
-  with everyone. That is accepted, as for `require`; §4.7 bounds it.)
+  with everyone, holding at most 4 of those slots, so requests without `at`
+  always reach at least 4. That is accepted, as for `require`; §4.7 bounds it.)
 
 ## 3. Facts this design rests on
 
@@ -310,8 +311,10 @@ objects older than about August 2025 that is the date the bucket was copied
 - Archive: one day-prefix LIST (F7), then on a cache miss one ~10 MB GET and a
   render, through the render queue like any miss. A loop of five past times
   costs five LISTs on every request, even when the renders are cached.
-- **Bounds.** At most 8 archive listings run at once; they share
-  `maxConcurrentDiscoveries` with discovery and rung 3. Flights run under the
+- **Bounds.** At most 4 archive listings run at once
+  (`maxConcurrentAtListings`), each holding one of the 8
+  `maxConcurrentDiscoveries` slots it shares with discovery and rung 3, so
+  newest-scan discovery and the require step-back always reach at least 4. Flights run under the
   root context with `discoveryTimeout` (30 s) and outlive callers who leave. They
   are keyed per distinct `at`, so their number is bounded by the distinct `at`
   requests started in the last 30 s. Unlike the discovery map, which is bounded by sites and products

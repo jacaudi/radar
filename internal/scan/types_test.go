@@ -262,3 +262,15 @@ func TestHeaderReportsNonFiniteFloat(t *testing.T) {
 		})
 	}
 }
+
+func TestStaleAfterIsTwentyMinutes(t *testing.T) {
+	if StaleAfter != 20*time.Minute {
+		t.Fatalf("StaleAfter = %v, want 20m", StaleAfter)
+	}
+}
+
+func TestRefArchiveDefaultsFalse(t *testing.T) {
+	if (Ref{}).Archive {
+		t.Fatal("zero Ref has Archive set")
+	}
+}

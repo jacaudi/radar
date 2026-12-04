@@ -7,6 +7,11 @@ import (
 	"github.com/jacaudi/radar/internal/sites"
 )
 
+// StaleAfter is the stale threshold: a radar that has started nothing for
+// StaleAfter is not producing data; Level II discovery's freshness guard and
+// at= both use it.
+const StaleAfter = 20 * time.Minute
+
 // Site is a radar site; see sites.Site.
 type Site = sites.Site
 
@@ -27,6 +32,8 @@ type Ref struct {
 	Complete         bool
 	Locator          []string
 	Fallback         string
+	// Archive: Locator names objects in the source's archive bucket.
+	Archive bool
 }
 
 // DecodedScan is one sweep plus the metadata the response envelope needs.

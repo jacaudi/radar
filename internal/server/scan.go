@@ -132,10 +132,11 @@ func (in *scanInput) at() (*time.Time, error) {
 		return nil, nil
 	}
 	t, err := time.Parse(time.RFC3339, in.raw["at"])
-	if err != nil {
+	t = t.UTC().Truncate(time.Second)
+	// The zero time is refused too: the pipeline reads a zero bound as none.
+	if err != nil || t.IsZero() {
 		return nil, newAPIError(scan.Unsupported, "at must be an RFC 3339 time such as 2026-11-30T16:20:00Z (encode + as %2B)")
 	}
-	t = t.UTC().Truncate(time.Second)
 	return &t, nil
 }
 

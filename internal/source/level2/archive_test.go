@@ -321,7 +321,8 @@ func TestDecodeArchiveRefCanceled(t *testing.T) {
 // laterCancel is a context that reports itself cancelled from its after+1th
 // Err call on, so a test can cancel between two steps that poll it.
 type laterCancel struct {
-	context.Context
+	context.Context //nolint:containedctx // it is a context, wrapping its parent
+
 	after int64
 	calls atomic.Int64
 }

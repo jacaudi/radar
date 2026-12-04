@@ -356,3 +356,150 @@ func TestAtNewestInErrorNotMemoised(t *testing.T) {
 		t.Errorf("NewestIn calls = %d, want 2", n)
 	}
 }
+
+// --- the live edge (design §4.3 step 2); newParts' clock is when+10s ---
+
+// archDecoy gives the archive leg an answer of its own, so a request the live
+// edge should have served is caught serving "arch" instead.
+func archDecoy(pt *parts, start time.Time) { setNewestIn(pt.l2, archiveVol("arch", true, start)) }
+
+func wantNewestInCalls(t *testing.T, pt *parts, want int32) {
+	t.Helper()
+	if n := pt.l2.newestInCalls.Load(); n != want {
+		t.Errorf("NewestIn calls = %d, want %d", n, want)
+	}
+}
+
+func TestAtLiveServesNewestSharingCache(t *testing.T) {
+	pt := newParts(t)
+	archDecoy(pt, when)
+	mustServe(t, pt.p, req())
+	resp := mustServe(t, pt.p, atReq(when.Add(5*time.Second)))
+	if !resp.CacheHit {
+		t.Error("at after N did not hit the entry the request without at filled")
+	}
+	wantNewestInCalls(t, pt, 0)
+}
+
+func TestAtEqualToNewestStartIsNewest(t *testing.T) {
+	pt := newParts(t)
+	archDecoy(pt, when)
+	mustServe(t, pt.p, atReq(when))
+	wantServed(t, pt.l2, "vol-1")
+	wantNewestInCalls(t, pt, 0)
+}
+
+func TestAtLiveServesPreviousVolume(t *testing.T) {
+	pt := newParts(t)
+	archDecoy(pt, when.Add(-2*time.Minute))
+	setHistory(pt, vol("P", 3, true, when.Add(-5*time.Minute)), vol("vol-1", 1, true, when))
+	mustServe(t, pt.p, atReq(when.Add(-time.Minute)))
+	wantServed(t, pt.l2, "P")
+	wantNewestInCalls(t, pt, 0)
+}
+
+func TestAtLiveServesAbortedPreviousVolume(t *testing.T) {
+	at := when.Add(-time.Minute)
+	setup := func(t *testing.T) *parts {
+		t.Helper()
+		pt := newParts(t)
+		archDecoy(pt, when.Add(-2*time.Minute))
+		setHistory(pt, vol("P", 3, false, when.Add(-5*time.Minute)), vol("vol-1", 1, true, when))
+		return pt
+	}
+	t.Run("no require", func(t *testing.T) {
+		pt := setup(t)
+		mustServe(t, pt.p, atReq(at))
+		wantServed(t, pt.l2, "P")
+		wantNewestInCalls(t, pt, 0)
+	})
+	t.Run("require volume", func(t *testing.T) {
+		pt := setup(t)
+		r := atReq(at)
+		r.Require = scan.RequireVolume
+		wantWindowMiss(t, serveErr(t, pt, r), windowDetail(at)+" meets require=volume")
+		wantNewestInCalls(t, pt, 0)
+	})
+}
+
+// TestAtLiveFallsThrough is a regression guard: every case reaches the
+// archive leg.
+func TestAtLiveFallsThrough(t *testing.T) {
+	t.Run("previous volume after at", func(t *testing.T) {
+		pt := newParts(t)
+		archDecoy(pt, when.Add(-3*time.Minute))
+		setHistory(pt, vol("P", 3, true, when.Add(-time.Minute)), vol("vol-1", 1, true, when))
+		mustServe(t, pt.p, atReq(when.Add(-2*time.Minute)))
+		wantServed(t, pt.l2, "arch")
+		wantNewestInCalls(t, pt, 1)
+	})
+	t.Run("history holds only N", func(t *testing.T) {
+		pt := newParts(t)
+		archDecoy(pt, when.Add(-3*time.Minute))
+		setHistory(pt, vol("vol-1", 1, true, when))
+		mustServe(t, pt.p, atReq(when.Add(-time.Minute)))
+		wantServed(t, pt.l2, "arch")
+		wantNewestInCalls(t, pt, 1)
+	})
+	t.Run("no newest ref", func(t *testing.T) {
+		pt := newParts(t)
+		archDecoy(pt, when.Add(-3*time.Minute))
+		pt.l2.set(func(f *fakeFetcher) { f.none = true })
+		mustServe(t, pt.p, atReq(when.Add(-time.Minute)))
+		wantServed(t, pt.l2, "arch")
+		wantNewestInCalls(t, pt, 1)
+	})
+}
+
+func TestAtLiveStepBackErrorReturned(t *testing.T) {
+	pt := newParts(t)
+	pt.l2.set(func(f *fakeFetcher) { f.historyErr = &scan.Error{Code: scan.Internal, Detail: "boom"} })
+	wantCode(t, serveErr(t, pt, atReq(when.Add(-time.Minute))), scan.Internal)
+	wantNewestInCalls(t, pt, 0)
+}
+
+func TestAtRadarDown(t *testing.T) {
+	pt := newParts(t)
+	at := when.Add(25 * time.Minute)
+	pt.clock.set(at)
+	wantWindowMiss(t, serveErr(t, pt, atReq(at)), windowDetail(at))
+	if n := pt.l2.download.Load(); n != 0 {
+		t.Errorf("%d downloads, want 0: N is outside the window", n)
+	}
+	wantNewestInCalls(t, pt, 0)
+}
+
+func TestAtLiveRequireUsesWindowedLadder(t *testing.T) {
+	pt := newParts(t)
+	archDecoy(pt, when)
+	pt.l2.set(func(f *fakeFetcher) { f.complete = false })
+	setHistory(pt, vol("v1", 3, true, when.Add(-5*time.Minute)), vol("vol-1", 1, false, when))
+	r := atReq(when.Add(5 * time.Second))
+	r.Require = scan.RequireVolume
+	mustServe(t, pt.p, r)
+	wantServed(t, pt.l2, "v1")
+	if got := servedRung(t, pt, "l2", "volume", "history"); got != 1 {
+		t.Errorf("history rung = %d, want 1", got)
+	}
+	wantNewestInCalls(t, pt, 0)
+}
+
+func TestAtJustAheadIsNewest(t *testing.T) {
+	pt := newParts(t)
+	archDecoy(pt, when)
+	mustServe(t, pt.p, atReq(when.Add(10*time.Second+59*time.Second)))
+	wantServed(t, pt.l2, "vol-1")
+	wantNewestInCalls(t, pt, 0)
+}
+
+// TestAtOutsideLiveWindowSkipsLiveCalls is a regression guard.
+func TestAtOutsideLiveWindowSkipsLiveCalls(t *testing.T) {
+	pt := newParts(t)
+	pt.clock.set(when.Add(31 * time.Minute))
+	archDecoy(pt, when.Add(-time.Minute))
+	mustServe(t, pt.p, atReq(when))
+	if l, h := pt.l2.latest.Load(), pt.l2.historyCalls.Load(); l != 0 || h != 0 {
+		t.Errorf("Latest calls = %d, History calls = %d, want 0 and 0", l, h)
+	}
+	wantNewestInCalls(t, pt, 1)
+}

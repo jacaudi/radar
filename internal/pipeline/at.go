@@ -3,6 +3,7 @@ package pipeline
 import (
 	"context"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/jacaudi/radar/internal/scan"
@@ -37,6 +38,12 @@ func (p *Pipeline) serveAt(ctx context.Context, r Request, srcName string, src S
 	if at.Sub(p.now()) > futureSkew {
 		return Response{}, &scan.Error{Code: scan.Unsupported, Detail: "at is in the future"}
 	}
+	if p.now().Sub(at) <= liveWindow {
+		resp, done, err := p.serveLive(ctx, r, srcName, src, rend, site, product, format, opts, minDBZ, at)
+		if done || err != nil {
+			return resp, err
+		}
+	}
 	w := atWindow(at)
 	cand, err := p.newestIn(ctx, srcName, src, site, product, w)
 	if err != nil {
@@ -47,6 +54,56 @@ func (p *Pipeline) serveAt(ctx context.Context, r Request, srcName string, src S
 		return Response{}, &scan.Error{Code: scan.NoRecentScan, Detail: windowMissDetail(srcName, site, w)}
 	}
 	return p.serveCandidate(ctx, r, srcName, src, rend, site, *cand, opts, minDBZ, format, at)
+}
+
+// serveLive is the live edge (at= design §4.3 step 2): the newest ref N, got
+// as a request without at gets it, is served as such a request serves it when
+// it started at or before at; otherwise the newest volume the require
+// ladder's History listing holds before N, complete or not, is served when it
+// started in the window. done is false when neither applies and the archive
+// leg is next. A listing error is returned, never fallen through: the archive
+// may not hold that volume yet, so the archive could serve the one before it.
+func (p *Pipeline) serveLive(ctx context.Context, r Request, srcName string, src Source, rend Renderer, site sites.Site, product, format string, opts scan.RenderOptions, minDBZ float64, at time.Time) (resp Response, done bool, err error) {
+	n, err := p.newestRef(ctx, srcName, src, site, product, format, opts, r.MinDBZ)
+	if err != nil || n == nil {
+		return Response{}, false, err
+	}
+	w := atWindow(at)
+	if !n.ScanTime.After(at) {
+		switch {
+		case !w.contains(n.ScanTime):
+			err = &scan.Error{Code: scan.NoRecentScan, Detail: windowMissDetail(srcName, site, w)}
+		case r.Require == "":
+			resp, err = p.serveRef(ctx, src, rend, *n, opts, minDBZ, format)
+		default:
+			resp, err = p.serveRequire(ctx, r, srcName, src, rend, site, product, *n, opts, minDBZ, format, w)
+		}
+		return resp, true, err
+	}
+	refs, err := p.stepBackListing(ctx, srcName, src, site, product, *n)
+	if err != nil {
+		return Response{}, true, err
+	}
+	prev := previousIn(refs, *n, w)
+	if prev == nil {
+		return Response{}, false, nil
+	}
+	resp, err = p.serveCandidate(ctx, r, srcName, src, rend, site, *prev, opts, minDBZ, format, at)
+	return resp, true, err
+}
+
+// previousIn is the newest listed ref inside w that is not newest's snapshot,
+// complete or not, or nil. Once newest exists the volume before it is final,
+// and an aborted one is still the volume under way at at.
+func previousIn(refs []scan.Ref, newest scan.Ref, w window) *scan.Ref {
+	for i := range slices.Backward(refs) {
+		if !sameSnapshot(refs[i], newest) && w.contains(refs[i].ScanTime) {
+			picked := refs[i]
+			picked.Locator = slices.Clone(picked.Locator) // callers never share the memo's slice
+			return &picked
+		}
+	}
+	return nil
 }
 
 // serveCandidate is step 5: serve ref under the request's own options and

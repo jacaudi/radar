@@ -1,5 +1,76 @@
 # Changelog
 
+## [1.1.0](https://github.com/jacaudi/radar/compare/v1.0.0...v1.1.0) (2026-12-04)
+
+
+### Features
+
+* **archive2:** tell whether a Level II file ends its volume ([6a1ced7](https://github.com/jacaudi/radar/commit/6a1ced733fed343ffb61545d673ea68781c2aa1c))
+* **config:** add S3_BUCKET_L2_ARCHIVE ([d2673ef](https://github.com/jacaudi/radar/commit/d2673ef2fbbbdc1ce6c1b107524eb8a364382449))
+* **frames:** keep only full frames with --require; viewer and Shortcut ask for sweep ([df3c493](https://github.com/jacaudi/radar/commit/df3c4930e685e70b7ced73d44f619a28b7eb353d))
+* **level2:** find past volumes in the archive bucket ([b83b007](https://github.com/jacaudi/radar/commit/b83b00735413c7eaa6b46ce938416d1e22f5b41d))
+* **level3:** find the newest product in a time window ([679a633](https://github.com/jacaudi/radar/commit/679a633d3b6e7bee632670d9832345c86201e996))
+* **metrics:** count require requests by the rung that served them ([e3afb16](https://github.com/jacaudi/radar/commit/e3afb164937040179c10b75023c77e0286532647))
+* **pipeline:** add NewestIn to the Fetcher contract and key archive refs apart ([9ac9277](https://github.com/jacaudi/radar/commit/9ac92776826401af62b7373aae9d7e3d55498d63))
+* **pipeline:** bound the require ladder by a time window ([59759f8](https://github.com/jacaudi/radar/commit/59759f8a190f887a66a43ef2d5e19e674e4f6797))
+* **pipeline:** remember each site's last full snapshot and expose Spans360 ([3624f9e](https://github.com/jacaudi/radar/commit/3624f9e85c5fe5a245f4c8e62a8992b632fd81fa))
+* **pipeline:** resolve recent at times through the live path ([db82fc4](https://github.com/jacaudi/radar/commit/db82fc4bbc7b33950a5578715813e9d6f8ed78a7))
+* **pipeline:** serve a scan at a given time from the archive leg ([0df9514](https://github.com/jacaudi/radar/commit/0df9514c6ca1a4f382d5f1f46b6fb9a9bfdf3c25))
+* **pipeline:** serve require=sweep|volume through a three-rung ladder ([9d11918](https://github.com/jacaudi/radar/commit/9d119180ed642ac0dd10a9f2b812dcd875642c4d))
+* **pipeline:** step back to the previous complete volume under its own flight ([362536a](https://github.com/jacaudi/radar/commit/362536ad91b7ed3f1c02f233bf91335b5b9af1f8))
+* **radarclient:** add WithAt ([b3f185e](https://github.com/jacaudi/radar/commit/b3f185e19b463bb7bd56a3d76478a750baf2a987))
+* **radarclient:** add WithRequire ([a50457a](https://github.com/jacaudi/radar/commit/a50457a6b83d616e5c542fde7d33e479aca99e1a))
+* **scan:** add the Require rule for full-image requests ([b3c984f](https://github.com/jacaudi/radar/commit/b3c984f2ae8534a09f0dcd5940191ec051cd2cf3))
+* **scan:** share the 20-minute stale threshold and flag archive refs ([ae5d8f7](https://github.com/jacaudi/radar/commit/ae5d8f700f43d77631db633913892207daf4c6e7))
+* **server:** accept at=&lt;RFC 3339 time&gt; on /v1/scan ([0a80281](https://github.com/jacaudi/radar/commit/0a80281469fd33caf2125f18d7427666f4deb662))
+* **server:** accept require=sweep|volume on /v1/scan ([9ba3feb](https://github.com/jacaudi/radar/commit/9ba3feb72319caf3e5ddef0fe7f8c64e24c95dda))
+* **shortcut:** add a Cherri shortcut that shows the latest radar image ([d83d17e](https://github.com/jacaudi/radar/commit/d83d17ec484a46b2305653a4ef4b1638d06c5289))
+
+
+### Bug Fixes
+
+* address security audit finding S1 ([f5af350](https://github.com/jacaudi/radar/commit/f5af35069bc160e8d4a2cad2d446c6d4ea48d048))
+* address security audit finding S1 ([7e1e0cd](https://github.com/jacaudi/radar/commit/7e1e0cdf0bdf7a8625d62122374891c1d92ed6c0))
+* **frames:** skip incomplete volumes before download and log written frames ([118c091](https://github.com/jacaudi/radar/commit/118c0912b04b669258053e3c8517832f1c9868ed))
+* **level2:** wrap a cancel during the end-of-volume check ([46c9d8a](https://github.com/jacaudi/radar/commit/46c9d8a831a3ce2c4b315e5a6b2a13cd931ffd36))
+* **radar:** log each /v1/scan request at INFO ([01c1b53](https://github.com/jacaudi/radar/commit/01c1b53979c72d2a70210005ed8259d1918283ff)), closes [#32](https://github.com/jacaudi/radar/issues/32)
+* **server:** address the final review's minor findings ([1341d5a](https://github.com/jacaudi/radar/commit/1341d5aaea0015d3228e8df7e623821457b389fa)), closes [#32](https://github.com/jacaudi/radar/issues/32)
+* **server:** record every request in one access record ([458a607](https://github.com/jacaudi/radar/commit/458a607650ec5a559f0f71e4d2b718d7abcda7d9)), closes [#32](https://github.com/jacaudi/radar/issues/32)
+* **server:** refuse the zero time as at ([2d65e9c](https://github.com/jacaudi/radar/commit/2d65e9c8dd839a851aefc5fffe71e64adb70b11f))
+
+
+### Dependencies
+
+* **renovate:** upgrading docker/dockerfile from 1.7 to 1.29 ([866b75c](https://github.com/jacaudi/radar/commit/866b75ca4f2b11ecede7c85fca4926252f165d91))
+* **renovate:** upgrading GitHub Actions ([36af408](https://github.com/jacaudi/radar/commit/36af408fe905b3e794b4e5146c9602cd04ddbd65))
+* **renovate:** upgrading go-toolchain ([797d74f](https://github.com/jacaudi/radar/commit/797d74f01f93e5353127f3d6e895664f3e98a88a))
+* **renovate:** upgrading node from v24.23.0 to v26.14.0 ([c923e55](https://github.com/jacaudi/radar/commit/c923e5508f2aca885f22686e4ea9dcc8d939ee67))
+* **renovate:** upgrading playwright from 1.63.0 to 1.65.2 ([363bbd8](https://github.com/jacaudi/radar/commit/363bbd876867f47606cc093e893869138cb46080))
+
+
+### Documentation
+
+* add the archive-stall live-edge caveat and state the at rung exactly ([33d9546](https://github.com/jacaudi/radar/commit/33d95465f70b757911f7c2b27a725d5745e90b2f))
+* correct the require 404 example ([4d1bfa5](https://github.com/jacaudi/radar/commit/4d1bfa5b8c729f238201703b149292434d5044c3))
+* describe at= as built ([414d572](https://github.com/jacaudi/radar/commit/414d572f47642916f7540efc1ad43e5d8edce3d6))
+* **design:** a scan at a given time (at=) ([3cdc266](https://github.com/jacaudi/radar/commit/3cdc2661056160ca151cb42e0201f1f701b87038))
+* **design:** at= listings hold at most 4 discovery slots ([d711dc3](https://github.com/jacaudi/radar/commit/d711dc3c2ca1cc774bcef0147b1cad7eabe58b94))
+* **design:** fold drift D1–D8 into the at= design as built ([21136d3](https://github.com/jacaudi/radar/commit/21136d33f4ba38517c9d1266b9516f75b0914663))
+* **design:** full-image scans on request (require=) ([59cbdf7](https://github.com/jacaudi/radar/commit/59cbdf78edc6f89b4404ae6b0b74930144bf4bbc))
+* **design:** one log line per /v1/scan request ([#32](https://github.com/jacaudi/radar/issues/32)) ([fa31c5e](https://github.com/jacaudi/radar/commit/fa31c5e6cd88547cdec9c03f77f2f3f81b4e07e6))
+* **design:** scan-require as built ([c95138e](https://github.com/jacaudi/radar/commit/c95138ecc9c04fb1a87e980d5c9af3e529977952))
+* document at= ([0f7f20e](https://github.com/jacaudi/radar/commit/0f7f20ee5e661d25b1ccc211a4deff0c1b4f0e9c))
+* document require=sweep|volume ([45ee539](https://github.com/jacaudi/radar/commit/45ee53988ab5425cb124fe8e040410f269602ac4))
+* document the scan access line ([41f50e1](https://github.com/jacaudi/radar/commit/41f50e1158feb6f38e99f000f6e4566d83fac8ee)), closes [#32](https://github.com/jacaudi/radar/issues/32)
+* drop the scan-require implementation plan from the tree ([d8250bf](https://github.com/jacaudi/radar/commit/d8250bf257d3a6c39ea3167ca1bcb97fce113306))
+* say exactly when rung="at" is counted ([dd6815b](https://github.com/jacaudi/radar/commit/dd6815b0bbc277b1f4d90527600dd7442034c570))
+
+
+### Miscellaneous Chores
+
+* **repo:** ignore docs/plans ([29faeee](https://github.com/jacaudi/radar/commit/29faeee789644548502c98b15e29de1aed1f0dea))
+* **viewer:** lower the viewer's dBZ floor to 10 ([#34](https://github.com/jacaudi/radar/issues/34)) ([55e1c5b](https://github.com/jacaudi/radar/commit/55e1c5bfcf4a3301894afcc5c702e8806ce777a3))
+
 ## [1.0.0](https://github.com/jacaudi/radar/compare/v0.1.0...v1.0.0) (2026-12-02)
 
 

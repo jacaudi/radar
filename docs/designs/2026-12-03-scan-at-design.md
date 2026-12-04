@@ -464,7 +464,8 @@ rejection, `envValues`.
   saw 2.8–3.0 s through an `internal/s3`-like transport, and curl 1.0–1.65 s. The
   plan's last task measures an archive-served request end to end on a cold and a
   warm process and records the result. Nothing in the design depends on the
-  number.
+  number. Measured 2026-12-04: cold 4.71 s, warm 0.11 s (ODE pod, KATX
+  at=2026-11-30T16:20:00Z).
 - Q2. Stamps that exist only as `.gz` (before 2016-06-02 at the sites checked)
   return 502 `decode_failed`. Reading them needs decoder work, tracked
   separately. The cut-over may differ by site.

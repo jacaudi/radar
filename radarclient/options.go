@@ -82,8 +82,8 @@ type GeoJSONOption interface{ applyGeoJSON(q url.Values) }
 // field is unexported, so a consumer still cannot build an option of its own.
 
 // SharedOption is an option valid for both formats: it satisfies PNGOption
-// and GeoJSONOption. WithSource, WithProduct and WithEncoding return it. The
-// zero value is a no-op.
+// and GeoJSONOption. WithSource, WithProduct, WithEncoding, WithRequire and
+// WithAt return it. The zero value is a no-op.
 type SharedOption struct{ setShared func(url.Values) }
 
 func (o SharedOption) applyPNG(q url.Values)     { applyOption(o.setShared, q) }
@@ -157,11 +157,14 @@ func WithRequire(r Require) SharedOption {
 // WithAt asks for the scan at a past time instead of the newest one: the
 // newest volume that started at or before t, and no more than 20 minutes
 // before it. When no volume started in that window the service answers 404,
-// which surfaces as ErrNoRecentScan. Unset means the newest scan.
+// which surfaces as ErrNoRecentScan; with WithRequire set, it also answers 404
+// when no volume in the window meets the requirement. Unset means the newest
+// scan.
 //
 // t is sent in UTC as RFC 3339 with whole seconds; sub-second precision is
 // dropped. The client does not check t: the service answers 400 unsupported
-// for a time in the future, which surfaces as ErrUnsupported.
+// when t is more than a minute after the service's clock, which surfaces as
+// ErrUnsupported.
 //
 // A service older than this release ignores the parameter and serves the
 // newest scan (design §4.9), so deploy the service before relying on it.

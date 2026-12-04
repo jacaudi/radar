@@ -70,7 +70,9 @@ curl -s --max-time 120 -o katx.png \
 ```
 
 Open `katx.png`: it is a radar map of the Seattle area. The interactive API
-docs are at <http://localhost:8080/docs>.
+docs are at <http://localhost:8080/docs>. Add `at=2026-11-30T16:20:00Z` for the
+scan at a past time: the newest volume that started at or before it, within 20
+minutes ([details](docs/running-the-container.md#4-exercise-it-with-curl)).
 
 ### Call It from Go
 

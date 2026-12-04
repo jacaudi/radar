@@ -87,6 +87,7 @@ docker run --rm -e CACHE_MAX_BYTES= radar:dev; echo "exit=$?"    # exit=1 (set b
 | `ADMIN_PORT` | `9090` | `/metrics` port |
 | `LOG_LEVEL` | `INFO` | `DEBUG`, `INFO`, `WARNING`, `ERROR`, `CRITICAL` |
 | `S3_BUCKET_L2` | `unidata-nexrad-level2-chunks` | Level II bucket |
+| `S3_BUCKET_L2_ARCHIVE` | `unidata-nexrad-level2` | Level II archive bucket, read only for `at=` |
 | `S3_BUCKET_L3` | `unidata-nexrad-level3` | Level III bucket |
 | `AWS_REGION` | `us-east-1` | bucket region |
 | `DISCOVERY_TTL_SECONDS` | `30` | how long a discovered latest scan is reused |
@@ -178,6 +179,42 @@ Any other value, an empty one included, is `400 unsupported` (`require must be
 sweep or volume`). When no recent scan qualifies the answer is `404
 no_recent_scan` (`no l2 scan for ATX meets require=sweep`), never a partial
 image. Level III scans are always whole, so `require` does nothing there.
+
+**A past scan.** `at` serves the newest scan whose volume started at or before
+`at`, within 20 minutes:
+
+```bash
+curl -s -o katx.png "http://localhost:8080/v1/scan/KATX?at=2026-11-30T16:20:00Z"
+```
+
+`at` is RFC 3339; encode a `+` offset as `%2B`. Anything else, an empty value
+included, is `400 unsupported` (`at must be an RFC 3339 time such as
+2026-11-30T16:20:00Z (encode + as %2B)`); more than a minute ahead of the
+service's clock is `400 unsupported` (`at is in the future`). When no volume
+started in the 20 minutes up to `at` the answer is `404 no_recent_scan` (`no l2
+scan for ATX in the 20 minutes up to 2026-11-30T16:20:00Z`); with `require` set,
+also when none in the window meets it (`… meets require=volume`). Works with
+`require` and either source.
+
+A Level II image shows one sweep, which can start minutes after its volume: the
+request above serves the 16:17:08 volume, and `scan_time` reads 16:20:46. Level
+II reaches back to 2016-06-02; older volumes exist only as `.gz` and return
+`502 decode_failed`. `data_age_seconds` counts from the object's upload, and
+for archive objects from before about August 2025 that is the date the bucket
+was copied, not the scan's.
+
+Within 30 minutes of now the answer comes from the live view and can change as
+it catches up. That view can trail S3 by `DISCOVERY_TTL_SECONDS`, by 10 minutes
+in its stale-fallback state, or for a prewarmed target by about 3 minutes at
+the defaults, so right
+after an outage an `at` near now can be 404 for a while. An aborted volume
+takes about 6 minutes to reach the archive, so an `at` inside one two or more
+volumes back gets the volume before it, or 404. `require=volume` there trusts
+the chunks' end marker. Older than 30 minutes, an `at` always resolves to the
+same scan.
+
+Deploy the service before clients send `at`: an older release ignores the
+parameter and silently serves the newest scan.
 
 **Site identifiers** are interchangeable and case-insensitive (`ATX`, `KATX`,
 `katx`).
@@ -289,6 +326,9 @@ and 2 for a usage error such as an unknown command.
 | `radar_render_queue_depth`, `_capacity`, `radar_render_workers_busy` | gauge | — |
 | `radar_cache_bytes`, `radar_cache_entries` | gauge | — |
 | `radar_labels_dropped_total` | counter | — |
+
+`rung` is `newest`, `earlier_snapshot` or `history` for the `require` ladder, and
+`at` for a past scan served under `at=`.
 
 Synchronous families appear only after something records on them, so an idle
 service exposes the gauges alone. `radar_render_duration_seconds` times the

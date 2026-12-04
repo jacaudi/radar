@@ -94,7 +94,7 @@ any case). An unknown site returns `ErrUnknownSite` with no network request.
 | `WithProduct(string)` | both | `base_reflectivity` for Level II; `N0B` or `N0Q` for Level III. An empty string is ignored. |
 | `WithEncoding(EncodingRaw or EncodingBase64)` | both | How the service wraps the answer; see below. |
 | `WithRequire(RequireSweep or RequireVolume)` | both | Serve only a full image: `RequireSweep` a 360° sweep, `RequireVolume` a complete volume. An empty string is ignored. An older service ignores the parameter and may still serve a partial. |
-| `WithAt(time.Time)` | both | Serve the newest scan whose volume started at or before the time, within 20 minutes; else `ErrNoRecentScan`. Sent in UTC, whole seconds. More than a minute ahead of the service's clock is `ErrUnsupported`. The zero time is ignored. An older service ignores the parameter and serves the newest scan. |
+| `WithAt(time.Time)` | both | Serve the newest scan whose volume started at or before the time, within 20 minutes; else `ErrNoRecentScan`, also with `WithRequire` when no volume in the window meets it. Sent in UTC, whole seconds. More than a minute ahead of the service's clock is `ErrUnsupported`. The zero time is ignored. An older service ignores the parameter and serves the newest scan. |
 | `WithWidth(int)`, `WithHeight(int)` | PNG | Pixels, 200 to 4000. Service defaults 1000 and 1100. |
 | `WithRangeKM(float64)` | PNG | Plotted range, 10 to 460 km. Service default 150. |
 | `WithCenter(lat, lon)` | PNG | Re-centres the map; both values are always sent together. |

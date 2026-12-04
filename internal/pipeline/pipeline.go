@@ -35,6 +35,9 @@ type Request struct {
 	// Require is the minimum completeness the caller demands; zero is unset
 	// (design §4.2).
 	Require scan.Require
+	// At is the time to serve the scan at, UTC, whole seconds; nil serves the
+	// newest (at= design §4.1).
+	At *time.Time
 }
 
 // Response is a served payload with the envelope that travels with it.
@@ -145,25 +148,35 @@ func (p *Pipeline) Serve(ctx context.Context, r Request) (Response, error) {
 		return Response{}, &scan.Error{Code: scan.Unsupported, Detail: fmt.Sprintf("product %q is not served by source %q", product, srcName)}
 	}
 	opts := applyView(site, r.Opts)
-
-	ref := p.publishedRef(srcName, src, site, product, format, opts, r.MinDBZ)
-	if ref == nil {
-		if ref, err = p.discover(ctx, srcName, src, site, product); err != nil {
-			return Response{}, err
-		}
-	}
-	if ref == nil {
-		return Response{}, &scan.Error{Code: scan.NoRecentScan, Detail: fmt.Sprintf("no recent %s scan for %s", srcName, site.Code)}
-	}
-
 	floor := p.cfg.GeoJSONMinDBZ
 	if r.MinDBZ != nil {
 		floor = *r.MinDBZ
+	}
+	if r.At != nil {
+		return p.serveAt(ctx, r, srcName, src, rend, site, product, format, opts, floor)
+	}
+
+	ref, err := p.newestRef(ctx, srcName, src, site, product, format, opts, r.MinDBZ)
+	if err != nil {
+		return Response{}, err
+	}
+	if ref == nil {
+		return Response{}, &scan.Error{Code: scan.NoRecentScan, Detail: fmt.Sprintf("no recent %s scan for %s", srcName, site.Code)}
 	}
 	if r.Require == "" {
 		return p.serveRef(ctx, src, rend, *ref, opts, floor, format)
 	}
 	return p.serveRequire(ctx, r, srcName, src, rend, site, product, *ref, opts, floor, format, window{})
+}
+
+// newestRef is the newest scan of the target as the service knows it: the
+// published scan when the request is one the poller renders, else discovery.
+// It is nil when the radar has nothing recent.
+func (p *Pipeline) newestRef(ctx context.Context, srcName string, src Source, site sites.Site, product, format string, opts scan.RenderOptions, minDBZ *float64) (*scan.Ref, error) {
+	if ref := p.publishedRef(srcName, src, site, product, format, opts, minDBZ); ref != nil {
+		return ref, nil
+	}
+	return p.discover(ctx, srcName, src, site, product)
 }
 
 // serveRef serves one ref under the request's own options and floor: the

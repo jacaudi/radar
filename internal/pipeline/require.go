@@ -234,8 +234,7 @@ func requireMissDetail(srcName string, site sites.Site, rq scan.Require, w windo
 	if w == (window{}) {
 		return fmt.Sprintf("no %s scan for %s meets require=%s", srcName, site.Code, rq)
 	}
-	return fmt.Sprintf("no %s scan for %s in the %d minutes up to %s meets require=%s",
-		srcName, site.Code, int(scan.StaleAfter.Minutes()), w.notAfter.UTC().Format(time.RFC3339), rq)
+	return windowMissDetail(srcName, site, w) + " meets require=" + string(rq)
 }
 
 // earlierSnapshot is rung 2's applies-when test: a full-circle snapshot is

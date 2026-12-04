@@ -923,3 +923,17 @@ func TestServeRequireWindowPicksOlderInWindow(t *testing.T) {
 		t.Errorf("history rung = %d, want 1", got)
 	}
 }
+
+func TestServeRequireWindowSkipsNewestOutside(t *testing.T) {
+	n := vol("vol-1", 1, true, when)
+	e := newStepEnv(t, []scan.Ref{n})
+	w := window{notBefore: when.Add(time.Minute), notAfter: when.Add(21 * time.Minute)}
+	_, err := e.p.serveRequire(t.Context(), reqWith(scan.RequireVolume), "l2", e.src, e.p.renderers["png"], e.site, testProduct, n, scan.DefaultRenderOptions(), e.cfg.GeoJSONMinDBZ, "png", w)
+	se := wantCode(t, err, scan.NoRecentScan)
+	if want := "no l2 scan for ATX in the 20 minutes up to 2026-09-18T14:53:07Z meets require=volume"; se.Detail != want {
+		t.Errorf("detail = %q, want %q", se.Detail, want)
+	}
+	if n := e.l2.download.Load(); n != 0 {
+		t.Errorf("%d downloads (last %q), want 0: the complete newest started before the window", n, e.l2.lastDownloaded().Identity)
+	}
+}

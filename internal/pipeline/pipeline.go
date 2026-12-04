@@ -265,7 +265,9 @@ func (p *Pipeline) renderWork(ctx context.Context, src Source, rend Renderer, re
 	md := scan.NewMetadata(d, rend.Name(), bbox, p.dataAge(ref), p.version)
 	e := cache.Entry{Payload: payload, Metadata: md, MediaType: rend.MediaType(), Spans360: d.Spans360()}
 	p.cache.Set(key, e)
-	if e.Spans360 {
+	// An archive ref is a past volume; rung 2 remembers only the live feed
+	// (design §4.5).
+	if e.Spans360 && !ref.Archive {
 		p.recordFull(ref)
 	}
 	return e, nil
@@ -401,12 +403,22 @@ func cacheKey(ref scan.Ref, format string, opts scan.RenderOptions, minDBZ float
 		ref.RequestedProduct,
 		format,
 		ref.Identity,
-		fmt.Sprintf("n%d", len(ref.Locator)),
+		locatorTag(ref),
 		fmt.Sprintf("%dx%d", opts.Width, opts.Height),
 		fmt.Sprintf("r%.1f", opts.RangeKM),
 		fmt.Sprintf("c%s,%s", coord(opts.CenterLat), coord(opts.CenterLon)),
 		fmt.Sprintf("m%.1f", minDBZ),
 	}, "|")
+}
+
+// locatorTag is the cache-key field for the locator: n<len> for a chunks or
+// Level III ref, a<len> for an archive ref, so an archive object never shares
+// a payload with a chunks snapshot of the same identity (design §4.5).
+func locatorTag(ref scan.Ref) string {
+	if ref.Archive {
+		return fmt.Sprintf("a%d", len(ref.Locator))
+	}
+	return fmt.Sprintf("n%d", len(ref.Locator))
 }
 
 // isDefaultOptions reports whether resolved options equal the render

@@ -213,7 +213,8 @@ func build(ctx context.Context, cfg config.Config, logger *slog.Logger) (servePa
 
 	clientL2 := s3.New(cfg.S3BucketL2, cfg.AWSRegion)
 	clientL3 := s3.New(cfg.S3BucketL3, cfg.AWSRegion)
-	l2, l3 := level2.New(clientL2), level3.New(clientL3)
+	l2 := level2.New(clientL2, level2.WithArchive(s3.New(cfg.S3BucketL2Archive, cfg.AWSRegion)))
+	l3 := level3.New(clientL3)
 	sources := map[string]pipeline.Source{
 		scan.SourceL2: {Products: l2.Products(), DefaultProduct: l2.DefaultProduct(), Fetcher: l2},
 		scan.SourceL3: {Products: l3.Products(), DefaultProduct: l3.DefaultProduct(), Fetcher: l3},

@@ -57,6 +57,12 @@ type fakeFetcher struct {
 	onHistory    func()
 	raysFor      func(scan.Ref) int
 	decodeErrFor func(scan.Ref) error
+
+	newestIn                 *scan.Ref
+	newestInErr              error
+	newestInCalls            atomic.Int32
+	newestInFrom, newestInTo time.Time // the window of the latest NewestIn call
+	onNewestIn               func()
 }
 
 func newFetcher(source string, products ...string) *fakeFetcher {
@@ -120,6 +126,26 @@ func (f *fakeFetcher) History(_ context.Context, site sites.Site, _ string, n in
 		out[i].Locator = slices.Clone(out[i].Locator)
 	}
 	return out, nil
+}
+
+// NewestIn records the window it was asked for and returns a copy of newestIn
+// (nil for none), whatever the window: a test sets the answer it wants.
+func (f *fakeFetcher) NewestIn(_ context.Context, site sites.Site, _ string, from, to time.Time) (*scan.Ref, error) {
+	f.newestInCalls.Add(1)
+	f.mu.Lock()
+	f.newestInFrom, f.newestInTo = from, to
+	hook, err, ref := f.onNewestIn, f.newestInErr, f.newestIn
+	f.mu.Unlock()
+	if hook != nil {
+		hook()
+	}
+	if err != nil || ref == nil {
+		return nil, err
+	}
+	out := *ref
+	out.Site = site
+	out.Locator = slices.Clone(ref.Locator)
+	return &out, nil
 }
 
 func (f *fakeFetcher) Download(_ context.Context, ref scan.Ref) ([]byte, error) {

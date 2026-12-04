@@ -167,7 +167,7 @@ func WithRequire(r Require) SharedOption {
 // ErrUnsupported.
 //
 // A service older than this release ignores the parameter and serves the
-// newest scan (design §4.9), so deploy the service before relying on it.
+// newest scan, so deploy the service before relying on it.
 //
 // The zero time.Time is a no-op, as with WithRequire: at= is never sent.
 func WithAt(t time.Time) SharedOption {

@@ -206,12 +206,13 @@ was copied, not the scan's.
 Within 30 minutes of now the answer comes from the live view and can change as
 it catches up. That view can trail S3 by `DISCOVERY_TTL_SECONDS`, by 10 minutes
 in its stale-fallback state, or for a prewarmed target by about 3 minutes at
-the defaults, so right
-after an outage an `at` near now can be 404 for a while. An aborted volume
-takes about 6 minutes to reach the archive, so an `at` inside one two or more
-volumes back gets the volume before it, or 404. `require=volume` there trusts
-the chunks' end marker. Older than 30 minutes, an `at` always resolves to the
-same scan.
+the defaults, so right after an outage an `at` near now can be 404 for a while.
+An aborted volume takes about 6 minutes to reach the archive, so an `at` inside
+one two or more volumes back gets the volume before it, or 404.
+`require=volume` there trusts the chunks' end marker. Older than 30 minutes, an
+`at` always resolves to the same scan. An archive ingest stall longer than that
+30-minute live window would make the service serve an older volume without an
+error; none has been seen (809 of 809 volumes reached the archive within 0–2 s).
 
 Deploy the service before clients send `at`: an older release ignores the
 parameter and silently serves the newest scan.
@@ -328,9 +329,9 @@ and 2 for a usage error such as an unknown command.
 | `radar_labels_dropped_total` | counter | — |
 
 `rung` is `newest`, `earlier_snapshot` or `history` for the `require` ladder, and
-`at` for a `require` request under `at=` served below the newest scan (one
-served from the newest scan counts under the ladder's rungs). An `at=` request
-without `require` is not counted.
+`at` when the `at=` resolution itself picked the scan (the previous volume or an
+archive volume); a scan the require ladder picks counts under the ladder's
+rungs. An `at=` request without `require` is not counted.
 
 Synchronous families appear only after something records on them, so an idle
 service exposes the gauges alone. `radar_render_duration_seconds` times the

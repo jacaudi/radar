@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jacaudi/radar/internal/nexrad/archive2"
 	"github.com/jacaudi/radar/internal/s3"
 	"github.com/jacaudi/radar/internal/scan"
 	"github.com/jacaudi/radar/internal/sites"
@@ -314,5 +315,38 @@ func TestDecodeArchiveRefCanceled(t *testing.T) {
 	_, err := newSource(&fakeBucket{fakeLister: newRing().finish(false)}).Decode(ctx, readFixture(t, "KATX_test.ar2v.gz"), ref)
 	if !errors.Is(err, context.Canceled) {
 		t.Errorf("err = %v, want context.Canceled", err)
+	}
+}
+
+// laterCancel is a context that reports itself cancelled from its after+1th
+// Err call on, so a test can cancel between two steps that poll it.
+type laterCancel struct {
+	context.Context
+	after int64
+	calls atomic.Int64
+}
+
+func (c *laterCancel) Err() error {
+	if c.calls.Add(1) > c.after {
+		return context.Canceled
+	}
+	return nil
+}
+
+// TestDecodeArchiveRefCanceledInEndsVolume cancels once the sweep is decoded,
+// while the end-of-volume check runs: the context error comes back, wrapped,
+// and no incomplete scan does.
+func TestDecodeArchiveRefCanceledInEndsVolume(t *testing.T) {
+	raw := readFixture(t, "KATX_test.ar2v.gz")
+	count := &laterCancel{Context: t.Context(), after: 1 << 62}
+	if _, err := archive2.DecodeLowest(count, raw); err != nil {
+		t.Fatal(err)
+	}
+	ref := testRef()
+	ref.Archive = true
+	ctx := &laterCancel{Context: t.Context(), after: count.calls.Load()}
+	got, err := newSource(&fakeBucket{fakeLister: newRing().finish(false)}).Decode(ctx, raw, ref)
+	if got != nil || !errors.Is(err, context.Canceled) || !strings.HasPrefix(err.Error(), "ends volume: ") {
+		t.Errorf("Decode = %v, %v; want nil and context.Canceled wrapped as ends volume", got, err)
 	}
 }

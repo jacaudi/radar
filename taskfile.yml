@@ -207,20 +207,23 @@ tasks:
         # 404 no_recent_scan means that radar's feed is empty right now, and a
         # FeatureCollection with no Feature means a clear sky; both move on.
         # Any other answer is a failure of the service under test, never skipped.
+        # No break or continue: Task's built-in shell does not stop at a break
+        # nested in an if, so a chosen site only turns the later probes off.
         site=""
         for s in {{.SITE}} {{.SMOKE_L3_SITES}}; do
-          code=$(curl -s --max-time 120 -o /tmp/smoke-l3.json -w '%{http_code}' \
-            "http://localhost:{{.PORT}}/v1/scan/$s?source=l3&format=geojson")
-          if [ "$code" = "200" ]; then
-            if grep -q '"type":"Feature"' /tmp/smoke-l3.json; then site=$s; break; fi
-            echo "  skip $s: newest Level III scan has no echoes"
-            continue
+          if [ -z "$site" ]; then
+            code=$(curl -s --max-time 120 -o /tmp/smoke-l3.json -w '%{http_code}' \
+              "http://localhost:{{.PORT}}/v1/scan/$s?source=l3&format=geojson")
+            if [ "$code" = "200" ] && grep -q '"type":"Feature"' /tmp/smoke-l3.json; then
+              site=$s
+            elif [ "$code" = "200" ]; then
+              echo "  skip $s: newest Level III scan has no echoes"
+            elif [ "$code" = "404" ] && grep -q '"error":"no_recent_scan"' /tmp/smoke-l3.json; then
+              echo "  skip $s: no recent Level III scan"
+            else
+              echo "  FAIL $s Level III returned $code"; cat /tmp/smoke-l3.json; exit 1
+            fi
           fi
-          if [ "$code" = "404" ] && grep -q '"error":"no_recent_scan"' /tmp/smoke-l3.json; then
-            echo "  skip $s: no recent Level III scan"
-            continue
-          fi
-          echo "  FAIL $s Level III returned $code"; cat /tmp/smoke-l3.json; exit 1
         done
         [ -n "$site" ] || { echo "  FAIL no site in {{.SITE}} {{.SMOKE_L3_SITES}} has a recent Level III scan with echoes"; exit 1; }
         echo "  ok  viewer site $site"

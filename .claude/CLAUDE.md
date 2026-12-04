@@ -102,7 +102,7 @@ task go:lint | go:fmt | go:fmt:check | go:tidy:check | go:vuln | go:sync
 
 Overridable on the command line or environment: `CONTAINER_CLI` (default
 `docker`), `BUILD_FLAGS`, `SMOKE_VIEWER` (default `true`), `PORT` (8080),
-`VIEWER_PORT` (8931), `SITE` (KSGF), `IMAGE` (`radar:dev`). Under podman:
+`VIEWER_PORT` (8931), `SITE` (KSGF), `SMOKE_L3_SITES` (`KTLX KATX KIND`), `IMAGE` (`radar:dev`). Under podman:
 `task smoke CONTAINER_CLI=podman BUILD_FLAGS="--format docker"` — podman drops
 `HEALTHCHECK` from OCI-format images. `task build:multiarch` with podman builds
 the manifest list `IMAGE`; with docker, pushing or loading a manifest list needs
@@ -201,8 +201,11 @@ In run order:
 `smoke:client`: the Go client against the same container (`task go:test-integration`
 with `RADAR_BASE_URL`/`RADAR_SITE` set inline).
 
-`smoke:viewer` (`radar frames --frames 1 --from http://localhost:PORT`, then
-`tools/viewer/smoke.mjs`): every frame loads with no page error, the first
+`smoke:viewer` first picks its site: the first of `SITE` then `SMOKE_L3_SITES`
+whose newest Level III scan the service serves (a 404 `no_recent_scan` moves on;
+any other answer fails), because one radar's Level III feed can stop for days.
+Then `radar frames --frames 1 --from http://localhost:PORT` for that site, and
+`tools/viewer/smoke.mjs`: every frame loads with no page error, the first
 frame's GeoJSON is a `FeatureCollection`, and **at least 500 pixels are
 painted** onto the map (`MIN_PAINTED_PIXELS`). That last check is the reason
 `tools/viewer` exists: everything before it passes on a response that is valid

@@ -32,6 +32,7 @@ type radial struct {
 	Radial
 
 	elevationNumber int
+	status          uint8 // radial status (ICD Table XVII-A); see endsVolumeStatus
 	hasLocation     bool
 	lat, lon        float64
 }
@@ -110,6 +111,7 @@ func parseMessage31(body []byte, b *budget) (radial, error) {
 	days := binary.BigEndian.Uint16(body[8:10])
 	r.Time = collectTime(days, ms)
 	r.Azimuth = float64(math.Float32frombits(binary.BigEndian.Uint32(body[12:16])))
+	r.status = body[21]
 	r.elevationNumber = int(body[22])
 	r.Elevation = float64(math.Float32frombits(binary.BigEndian.Uint32(body[24:28])))
 

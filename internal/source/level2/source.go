@@ -25,16 +25,37 @@ type bucket interface {
 }
 
 // Source is the Level II source: discovery, download and decode of volumes
-// from the real-time chunks bucket.
+// from the real-time chunks bucket, and of past volumes from the archive
+// bucket when one is configured.
 type Source struct {
-	b   bucket
-	now func() time.Time // the freshness guard's clock
+	b       bucket
+	archive bucket           // the archive bucket; nil when not configured
+	now     func() time.Time // the freshness guard's clock
+}
+
+// Option configures a Source.
+type Option func(*Source)
+
+// WithArchive reads past volumes from a, the Level II archive bucket. A nil a
+// leaves the archive unset.
+func WithArchive(a *s3.Client) Option {
+	return func(s *Source) {
+		if a != nil {
+			s.archive = a
+		}
+	}
 }
 
 // New returns the Level II source reading from c.
-func New(c *s3.Client) *Source { return newSource(c) }
+func New(c *s3.Client, opts ...Option) *Source { return newSource(c, opts...) }
 
-func newSource(b bucket) *Source { return &Source{b: b, now: time.Now} }
+func newSource(b bucket, opts ...Option) *Source {
+	s := &Source{b: b, now: time.Now}
+	for _, o := range opts {
+		o(s)
+	}
+	return s
+}
 
 // Name is the source's identifier in refs and metadata.
 func (*Source) Name() string { return sourceName }
@@ -71,10 +92,17 @@ func (s *Source) History(ctx context.Context, site sites.Site, product string, n
 	return History(ctx, s.b, site, n, s.now())
 }
 
-// Download fetches every chunk of ref, at most downloadWorkers at once, and
-// joins them in locator order: the chunk number is zero-padded, so key order
-// is chunk order.
+// Download fetches the volume of ref. An archive ref is one object of the
+// archive bucket. Otherwise it fetches every chunk, at most downloadWorkers at
+// once, and joins them in locator order: the chunk number is zero-padded, so
+// key order is chunk order.
 func (s *Source) Download(ctx context.Context, ref scan.Ref) ([]byte, error) {
+	if ref.Archive {
+		if s.archive == nil || len(ref.Locator) != 1 {
+			return nil, &scan.Error{Code: scan.Internal, Detail: "object download failed"}
+		}
+		return s.archive.Get(ctx, ref.Locator[0])
+	}
 	parts := make([][]byte, len(ref.Locator))
 	g, gctx := errgroup.WithContext(ctx)
 	g.SetLimit(downloadWorkers)
@@ -94,6 +122,7 @@ func (s *Source) Download(ctx context.Context, ref scan.Ref) ([]byte, error) {
 // Decode turns a downloaded volume into the sweep to render. ElevationDeg is
 // the sweep's fixed angle and ScanTime its first radial, not the volume start.
 // REF is rays×gates, NaN-padded; RHO is set when the selected sweep carries it.
+// An archive ref is complete when the file ends its volume.
 func (s *Source) Decode(ctx context.Context, raw []byte, ref scan.Ref) (*scan.DecodedScan, error) {
 	sel, err := archive2.DecodeLowest(ctx, raw)
 	if err != nil {
@@ -132,6 +161,14 @@ func (s *Source) Decode(ctx context.Context, raw []byte, ref scan.Ref) (*scan.De
 	}
 	if firstWith(rays, func(r archive2.Radial) *archive2.Moment { return r.RHO }) != nil {
 		out.RHO = flatten(rays, gates, func(r archive2.Radial) *archive2.Moment { return r.RHO })
+	}
+	if ref.Archive {
+		ok, err := archive2.EndsVolume(ctx, raw)
+		if err != nil && ctx.Err() != nil {
+			// A cancelled render must not mark the volume incomplete.
+			return nil, ctx.Err()
+		}
+		out.Complete = ok && err == nil
 	}
 	return out, nil
 }

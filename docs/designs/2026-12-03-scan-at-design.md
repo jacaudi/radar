@@ -1,11 +1,11 @@
 # A scan at a given time (`at=`)
 
-**Date:** 2026-12-03 · **Status:** approved by the owner 2026-12-04 (revision 3, after design gate pass 2), decisions D1–D2 taken by the owner 2026-12-03 · **Release:** `feat` (minor) · **Issue:** #4, section "`at=` time parameter"
+**Date:** 2026-12-03 · **Status:** approved by the owner 2026-12-04 (revision 3, after design gate pass 2), decisions D1–D2 taken by the owner 2026-12-03; as built 2026-12-04 (drift D1–D8 folded in) · **Release:** `feat` (minor) · **Issue:** #4, section "`at=` time parameter"
 
 ## 1. Intent
 
 `GET /v1/scan/{site}` can only return the newest scan (`internal/server/scan.go`,
-`pipeline.Serve` at `internal/pipeline/pipeline.go:122`). The owner wants to see
+`pipeline.Serve` at `internal/pipeline/pipeline.go:125`). The owner wants to see
 what the radar showed at a moment that has passed, such as "KATX at 8:20 AM PST
 this morning" (asked 2026-12-01 and not answerable then). The owner also wants to
 fetch a handful of past times for a short loop. The scan is rendered exactly as
@@ -76,11 +76,11 @@ All measured 2026-12-03 against the live public buckets, from the ODE pod;
 | F2 | The Level II archive bucket `unidata-nexrad-level2` keys volumes `YYYY/MM/DD/ICAO/ICAOYYYYMMDD_HHMMSS<suffix>`. The suffix is `_V06` in 2026, plus `_V06_MDM` metadata keys sharing a volume's stamp, which this design skips. A full KATX day holds 194–223 volume keys. Older days carry `.gz`, `_V03.gz`, `_V06.gz` and `_V06.001`, and one stamp can have two keys (S1, §4.4). `noaa-nexrad-level2` answers 403. | LISTs; gate: 42 day listings at 13 sites |
 | F3 | A volume with `-E` reaches the archive 0–2 s after its `-E` chunk (1,196 of 1,199). A volume without `-E` arrives about 6 min after its last chunk. | Gate, against chunk listings |
 | F4 | For a whole chunk set, the archive object is byte-identical to the chunks joined in key order: sha256 `26e88fb4829cc799…` (KATX 20261203-192157) and KMOB 20261202-164229. Decoding both gives the same sweep, with 0 of 1,319,040 gates differing. Two of 1,199 volumes differ by 24 bytes where the chunk set lacked `-S`. | Throwaway tests, deleted; gate |
-| F5 | `level2.Source.Decode` reads plain `_V06` archive files: KATX `20160601_034825` (gate), 2016-12-01, 2017-06-01 KTLX, 2018 and 2020. It fails with `decode_failed` ("could not read Level II volume") on `.gz` keys (KATX 2005, 2010–2016). On 2016-06-01 stamps are `.gz`-only until about 12:57 UTC at KATX, KTLX and KIND; from 2016-06-02 every stamp has a plain `_V06` key. | Throwaway tests; gate passes 1–2 |
+| F5 | `level2.Source.Decode` reads plain `_V06` archive files: KATX `20160601_034825` (gate), 2016-12-01, 2017-06-01 KTLX, 2018 and 2020. It fails with `decode_failed` ("could not read Level II volume") on `.gz` keys (KATX 2005, 2010–2016). At KATX on 2016-06-01 plain `_V06` keys exist from 03:09:38 UTC (190 plain, 115 `.gz` that day); every stamp has a plain key from 2016-06-02. | Throwaway tests; gate passes 1–2 |
 | F6 | The Level III bucket holds `SSS_PPP_YYYY_MM_DD_HH_MM_SS` keys for ATX N0B on 2024-12-01 and 2025-12-01. | LIST per day; gate |
 | F7 | A day-prefix LIST takes 0.25–0.48 s. One archive GET (~10 MB) takes 1.0–1.65 s with curl, and 2.8–3.0 s through a transport configured like `internal/s3`. | `curl -w`; gate |
-| F8 | A Level II `scan_time` is its sweep's start, the volume's last low cut. That can be minutes after the volume start: 19:21:57 → 19:26:47, and 16:17:08 → 16:20:46 (VCP 35 SAILS). | Throwaway decode; gate |
-| F9 | The cache key already names the resolved scan (source, site, products, identity, locator length, options, floor). It holds no request time (`cacheKey`, `pipeline.go:390`). | Code |
+| F8 | A Level II `scan_time` is its sweep's start, the volume's last low cut. That can be minutes after the volume start: 19:21:57 → 19:26:47 (VCP 35), and 16:17:08 → 16:20:46 (VCP 215). | Throwaway decode; gate |
+| F9 | The cache key already names the resolved scan (source, site, products, identity, locator length, options, floor). It holds no request time (`cacheKey`, `pipeline.go:405`). | Code |
 | F10 | The archive holds **aborted** volumes. KTLX `20261201_144212_V06` is 305 rays that do not span 360°. PGUA `20261202_090449` stops after 4 cuts and has no `-E` chunk. | Gate: 7 such objects in 42 day listings, decoded |
 
 ## 4. Behaviour
@@ -89,7 +89,7 @@ All measured 2026-12-03 against the live public buckets, from the ODE pod;
 
 `at` is an optional query parameter on `GET /v1/scan/{site}`. It is a plain
 `string` field on `scanInput` with a `doc:` tag, checked by the handler the way
-`require` is (`scanInput.require`, `internal/server/scan.go:115`):
+`require` is (`scanInput.require`, `internal/server/scan.go:116`):
 
 - absent → unset;
 - present → `time.Parse(time.RFC3339, raw)` must succeed. Otherwise, the empty
@@ -107,7 +107,8 @@ All measured 2026-12-03 against the live public buckets, from the ODE pod;
   means "a radar that has started nothing for 20 minutes is not producing data".
   Level II discovery's freshness guard uses it today as the unexported
   `staleAfter` (`level2/discover.go:20`). That constant moves to `scan`, and
-  discovery and `at` both read it. Changing it moves both, which is intended (D2).
+  discovery and `at` both read it. As built, `level2/discover.go`'s
+  `staleAfter` is removed; discovery reads `scan.StaleAfter`. Changing it moves both, which is intended (D2).
 - **`liveWindow = 30 * time.Minute`**, unexported in `internal/pipeline` beside
   `discoveryTimeout` (`discovery.go:12-23`). It is how recent an `at` must be
   before the live chunks path is consulted (§4.3). A complete volume reaches the
@@ -119,7 +120,7 @@ All measured 2026-12-03 against the live public buckets, from the ODE pod;
 ### 4.3 Resolution
 
 `Serve` validates source, format, site, product and options exactly as today.
-Then, when `r.At` is set (`at` below), with `floor = at - scan.StaleAfter`:
+The `at` resolution lives in the new file `internal/pipeline/at.go`. Then, when `r.At` is set (`at` below), with `floor = at - scan.StaleAfter`:
 
 1. **Future.** If `at` is more than 1 minute after `p.now()`, return 400
    `unsupported`, `at is in the future`. The minute absorbs client clock skew.
@@ -135,7 +136,7 @@ Then, when `r.At` is set (`at` below), with `floor = at - scan.StaleAfter`:
       is unset, which means no bound, so requests without `at` are unchanged).
       Under `at` it is `[floor, at]`. A rung whose candidate ref has `ScanTime`
       outside the window is skipped without rendering. Rung 3 passes the window
-      into its pick: `pickStepBack` (`require.go:151-160`) takes the newest
+      into its pick: `pickStepBack` (`require.go:170`) takes the newest
       complete ref **inside the window** (gate pass 2, M8). This bounds both
       sides, since rung 3 can otherwise pick a volume *newer* than `N` when `N`
       is a stale view; the pick has no ordering against the rejected ref. If the ladder ends in 404 under `at`, the detail is
@@ -172,7 +173,7 @@ Then, when `r.At` is set (`at` below), with `floor = at - scan.StaleAfter`:
    options and floor. Errors are returned as they are: an undecodable archive
    volume is 502 `decode_failed`, `require` or not. Step 5 does **not** reuse
    `tryRung`, whose skip of decode failures on incomplete refs
-   (`require.go:229`) would turn that 502 into a 404 for every archive ref
+   (`require.go:255`) would turn that 502 into a 404 for every archive ref
    (they list as `Complete false`). When `require` is set, the served entry must
    pass `Require.Passes(complete, spans360)` on its metadata and `Spans360`. If
    it fails, return 404 `no_recent_scan`, `no <source> scan for <site> in the 20
@@ -210,7 +211,7 @@ the answer is still 16:17:08, because 16:24:17 had not started. Level III at
 
 ```go
 // NewestIn returns the newest scan of site whose ScanTime lies in [from, to],
-// or nil when there is none.
+// or nil when there is none. A from after to is nil, nil, without listing.
 NewestIn(ctx context.Context, site sites.Site, product string, from, to time.Time) (*scan.Ref, error)
 ```
 
@@ -242,17 +243,21 @@ does.
   **`Complete false`** (unknown until decoded; see below).
 - `scan.Ref` gains `Archive bool`: "Locator names objects in the source's
   archive bucket". `level2.Source.Download` reads from the archive bucket when
-  it is set, and from the chunks bucket otherwise, as today.
+  it is set, and from the chunks bucket otherwise, as today. `Download` of an
+  `Archive` ref returns `internal` "object download failed" when no archive
+  bucket is configured or the locator does not hold exactly one key.
 - **Completeness from the file (F10).** `internal/nexrad/archive2` gains
-  `EndsVolume(ctx, raw []byte) (bool, error)`. It splits the LDM records as
+  `EndsVolume(ctx, raw []byte) (bool, error)` (new file `endsvolume.go`). It splits the LDM records as
   `Decode` does, decompresses only the **last** record under its own budget with the default limits,
   and reports whether any Message 31 radial in it has radial status 4, end of
   volume: byte 21 of the Message 31 header (NOAA ROC ICD 2620002AA Table
-  XVII-A; the parser reads byte 22 at `messages.go:113`), tested as
+  XVII-A; the parser reads byte 22 at `messages.go:115`), tested as
   `status & 0x7F == 4` because `0x84` is end of volume with the bad-data bit
   (Table III-C). Status is not
   parsed today. `level2.Source.Decode` sets `DecodedScan.Complete` from it for an
-  `Archive` ref; an error from it means false (fail closed). For every other ref,
+  `Archive` ref; an error from it means false (fail closed), except that when
+  the context is done `Decode` returns the context error instead, so a
+  cancelled render never caches `complete=false`. For every other ref,
   `Complete` stays `ref.Complete`, as today. The metadata's `complete` therefore
   reports the file, and `require=volume` judges the file.
 
@@ -260,9 +265,11 @@ does.
 touched, then build refs exactly as `History` does (`source.go:99-111`). Same
 bucket, no new configuration.
 
-**Fakes.** `fakeFetcher` (`internal/pipeline/pipeline_test.go:34`) and the
-server's fake (`internal/server/helpers_test.go`) gain `NewestIn` with a call
-counter and a settable result.
+**Fakes.** `fakeFetcher` (`internal/pipeline/pipeline_test.go:34`) gains
+`NewestIn` with a call counter and a settable result. The server's fake
+(`internal/server/helpers_test.go`) counts `NewestIn` calls (`newestInCalls`)
+and returns its `Latest` ref when that ref's `ScanTime` is in `[from, to]`,
+else nil; only the pipeline fake has a settable result.
 
 ### 4.5 Caching (issue #4's cache item)
 
@@ -369,7 +376,7 @@ an `at` request silently, so deploy the service before clients rely on `at`.
   answers 400, which surfaces as `ErrUnsupported`. The `PNG`/`GeoJSON` doc
   comments (`radarclient/client.go:215`) change from "most recent scan" to "most
   recent scan, or the scan at `WithAt`".
-- Server: the operation's `Summary` and `Description` (`scan.go:191-194`)
+- Server: the operation's `Summary` and `Description` (`scan.go:208`)
   mention `at`.
 - `docs/radarclient.md`: the `WithAt` row.
 - `docs/running-the-container.md` §4: a curl example
@@ -451,12 +458,14 @@ ref the chunks bucket. `Decode` of an `Archive` ref sets `Complete` from
 `at=2026-11-30T16:20:00.7Z` → `Request.At` = 16:20:00 UTC; `-08:00` → converted
 to UTC.
 
-`internal/config` and `cmd/radar`: `S3_BUCKET_L2_ARCHIVE` default, blank
-rejection, `envValues`.
+`internal/config` and `cmd/radar`: `S3_BUCKET_L2_ARCHIVE` default and
+`envValues`. Blank rejection is covered by `TestBlankGuard`, which walks every
+known key; there is no dedicated row.
 
 `radarclient`: `WithAt` sets `at` in UTC RFC 3339; the zero time sends nothing.
 
-`internal/metrics`: the `at` rung value appears.
+The `at` rung value is pinned in `internal/pipeline` (`servedRung(…, "at")`),
+not by an `internal/metrics` test: `RequireServed` takes any rung string.
 
 ## 8. Open questions
 

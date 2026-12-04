@@ -29,7 +29,7 @@ type Fetcher interface {
 	// ladder's rung 3 (design §4.4).
 	History(ctx context.Context, site sites.Site, product string, n int) ([]scan.Ref, error)
 	// NewestIn returns the newest scan of site whose ScanTime lies in [from, to],
-	// or nil when there is none.
+	// or nil when there is none. A from after to is nil, nil, without listing.
 	NewestIn(ctx context.Context, site sites.Site, product string, from, to time.Time) (*scan.Ref, error)
 }
 

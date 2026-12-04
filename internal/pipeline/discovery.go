@@ -25,6 +25,11 @@ const (
 	// upstream at once across all keys; further flights wait for a slot within
 	// their own deadline.
 	maxConcurrentDiscoveries = 8
+	// maxConcurrentAtListings bounds the at= archive listings that hold a
+	// discovery slot at once, so newest-scan discovery and the require
+	// step-back always reach the rest (maxConcurrentDiscoveries -
+	// maxConcurrentAtListings).
+	maxConcurrentAtListings = 4
 )
 
 // discKey identifies one discovery: the source name, the 3-char site code and

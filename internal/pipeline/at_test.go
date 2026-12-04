@@ -1,6 +1,7 @@
 package pipeline
 
 import (
+	"context"
 	"errors"
 	"runtime"
 	"slices"
@@ -381,6 +382,54 @@ func TestAtFlightApartFromDiscovery(t *testing.T) {
 		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("newestIn never returned")
+	}
+}
+
+// TestAtListingsLeaveDiscoverySlots: a burst of distinct at listings holds at
+// most maxConcurrentAtListings discovery slots, so newest-scan discovery still
+// runs while they are held.
+func TestAtListingsLeaveDiscoverySlots(t *testing.T) {
+	pt := newAtParts(t, atTime)
+	setNewestIn(pt.l2, archiveVol("arch", true, atTime.Add(-3*time.Minute)))
+	src, site := pt.p.sources["l2"], vol("x", 1, true, when).Site
+	release := make(chan struct{})
+	releaseAll := sync.OnceFunc(func() { close(release) })
+	var wg sync.WaitGroup
+	t.Cleanup(wg.Wait)    // cleanups run last-in first-out:
+	t.Cleanup(releaseAll) // release first, so a failed test still winds down
+	pt.l2.set(func(f *fakeFetcher) { f.onNewestIn = func() { <-release } })
+	const callers = maxConcurrentDiscoveries
+	errs := make([]error, callers)
+	for i := range callers {
+		w := atWindow(atTime.Add(-time.Duration(i) * time.Second))
+		wg.Go(func() { _, errs[i] = pt.p.newestIn(t.Context(), "l2", src, site, testProduct, w) })
+	}
+	eventually(t, "at listings to start", func() bool { return pt.l2.newestInCalls.Load() >= maxConcurrentAtListings })
+	for range 100 {
+		runtime.Gosched()
+	}
+	time.Sleep(10 * time.Millisecond)
+	if n := pt.l2.newestInCalls.Load(); n != maxConcurrentAtListings {
+		t.Errorf("NewestIn calls while held = %d, want %d", n, maxConcurrentAtListings)
+	}
+	latest := pt.l2.latest.Load()
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	if _, err := pt.p.Serve(ctx, req()); err != nil {
+		t.Errorf("Serve while at listings held = %v, want success", err)
+	}
+	if got := pt.l2.latest.Load(); got <= latest {
+		t.Errorf("Latest calls = %d, want > %d", got, latest)
+	}
+	releaseAll()
+	wg.Wait()
+	for i, err := range errs {
+		if err != nil {
+			t.Errorf("newestIn %d = %v, want nil", i, err)
+		}
+	}
+	if n := pt.l2.newestInCalls.Load(); n != callers {
+		t.Errorf("NewestIn calls = %d, want %d", n, callers)
 	}
 }
 

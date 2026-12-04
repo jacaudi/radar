@@ -3,6 +3,7 @@ package pipeline
 import (
 	"errors"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -269,12 +270,21 @@ func TestAtSingleFlight(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("NewestIn never called")
 	}
-	// Release only once every caller is in or about to join the flight.
+	// Every caller has started; give them time to reach the flight, which is
+	// still held, so each one joins it rather than starting its own.
 	for deadline := time.Now().Add(5 * time.Second); started.Load() < callers; {
 		if time.Now().After(deadline) {
 			t.Fatalf("only %d of %d callers started", started.Load(), callers)
 		}
 		runtime.Gosched()
+	}
+	for range 100 {
+		runtime.Gosched()
+	}
+	// Counted while the flight is held: a caller arriving after release may
+	// start a new flight, since nothing is memoised.
+	if n := pt.l2.newestInCalls.Load(); n != 1 {
+		t.Errorf("NewestIn calls while the flight is held = %d, want 1", n)
 	}
 	close(release)
 	wg.Wait()
@@ -283,8 +293,44 @@ func TestAtSingleFlight(t *testing.T) {
 			t.Errorf("newestIn = %+v, want arch", r)
 		}
 	}
-	if n := pt.l2.newestInCalls.Load(); n != 1 {
-		t.Errorf("NewestIn calls = %d, want 1", n)
+}
+
+func TestAtFlightKeyedByAt(t *testing.T) {
+	pt := newAtParts(t, atTime)
+	src, site := pt.p.sources["l2"], vol("x", 1, true, when).Site
+	entered, release := make(chan struct{}, 2), make(chan struct{})
+	pt.l2.set(func(f *fakeFetcher) {
+		f.newestInFor = func(_, to time.Time) *scan.Ref {
+			return archiveVol(to.Format(time.RFC3339), true, to.Add(-time.Minute))
+		}
+		f.onNewestIn = func() {
+			entered <- struct{}{}
+			<-release
+		}
+	})
+	ats := []time.Time{atTime, atTime.Add(-time.Minute)}
+	got := make([]*scan.Ref, len(ats))
+	var wg sync.WaitGroup
+	for i, at := range ats {
+		wg.Go(func() { got[i], _ = pt.p.newestIn(t.Context(), "l2", src, site, testProduct, atWindow(at)) })
+	}
+	for range ats {
+		select {
+		case <-entered:
+		case <-time.After(5 * time.Second):
+			close(release)
+			t.Fatal("two windows did not run two flights at once")
+		}
+	}
+	if n := pt.l2.newestInCalls.Load(); n != 2 {
+		t.Errorf("NewestIn calls = %d, want 2", n)
+	}
+	close(release)
+	wg.Wait()
+	for i, at := range ats {
+		if want := at.Format(time.RFC3339); got[i] == nil || got[i].Identity != want {
+			t.Errorf("newestIn at %s = %+v, want %s", want, got[i], want)
+		}
 	}
 }
 
@@ -502,4 +548,42 @@ func TestAtOutsideLiveWindowSkipsLiveCalls(t *testing.T) {
 		t.Errorf("Latest calls = %d, History calls = %d, want 0 and 0", l, h)
 	}
 	wantNewestInCalls(t, pt, 1)
+}
+
+func TestAtLiveLadderHeldToWindow(t *testing.T) {
+	pt := newParts(t)
+	archDecoy(pt, when)
+	pt.l2.set(func(f *fakeFetcher) { f.complete = false })
+	setHistory(pt, vol("v21", 3, true, when.Add(-21*time.Minute)), vol("vol-1", 1, false, when))
+	var mu sync.Mutex
+	var downloaded []string
+	pt.l2.set(func(f *fakeFetcher) {
+		f.onDownload = func() {
+			mu.Lock()
+			defer mu.Unlock()
+			downloaded = append(downloaded, pt.l2.lastDownloaded().Identity)
+		}
+	})
+	r := atReq(when.Add(5 * time.Second))
+	r.Require = scan.RequireVolume
+	wantWindowMiss(t, serveErr(t, pt, r),
+		"no l2 scan for ATX in the 20 minutes up to 2026-09-18T14:32:12Z meets require=volume")
+	mu.Lock()
+	defer mu.Unlock()
+	if slices.Contains(downloaded, "v21") {
+		t.Errorf("downloaded %v, want the volume 21 minutes before at never downloaded", downloaded)
+	}
+	wantNewestInCalls(t, pt, 0)
+}
+
+func TestAtLiveWindowEdgeIsLive(t *testing.T) {
+	pt := newParts(t)
+	pt.clock.set(when.Add(30 * time.Minute))
+	archDecoy(pt, when.Add(-time.Minute))
+	mustServe(t, pt.p, atReq(when))
+	wantServed(t, pt.l2, "vol-1")
+	if l := pt.l2.latest.Load(); l != 1 {
+		t.Errorf("Latest calls = %d, want 1", l)
+	}
+	wantNewestInCalls(t, pt, 0)
 }

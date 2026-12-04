@@ -63,6 +63,7 @@ type fakeFetcher struct {
 	newestInCalls            atomic.Int32
 	newestInFrom, newestInTo time.Time // the window of the latest NewestIn call
 	onNewestIn               func()
+	newestInFor              func(from, to time.Time) *scan.Ref // when set, the answer for each window, in place of newestIn
 }
 
 func newFetcher(source string, products ...string) *fakeFetcher {
@@ -129,12 +130,16 @@ func (f *fakeFetcher) History(_ context.Context, site sites.Site, _ string, n in
 }
 
 // NewestIn records the window it was asked for and returns a copy of newestIn
-// (nil for none), whatever the window: a test sets the answer it wants.
+// (nil for none), whatever the window: a test sets the answer it wants, or
+// sets newestInFor to answer per window.
 func (f *fakeFetcher) NewestIn(_ context.Context, site sites.Site, _ string, from, to time.Time) (*scan.Ref, error) {
 	f.newestInCalls.Add(1)
 	f.mu.Lock()
 	f.newestInFrom, f.newestInTo = from, to
 	hook, err, ref := f.onNewestIn, f.newestInErr, f.newestIn
+	if f.newestInFor != nil {
+		ref = f.newestInFor(from, to)
+	}
 	f.mu.Unlock()
 	if hook != nil {
 		hook()

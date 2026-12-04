@@ -166,7 +166,7 @@ func (s *Source) Decode(ctx context.Context, raw []byte, ref scan.Ref) (*scan.De
 		ok, err := archive2.EndsVolume(ctx, raw)
 		if err != nil && ctx.Err() != nil {
 			// A cancelled render must not mark the volume incomplete.
-			return nil, ctx.Err()
+			return nil, fmt.Errorf("ends volume: %w", ctx.Err())
 		}
 		out.Complete = ok && err == nil
 	}

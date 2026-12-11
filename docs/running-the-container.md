@@ -182,7 +182,9 @@ and footer (0.88 in) are added beneath it, and scale with `RENDER_DPI`.
 `RENDER_SHOW_COLORBAR=false` and `RENDER_SHOW_FOOTER=false` remove one each;
 with the footer off its line moves to a 0.30 in strip above the map. The image
 carries the scan time, never an age: it is cached, so read `data_age_seconds`
-in the header, recomputed on every request.
+in the header, recomputed on every request. A copy an HTTP cache replays is
+older than its `data_age_seconds`; [HTTP caching](schema/scan-http-caching.md#data-age-under-caching)
+has the whole cache contract.
 
 **A Level III GeoJSON**:
 

@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"math"
 	"net/http"
 	"slices"
@@ -188,16 +189,18 @@ func (in *scanInput) optional(name string, v float64) *float64 {
 
 // scanOutput is the raw encoding: the payload bytes under their own media
 // type, with the metadata in a header (app.py:277-281). The base64 encoding
-// uses the same shape with an application/json body. A 304 sets only Status
-// and ETag: Huma writes no empty header.
+// uses the same shape with an application/json body. A 304 leaves the
+// representation's own fields empty: Huma writes no empty header. The header
+// fields are hidden from the generated document, which would replace their
+// descriptions; registerScan declares them (scanHeaderDocs).
 type scanOutput struct {
 	Status          int
-	ContentType     string `header:"Content-Type"`
-	ContentEncoding string `header:"Content-Encoding"`
-	Metadata        string `header:"X-Radar-Metadata"`
-	ETag            string `header:"ETag"`
-	CacheControl    string `header:"Cache-Control"`
-	Vary            string `header:"Vary"`
+	ContentType     string `header:"Content-Type" hidden:"true"`
+	ContentEncoding string `header:"Content-Encoding" hidden:"true"`
+	Metadata        string `header:"X-Radar-Metadata" hidden:"true"`
+	ETag            string `header:"ETag" hidden:"true"`
+	CacheControl    string `header:"Cache-Control" hidden:"true"`
+	Vary            string `header:"Vary" hidden:"true"`
 	Body            []byte
 }
 
@@ -261,22 +264,79 @@ func (s *service) registerScan(api huma.API) {
 		Method:      http.MethodGet,
 		Path:        "/v1/scan/{site}",
 		Summary:     "A scan of a radar site: the latest, or the one at a given time",
+		Errors:      errorStatuses(),
 		Description: "Renders the site's most recent scan as a PNG image or as GeoJSON isobands. " +
 			"With at=<RFC 3339 time>, it renders the newest scan whose volume started at or before that time, within 20 minutes. " +
 			"The metadata envelope travels in the X-Radar-Metadata header; with encoding=base64 it " +
-			"is also the metadata member of a JSON body.",
+			"is also the metadata member of a JSON body.\n\n" + scanCacheDescription,
 		Responses: map[string]*huma.Response{
 			"200": {
 				Description: "The rendered scan",
-				Headers:     map[string]*huma.Param{"X-Radar-Metadata": {Description: "The metadata envelope as one line of JSON", Schema: &huma.Schema{Type: "string"}}},
+				Headers:     scanHeaderDocs(),
 				Content: map[string]*huma.MediaType{
 					"image/png":            {Schema: &huma.Schema{Type: "string", Format: "binary"}},
 					"application/geo+json": {Schema: &huma.Schema{Type: "string", Format: "binary"}},
 					"application/json":     {Schema: &huma.Schema{Type: "object", Description: "encoding=base64: {data, metadata}"}},
 				},
 			},
+			"304": {
+				Description: "Not Modified: an If-None-Match tag matches the representation this request would get. No body.",
+				Headers:     scanHeaderDocs("ETag", "Cache-Control", "Vary", "Access-Control-Allow-Origin", "Access-Control-Expose-Headers"),
+			},
 		},
 	}, s.scan)
+	// Huma builds each error response with the envelope's schema; only its
+	// words and headers are added.
+	responses := api.OpenAPI().Paths["/v1/scan/{site}"].Get.Responses
+	for _, status := range errorStatuses() {
+		if r := responses[strconv.Itoa(status)]; r != nil {
+			r.Description += ": the {error, detail} envelope, with Cache-Control: no-store and the CORS headers."
+			r.Headers = scanHeaderDocs("Access-Control-Allow-Origin", "Access-Control-Expose-Headers")
+		}
+	}
+}
+
+// errorStatuses are the HTTP statuses of the six error codes, sorted.
+func errorStatuses() []int {
+	codes := scan.ErrorCodes()
+	out := make([]int, 0, len(codes))
+	for _, c := range codes {
+		out = append(out, c.Status())
+	}
+	slices.Sort(out)
+	return slices.Compact(out)
+}
+
+// scanCacheDescription is the cache contract in the operation's
+// description; docs/schema/scan-http-caching.md has the whole of it.
+const scanCacheDescription = "Caching: a 200 carries a weak ETag and Cache-Control: max-age=30, stale-while-revalidate=60, stale-if-error=300, " +
+	"or max-age=86400, immutable for an at= scan that can no longer change. A matching If-None-Match answers 304 without rendering. " +
+	"Raw GeoJSON is gzip-compressed when Accept-Encoding allows it and carries Vary: Accept-Encoding. " +
+	"Every error carries Cache-Control: no-store. Every response lets any origin read it and its X-Radar-Metadata and ETag. " +
+	"data_age_seconds is the age when the service produced the response: a cached copy is older, so compute the age from scan_time."
+
+// scanHeaderDocs documents the named /v1/scan response header fields, or
+// every one when no name is given.
+func scanHeaderDocs(names ...string) map[string]*huma.Param {
+	docs := map[string]string{
+		"X-Radar-Metadata": "The metadata envelope as one line of JSON. Its data_age_seconds is the age when the service produced the response; a cached copy is older.",
+		"ETag": `A weak entity tag, W/"<hash>", with -gzip inside the quotes for gzip-coded GeoJSON. ` +
+			"The same scan, options, encoding, content coding and service version give the same tag; unknown query parameters do not change it.",
+		"Cache-Control": "max-age=30, stale-while-revalidate=60, stale-if-error=300; or max-age=86400, immutable for an at= scan " +
+			"resolved more than 30 minutes after at, complete, with a later volume in the archive.",
+		"Vary":                          "Accept-Encoding, on raw GeoJSON only.",
+		"Content-Encoding":              "gzip, on raw GeoJSON when Accept-Encoding allows it.",
+		"Access-Control-Allow-Origin":   "*, on every /v1/scan response.",
+		"Access-Control-Expose-Headers": "X-Radar-Metadata, ETag, on every /v1/scan response.",
+	}
+	if len(names) == 0 {
+		names = slices.Collect(maps.Keys(docs))
+	}
+	out := make(map[string]*huma.Param, len(names))
+	for _, n := range names {
+		out[n] = &huma.Param{Description: docs[n], Schema: &huma.Schema{Type: "string"}}
+	}
+	return out
 }
 
 // scan is GET /v1/scan/{site}.

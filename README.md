@@ -121,6 +121,9 @@ One `GET /v1/scan/{site}` takes this path through those components:
   Helm chart or the bjw-s app-template.
 - [Using the radarclient Go client](docs/radarclient.md) — install the
   package, create a client, fetch scans and handle errors.
+- [HTTP caching for /v1/scan](docs/schema/scan-http-caching.md) — the
+  `Cache-Control`, `ETag` and `304` contract, GeoJSON compression, CORS and
+  the canonical URL.
 
 ## Credits
 

@@ -4,12 +4,14 @@ import (
 	"bytes"
 	"cmp"
 	"compress/gzip"
+	"encoding/json"
 	"fmt"
 	"io"
 	"maps"
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -635,5 +637,88 @@ func TestNonScanResponsesHaveNoCORS(t *testing.T) {
 		if got := e.get(t, target).Header().Get("Access-Control-Allow-Origin"); got != "" {
 			t.Errorf("%s: Access-Control-Allow-Origin = %q", target, got)
 		}
+	}
+}
+
+// TestScanCacheContractInOpenAPI pins issue #51 item 6 (Zalando rule 227):
+// the OpenAPI document declares, with a description each, the caching and
+// CORS headers of the 200 and the 304, the 304 itself, no-store on errors,
+// and the policies in the operation's description.
+func TestScanCacheContractInOpenAPI(t *testing.T) {
+	type header struct {
+		Description string `json:"description"`
+	}
+	type response struct {
+		Description string            `json:"description"`
+		Headers     map[string]header `json:"headers"`
+		Content     map[string]struct {
+			Schema struct {
+				Ref string `json:"$ref"`
+			} `json:"schema"`
+		} `json:"content"`
+	}
+	var spec struct {
+		Paths map[string]map[string]struct {
+			Description string              `json:"description"`
+			Responses   map[string]response `json:"responses"`
+			Parameters  []struct {
+				Name string `json:"name"`
+				In   string `json:"in"`
+			} `json:"parameters"`
+		} `json:"paths"`
+	}
+	e := newEnv(t)
+	if err := json.Unmarshal(e.get(t, "/openapi.json").Body.Bytes(), &spec); err != nil {
+		t.Fatal(err)
+	}
+	op := spec.Paths["/v1/scan/{site}"]["get"]
+	cors := []string{"Access-Control-Allow-Origin", "Access-Control-Expose-Headers"}
+	for status, names := range map[string][]string{
+		"200": append([]string{"ETag", "Cache-Control", "Vary", "Content-Encoding", "X-Radar-Metadata"}, cors...),
+		"304": append([]string{"ETag", "Cache-Control", "Vary"}, cors...),
+	} {
+		r, ok := op.Responses[status]
+		if !ok {
+			t.Errorf("no %s response", status)
+			continue
+		}
+		for _, n := range names {
+			if h, ok := r.Headers[n]; !ok || h.Description == "" {
+				t.Errorf("%s: header %s missing or undescribed", status, n)
+			}
+		}
+	}
+	// Every status of the six error codes is declared with the envelope.
+	for _, code := range scan.ErrorCodes() {
+		status := strconv.Itoa(code.Status())
+		errResp, ok := op.Responses[status]
+		if !ok {
+			t.Errorf("no %s response for %s", status, code)
+			continue
+		}
+		if !strings.Contains(errResp.Description, "no-store") {
+			t.Errorf("%s: description %q does not say no-store", status, errResp.Description)
+		}
+		if ref := errResp.Content["application/json"].Schema.Ref; !strings.HasSuffix(ref, "/ApiError") {
+			t.Errorf("%s: schema = %q, want the ApiError envelope", status, ref)
+		}
+		for _, n := range cors {
+			if h, ok := errResp.Headers[n]; !ok || h.Description == "" {
+				t.Errorf("%s: header %s missing or undescribed", status, n)
+			}
+		}
+	}
+	for _, want := range []string{"max-age=30", "immutable", "If-None-Match", "Accept-Encoding", "data_age_seconds"} {
+		if !strings.Contains(op.Description, want) {
+			t.Errorf("operation description does not mention %s", want)
+		}
+	}
+	if !slices.ContainsFunc(op.Parameters, func(p struct {
+		Name string `json:"name"`
+		In   string `json:"in"`
+	}) bool {
+		return p.Name == "If-None-Match" && p.In == "header"
+	}) {
+		t.Error("no If-None-Match header parameter")
 	}
 }

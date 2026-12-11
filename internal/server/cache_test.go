@@ -319,3 +319,107 @@ func TestScanHeadMatchesGet(t *testing.T) {
 		})
 	}
 }
+
+const (
+	latestPolicy = "max-age=30, stale-while-revalidate=60, stale-if-error=300"
+	pinnedPolicy = "max-age=86400, immutable"
+	// atWhen pins the fake's vol-1, which started at when.
+	atWhen = "/v1/scan/ATX?at=2026-09-18T14:32:07Z"
+)
+
+// archived is an hour after vol-1, so an at= request for it takes the archive
+// leg, with vol-2 ten minutes after it: vol-1 is superseded.
+func archived(c *envCfg) { c.age = time.Hour }
+
+func superseded(e *env) { e.l2.set(func(f *fakeFetcher) { f.newer = when.Add(10 * time.Minute) }) }
+
+// TestScanCacheControl pins issue #51 item 3: a latest 200 and its 304 carry
+// the short policy; an at= 200 whose scan is complete and superseded carries
+// the pinned one; a partial scan, the newest volume and a scan the live edge
+// served carry the short policy.
+func TestScanCacheControl(t *testing.T) {
+	for _, tc := range []struct {
+		name, target, want string
+		mods               []func(*envCfg)
+		setup              func(*env)
+	}{
+		{name: "latest", target: "/v1/scan/ATX", want: latestPolicy},
+		{name: "latest geojson base64", target: "/v1/scan/ATX?format=geojson&encoding=base64", want: latestPolicy},
+		{name: "at, complete and superseded", target: atWhen, want: pinnedPolicy,
+			mods: []func(*envCfg){archived}, setup: superseded},
+		{name: "at, archive object, complete and superseded", target: atWhen, want: pinnedPolicy,
+			mods: []func(*envCfg){archived}, setup: func(e *env) {
+				superseded(e)
+				e.l2.set(func(f *fakeFetcher) { f.archive = true })
+			}},
+		{name: "at, partial", target: atWhen, want: latestPolicy,
+			mods: []func(*envCfg){archived}, setup: func(e *env) {
+				superseded(e)
+				e.l2.set(func(f *fakeFetcher) { f.incomplete = true })
+			}},
+		{name: "at, archive object decoded partial", target: atWhen, want: latestPolicy,
+			mods: []func(*envCfg){archived}, setup: func(e *env) {
+				superseded(e)
+				e.l2.set(func(f *fakeFetcher) { f.archive, f.incomplete = true, true })
+			}},
+		{name: "at, newest volume, archive leg", target: atWhen, want: latestPolicy,
+			mods: []func(*envCfg){archived}},
+		{name: "at, newest volume, live edge", target: atWhen, want: latestPolicy},
+		// Twenty minutes after vol-1, an at five minutes after it is served
+		// the volume before vol-2 by the live edge, from its chunk set: inside
+		// the live window the answer can still move (at= design §4.3).
+		{name: "at, superseded, live edge", target: "/v1/scan/ATX?at=2026-09-18T14:37:07Z", want: latestPolicy,
+			mods: []func(*envCfg){func(c *envCfg) { c.age = 20 * time.Minute }}, setup: superseded},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newEnv(t, tc.mods...)
+			if tc.setup != nil {
+				tc.setup(e)
+			}
+			rec := e.get(t, tc.target)
+			if rec.Code != http.StatusOK {
+				t.Fatalf("status = %d: %s", rec.Code, rec.Body.String())
+			}
+			if got := rec.Header().Get("Cache-Control"); got != tc.want {
+				t.Errorf("200 Cache-Control = %q, want %q", got, tc.want)
+			}
+			tag := rec.Header().Get("ETag")
+			// The 304 to a fresh service, that has nothing cached, says the same.
+			fresh := newEnv(t, tc.mods...)
+			if tc.setup != nil {
+				tc.setup(fresh)
+			}
+			nm := fresh.getWith(t, tc.target, map[string]string{"If-None-Match": tag})
+			want304(t, nm, tag)
+			if got := nm.Header().Get("Cache-Control"); got != tc.want {
+				t.Errorf("304 Cache-Control = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+// TestScanArchiveMissRendersBeforeItsVerdict pins the one 304 that renders: an
+// archive object's completeness is in the file, and the pinned policy needs
+// it, so a match on an archive scan nothing has cached is rendered first. The
+// next match is answered from the cache.
+func TestScanArchiveMissRendersBeforeItsVerdict(t *testing.T) {
+	setup := func(e *env) {
+		superseded(e)
+		e.l2.set(func(f *fakeFetcher) { f.archive = true })
+	}
+	first := newEnv(t, archived)
+	setup(first)
+	tag := etagOf(t, first, atWhen)
+	e := newEnv(t, archived)
+	setup(e)
+	for i := range 2 {
+		rec := e.getWith(t, atWhen, map[string]string{"If-None-Match": tag})
+		want304(t, rec, tag)
+		if got := rec.Header().Get("Cache-Control"); got != pinnedPolicy {
+			t.Errorf("request %d: Cache-Control = %q", i, got)
+		}
+	}
+	if n := e.png.calls.Load(); n != 1 {
+		t.Errorf("renders = %d, want 1", n)
+	}
+}

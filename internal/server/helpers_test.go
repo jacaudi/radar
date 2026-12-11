@@ -43,6 +43,9 @@ type fakeFetcher struct {
 
 	mu         sync.Mutex
 	none       bool
+	newer      time.Time // when set, a second volume vol-2 started then: Latest returns it, History lists both
+	incomplete bool      // vol-1 and its decode are not complete
+	archive    bool      // NewestIn returns archive refs
 	elevation  float64
 	vcp        int
 	scanTime   time.Time
@@ -76,35 +79,59 @@ func (f *fakeFetcher) Latest(_ context.Context, site sites.Site, product string)
 
 // latestRef is the ref Latest returns, nil for a quiet radar. f.mu is held.
 func (f *fakeFetcher) latestRef(site sites.Site, product string) *scan.Ref {
+	refs := f.refs(site, product)
+	if len(refs) == 0 {
+		return nil
+	}
+	return &refs[len(refs)-1]
+}
+
+// refs are the volumes the fake holds, oldest first: vol-1 at when, and vol-2
+// when newer is set. f.mu is held.
+func (f *fakeFetcher) refs(site sites.Site, product string) []scan.Ref {
 	if f.none {
 		return nil
 	}
-	return &scan.Ref{
+	refs := []scan.Ref{{
 		Source: f.source, Site: site, Product: product, RequestedProduct: product,
-		Identity: "vol-1", ScanTime: when, UploadedAt: when, Complete: true, Locator: []string{"k"},
+		Identity: "vol-1", ScanTime: when, UploadedAt: when, Complete: !f.incomplete, Locator: []string{"k"},
+	}}
+	if !f.newer.IsZero() {
+		refs = append(refs, scan.Ref{
+			Source: f.source, Site: site, Product: product, RequestedProduct: product,
+			Identity: "vol-2", ScanTime: f.newer, UploadedAt: f.newer, Complete: true, Locator: []string{"k2"},
+		})
 	}
+	return refs
 }
 
-// NewestIn returns the ref Latest does when its ScanTime lies in [from, to],
-// else nil. It counts the call but not as a Latest call.
+// NewestIn returns the newest volume whose ScanTime lies in [from, to], else
+// nil, Superseded when a volume after to exists. It counts the call but not as
+// a Latest call.
 func (f *fakeFetcher) NewestIn(_ context.Context, site sites.Site, product string, from, to time.Time) (*scan.Ref, error) {
 	f.newestInCalls.Add(1)
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	ref := f.latestRef(site, product)
-	if ref == nil || ref.ScanTime.Before(from) || ref.ScanTime.After(to) {
-		return nil, nil //nolint:nilnil // none in the window is a nil ref, as in the real sources
+	refs := f.refs(site, product)
+	for i := range slices.Backward(refs) {
+		if ref := refs[i]; !ref.ScanTime.Before(from) && !ref.ScanTime.After(to) {
+			if f.archive { // an archive ref's completeness is known only once decoded
+				ref.Archive, ref.Complete = true, false
+			}
+			ref.Superseded = refs[len(refs)-1].ScanTime.After(to)
+			return &ref, nil
+		}
 	}
-	return ref, nil
+	return nil, nil //nolint:nilnil // none in the window is a nil ref, as in the real sources
 }
 
-// History returns the same ref Latest does, or nothing for a quiet radar.
-func (f *fakeFetcher) History(ctx context.Context, site sites.Site, product string, _ int) ([]scan.Ref, error) {
-	ref, err := f.Latest(ctx, site, product)
-	if err != nil || ref == nil {
-		return nil, err
-	}
-	return []scan.Ref{*ref}, nil
+// History lists every volume, oldest first, or nothing for a quiet radar. It
+// counts as a Latest call.
+func (f *fakeFetcher) History(_ context.Context, site sites.Site, product string, _ int) ([]scan.Ref, error) {
+	f.latest.Add(1)
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.refs(site, product), nil
 }
 
 func (f *fakeFetcher) Download(context.Context, scan.Ref) ([]byte, error) {
@@ -116,12 +143,12 @@ func (f *fakeFetcher) Download(context.Context, scan.Ref) ([]byte, error) {
 // 50, 150 and 250 km, every gate a finite 40 dBZ.
 func (f *fakeFetcher) Decode(_ context.Context, _ []byte, ref scan.Ref) (*scan.DecodedScan, error) {
 	f.mu.Lock()
-	elevation, product, vcp, st := f.elevation, f.product, f.vcp, f.scanTime
+	elevation, product, vcp, st, complete := f.elevation, f.product, f.vcp, f.scanTime, !f.incomplete || ref.Identity != "vol-1"
 	f.mu.Unlock()
 	product = cmp.Or(product, ref.Product)
 	d := &scan.DecodedScan{
 		Site: ref.Site, Source: f.source, Product: product, RequestedProduct: ref.RequestedProduct,
-		ScanTime: st, UploadedAt: ref.UploadedAt, ElevationDeg: elevation, VCP: vcp, Complete: true,
+		ScanTime: st, UploadedAt: ref.UploadedAt, ElevationDeg: elevation, VCP: vcp, Complete: complete,
 		RadarLat: ref.Site.Lat, RadarLon: ref.Site.Lon,
 		FirstGateM: 50000, GateSpacingM: 100000, NGates: 3,
 		Azimuth: []float64{0}, Elevation: []float64{elevation},

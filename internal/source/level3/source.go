@@ -105,7 +105,7 @@ func (s *Source) History(ctx context.Context, site sites.Site, product string, n
 
 // NewestIn returns the newest product of site whose key time lies in
 // [from, to], or nil when there is none. It lists each UTC day of the window,
-// oldest first.
+// oldest first; the ref is Superseded when a listed product is after to.
 func (s *Source) NewestIn(ctx context.Context, site sites.Site, product string, from, to time.Time) (*scan.Ref, error) {
 	if err := checkProduct(product); err != nil {
 		return nil, err
@@ -116,6 +116,7 @@ func (s *Source) NewestIn(ctx context.Context, site sites.Site, product string, 
 	var (
 		best  *s3.Object
 		bestT time.Time
+		later bool // the listing holds a product after to
 	)
 	last := to.UTC().Truncate(24 * time.Hour)
 	for day := from.UTC().Truncate(24 * time.Hour); !day.After(last); day = day.AddDate(0, 0, 1) {
@@ -125,6 +126,7 @@ func (s *Source) NewestIn(ctx context.Context, site sites.Site, product string, 
 		}
 		for _, o := range objs {
 			t := scanTimeFromKey(o.Key, o.LastModified)
+			later = later || t.After(to)
 			if t.Before(from) || t.After(to) {
 				continue
 			}
@@ -137,6 +139,7 @@ func (s *Source) NewestIn(ctx context.Context, site sites.Site, product string, 
 		return nil, nil //nolint:nilnil // nil means no product in the window
 	}
 	ref := refFor(site, product, *best)
+	ref.Superseded = later
 	return &ref, nil
 }
 

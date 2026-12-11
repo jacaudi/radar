@@ -8,6 +8,7 @@ import (
 	"io"
 	"mime"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -48,8 +49,9 @@ func newFramesCmd(lookup func(string) (string, bool)) *cobra.Command {
 		Long: `Build the viewer's frame set: N consecutive scans as GeoJSON plus a frames.json manifest.
 
 Without --from the scans are downloaded and rendered in process, as the radar
-service renders them. With --from one frame is fetched over HTTP from a running
-service, which exercises the wire contract.`,
+service renders them. With --from the newest Level III frame is fetched over
+HTTP from a running service by its pinned URL (at=<scan_time>), which
+exercises the wire contract.`,
 		Example: `  radar frames --site KSGF --frames 20
   radar frames --site KSGF --frames 1 --from http://localhost:8080`,
 		Args: noArgs,
@@ -170,44 +172,26 @@ func prepareOut(dir string) error {
 
 // fromService fetches one frame the way any client would, so a broken route,
 // envelope or media type fails the smoke test, and writes f00.geojson and
-// frames.json to out.
-func fromService(ctx context.Context, client *http.Client, baseURL string, site sites.Site, out string, w io.Writer) (err error) {
+// frames.json to out. A HEAD of the latest scan names the frame, which is
+// then fetched by its canonical pinned URL: at=<scan_time>, the parameters
+// sorted as url.Values.Encode sorts them (issue #51).
+func fromService(ctx context.Context, client *http.Client, baseURL string, site sites.Site, out string, w io.Writer) error {
 	if err := prepareOut(out); err != nil {
 		return err
 	}
-	url := strings.TrimRight(baseURL, "/") + "/v1/scan/" + site.ICAO + "?source=l3&format=geojson"
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, http.NoBody)
+	base := strings.TrimRight(baseURL, "/") + "/v1/scan/" + site.ICAO
+	q := url.Values{"source": {"l3"}, "format": {"geojson"}}
+	latest, _, err := fetchFrame(ctx, client, http.MethodHead, base+"?"+q.Encode())
 	if err != nil {
-		return fmt.Errorf("build request: %w", err)
+		return err
 	}
-	resp, err := client.Do(req)
+	if latest.ScanTime == "" {
+		return errors.New("the latest scan's X-Radar-Metadata has no scan_time")
+	}
+	q.Set("at", latest.ScanTime)
+	header, body, err := fetchFrame(ctx, client, http.MethodGet, base+"?"+q.Encode())
 	if err != nil {
-		return fmt.Errorf("get %s: %w", url, err)
-	}
-	defer func() {
-		if cerr := resp.Body.Close(); cerr != nil && err == nil {
-			err = fmt.Errorf("close body: %w", cerr)
-		}
-	}()
-	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("%s returned %d", url, resp.StatusCode)
-	}
-	// A malformed media type parses to "", which fails the comparison below.
-	mt, _, _ := mime.ParseMediaType(resp.Header.Get("Content-Type")) //nolint:errcheck // see above
-	if mt != geoMediaType {
-		return fmt.Errorf("expected %s, got %q", geoMediaType, resp.Header.Get("Content-Type"))
-	}
-	var header struct {
-		ScanTime string    `json:"scan_time"`
-		BBox     []float64 `json:"bbox"`
-		Complete bool      `json:"complete"`
-	}
-	if err := json.Unmarshal([]byte(resp.Header.Get("X-Radar-Metadata")), &header); err != nil {
-		return fmt.Errorf("X-Radar-Metadata: %w", err)
-	}
-	body, err := io.ReadAll(resp.Body)
-	if err != nil {
-		return fmt.Errorf("read body: %w", err)
+		return err
 	}
 	const name = "f00.geojson"
 	if err := os.WriteFile(filepath.Join(out, name), body, fileMode); err != nil {
@@ -217,6 +201,47 @@ func fromService(ctx context.Context, client *http.Client, baseURL string, site 
 		return fmt.Errorf("write log: %w", err)
 	}
 	return writeManifest(out, site, []frame{{File: name, Time: header.ScanTime, BBox: header.BBox, Complete: header.Complete}}, w)
+}
+
+// frameHeader is the part of X-Radar-Metadata a frame keeps.
+type frameHeader struct {
+	ScanTime string    `json:"scan_time"`
+	BBox     []float64 `json:"bbox"`
+	Complete bool      `json:"complete"`
+}
+
+// fetchFrame sends one request, requires a 200 with GeoJSON, and returns its
+// X-Radar-Metadata and body.
+func fetchFrame(ctx context.Context, client *http.Client, method, target string) (header frameHeader, body []byte, err error) {
+	req, err := http.NewRequestWithContext(ctx, method, target, http.NoBody)
+	if err != nil {
+		return header, nil, fmt.Errorf("build request: %w", err)
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return header, nil, fmt.Errorf("%s %s: %w", method, target, err)
+	}
+	defer func() {
+		if cerr := resp.Body.Close(); cerr != nil && err == nil {
+			err = fmt.Errorf("close body: %w", cerr)
+		}
+	}()
+	if resp.StatusCode != http.StatusOK {
+		return header, nil, fmt.Errorf("%s %s returned %d", method, target, resp.StatusCode)
+	}
+	// A malformed media type parses to "", which fails the comparison below.
+	mt, _, _ := mime.ParseMediaType(resp.Header.Get("Content-Type")) //nolint:errcheck // see above
+	if mt != geoMediaType {
+		return header, nil, fmt.Errorf("expected %s, got %q", geoMediaType, resp.Header.Get("Content-Type"))
+	}
+	if err := json.Unmarshal([]byte(resp.Header.Get("X-Radar-Metadata")), &header); err != nil {
+		return header, nil, fmt.Errorf("X-Radar-Metadata: %w", err)
+	}
+	body, err = io.ReadAll(resp.Body)
+	if err != nil {
+		return header, nil, fmt.Errorf("read body: %w", err)
+	}
+	return header, body, nil
 }
 
 // rendered is one volume's GeoJSON held in memory until the survivors are known.

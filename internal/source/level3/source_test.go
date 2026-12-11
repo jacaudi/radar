@@ -441,6 +441,26 @@ func TestNewestInPicksNewestAtOrBefore(t *testing.T) {
 	}
 }
 
+// TestNewestInSuperseded pins issue #51: a ref is Superseded when the
+// listing it came from holds a later product of the site.
+func TestNewestInSuperseded(t *testing.T) {
+	s, b := newTestSource()
+	b.put("TLX_N0B_2026_11_30_16_17_08", []byte("x"))
+	b.put("TLX_N0B_2026_11_30_16_24_17", []byte("x"))
+	for _, tc := range []struct {
+		to   time.Time
+		want bool
+	}{
+		{nov30(16, 20, 0), true},
+		{nov30(16, 24, 17), false},
+	} {
+		ref, err := s.NewestIn(t.Context(), tlx, "N0B", nov30(16, 0, 0), tc.to)
+		if err != nil || ref == nil || ref.Superseded != tc.want {
+			t.Errorf("to %v: ref = %+v, %v, want Superseded %v", tc.to, ref, err, tc.want)
+		}
+	}
+}
+
 func TestNewestInBoundsInclusive(t *testing.T) {
 	const k = "TLX_N0B_2026_11_30_16_17_08"
 	for _, tc := range []struct {

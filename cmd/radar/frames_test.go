@@ -56,10 +56,13 @@ func readManifest(t *testing.T, dir string) manifestFile {
 	return m
 }
 
+// TestFramesFromHTTP pins issue #51 item 3: the frame is fetched by its
+// canonical pinned URL, at=<scan_time> with the parameters sorted as
+// url.Values.Encode sorts them, after a HEAD of the latest scan names it.
 func TestFramesFromHTTP(t *testing.T) {
-	var gotPath, gotQuery string
+	var got []string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		gotPath, gotQuery = r.URL.Path, r.URL.RawQuery
+		got = append(got, r.Method+" "+r.URL.Path+"?"+r.URL.RawQuery)
 		w.Header().Set("Content-Type", "application/geo+json")
 		w.Header().Set("X-Radar-Metadata", `{"scan_time":"2026-11-29T12:00:00Z","bbox":[-95.5,36.1,-93.1,38.0],"complete":true}`)
 		_, _ = w.Write([]byte(geoBody))
@@ -74,8 +77,12 @@ func TestFramesFromHTTP(t *testing.T) {
 	if err := fromService(t.Context(), srv.Client(), srv.URL+"/", ksgf(t), out, new(bytes.Buffer)); err != nil {
 		t.Fatal(err)
 	}
-	if gotPath != "/v1/scan/KSGF" || gotQuery != "source=l3&format=geojson" {
-		t.Fatalf("requested %s?%s", gotPath, gotQuery)
+	want := []string{
+		"HEAD /v1/scan/KSGF?format=geojson&source=l3",
+		"GET /v1/scan/KSGF?at=2026-11-29T12%3A00%3A00Z&format=geojson&source=l3",
+	}
+	if !slices.Equal(got, want) {
+		t.Fatalf("requests %q, want %q", got, want)
 	}
 	body, err := os.ReadFile(filepath.Join(out, "f00.geojson"))
 	if err != nil || string(body) != geoBody {

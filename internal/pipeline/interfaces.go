@@ -30,6 +30,7 @@ type Fetcher interface {
 	History(ctx context.Context, site sites.Site, product string, n int) ([]scan.Ref, error)
 	// NewestIn returns the newest scan of site whose ScanTime lies in [from, to],
 	// or nil when there is none. A from after to is nil, nil, without listing.
+	// The ref is Superseded when the listing held a later scan of the site.
 	NewestIn(ctx context.Context, site sites.Site, product string, from, to time.Time) (*scan.Ref, error)
 }
 

@@ -29,7 +29,7 @@ type archiveVolume struct {
 
 // NewestIn returns the newest archived volume of site whose start lies in
 // [from, to], or nil when there is none. It lists each UTC day of the window,
-// oldest first.
+// oldest first; the ref is Superseded when a listed volume started after to.
 func (s *Source) NewestIn(ctx context.Context, site sites.Site, product string, from, to time.Time) (*scan.Ref, error) {
 	if err := checkProduct(product); err != nil {
 		return nil, err
@@ -40,7 +40,10 @@ func (s *Source) NewestIn(ctx context.Context, site sites.Site, product string, 
 	if from.After(to) {
 		return nil, nil //nolint:nilnil // nil means no volume in the window
 	}
-	var best *archiveVolume
+	var (
+		best  *archiveVolume
+		later bool // the listing holds a volume after to
+	)
 	last := to.UTC().Truncate(24 * time.Hour)
 	for day := from.UTC().Truncate(24 * time.Hour); !day.After(last); day = day.AddDate(0, 0, 1) {
 		objs, _, err := s.archive.List(ctx, day.Format(archiveDayLayout)+site.ICAO+"/", "")
@@ -48,6 +51,7 @@ func (s *Source) NewestIn(ctx context.Context, site sites.Site, product string, 
 			return nil, err
 		}
 		for _, v := range archiveVolumes(objs, site.ICAO) {
+			later = later || v.t.After(to)
 			if v.t.Before(from) || v.t.After(to) {
 				continue
 			}
@@ -69,6 +73,7 @@ func (s *Source) NewestIn(ctx context.Context, site sites.Site, product string, 
 		UploadedAt:       best.obj.LastModified,
 		Locator:          []string{best.obj.Key},
 		Archive:          true,
+		Superseded:       later,
 	}, nil
 }
 

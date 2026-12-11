@@ -34,6 +34,9 @@ type Ref struct {
 	Fallback         string
 	// Archive: Locator names objects in the source's archive bucket.
 	Archive bool
+	// Superseded: the listing this ref came from held a later volume of the
+	// site. Only NewestIn sets it (issue #51).
+	Superseded bool
 }
 
 // DecodedScan is one sweep plus the metadata the response envelope needs.

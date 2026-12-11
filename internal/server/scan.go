@@ -184,11 +184,34 @@ func (in *scanInput) optional(name string, v float64) *float64 {
 // uses the same shape with an application/json body. A 304 sets only Status
 // and ETag: Huma writes no empty header.
 type scanOutput struct {
-	Status      int
-	ContentType string `header:"Content-Type"`
-	Metadata    string `header:"X-Radar-Metadata"`
-	ETag        string `header:"ETag"`
-	Body        []byte
+	Status       int
+	ContentType  string `header:"Content-Type"`
+	Metadata     string `header:"X-Radar-Metadata"`
+	ETag         string `header:"ETag"`
+	CacheControl string `header:"Cache-Control"`
+	Body         []byte
+}
+
+const (
+	// cacheLatest is a 200 or 304 that can change: max-age matches the 30 s
+	// DISCOVERY_TTL default, the service's own look for a newer scan; a cache
+	// may serve it stale while it revalidates, and while the service fails
+	// (RFC 5861). No s-maxage, which forbids serving stale (RFC 9111
+	// §5.2.2.10), and no public, needless without Authorization (RFC 9111 §3).
+	cacheLatest = "max-age=30, stale-while-revalidate=60, stale-if-error=300"
+	// cachePinned is an at= scan that can no longer change
+	// (pipeline.Response.Final): a day, so a release that redraws it is seen
+	// the next day, and immutable, so a browser does not revalidate it
+	// (RFC 8246).
+	cachePinned = "max-age=86400, immutable"
+)
+
+// cachePolicy is the Cache-Control of a 200 or 304 for res.
+func cachePolicy(res pipeline.Response) string {
+	if res.Final {
+		return cachePinned
+	}
+	return cacheLatest
 }
 
 // base64Body is the base64 encoding's JSON body; the members keep this order
@@ -293,11 +316,13 @@ func (s *service) scan(ctx context.Context, in *scanInput) (*scanOutput, error) 
 	if err != nil {
 		return nil, s.fail(ctx, source, format, err)
 	}
+	// A match the pipeline could not judge before rendering (an uncached
+	// archive object) is judged here.
 	tag := entityTag(res.Validator, enc)
-	if res.NotModified {
+	if res.NotModified || noneMatch(in.ifNoneMatch, tag) {
 		s.m.Request(source, format, "ok")                       //nolint:contextcheck // metrics.Instruments records under its own background context
 		s.m.RenderDuration(source, format, time.Since(started)) //nolint:contextcheck // as above
-		return &scanOutput{Status: http.StatusNotModified, ETag: tag}, nil
+		return &scanOutput{Status: http.StatusNotModified, ETag: tag, CacheControl: cachePolicy(res)}, nil
 	}
 
 	// The header and the body are built before the request is counted ok: a
@@ -306,7 +331,7 @@ func (s *service) scan(ctx context.Context, in *scanInput) (*scanOutput, error) 
 	if err != nil {
 		return nil, s.fail(ctx, source, format, err)
 	}
-	out := &scanOutput{Status: http.StatusOK, ContentType: res.MediaType, Metadata: header, ETag: tag, Body: res.Payload}
+	out := &scanOutput{Status: http.StatusOK, ContentType: res.MediaType, Metadata: header, ETag: tag, CacheControl: cachePolicy(res), Body: res.Payload}
 	if enc == encodingBase64 {
 		body, err := json.Marshal(base64Body{Data: base64.StdEncoding.EncodeToString(res.Payload), Metadata: res.Metadata})
 		if err != nil {

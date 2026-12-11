@@ -121,6 +121,26 @@ func TestNewestInPicksNewestAtOrBefore(t *testing.T) {
 	}
 }
 
+// TestNewestInSuperseded pins issue #51: a ref is Superseded when the
+// listing it came from holds a later volume of the site, which only a stamp
+// after to can be. _MDM metadata keys are not volumes.
+func TestNewestInSuperseded(t *testing.T) {
+	for _, tc := range []struct {
+		keys []string
+		to   string
+		want bool
+	}{
+		{dayKeys, "2026-11-30T16:20:00Z", true},
+		{dayKeys, "2026-11-30T16:24:17Z", false},
+		{[]string{"2026/11/30/KATX/KATX20261130_161708_V06", "2026/11/30/KATX/KATX20261130_162417_V06_MDM"}, "2026-11-30T16:20:00Z", false},
+	} {
+		ref := newestInKeys(t, tc.keys, at("2026-11-30T16:00:00Z"), at(tc.to))
+		if ref == nil || ref.Superseded != tc.want {
+			t.Errorf("to %s, keys %v: ref = %+v, want Superseded %v", tc.to, tc.keys, ref, tc.want)
+		}
+	}
+}
+
 func TestNewestInBoundsInclusive(t *testing.T) {
 	const (
 		k0959 = "2026/11/30/KATX/KATX20261130_160959_V06"

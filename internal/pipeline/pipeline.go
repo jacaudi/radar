@@ -61,9 +61,14 @@ type Response struct {
 	// that met the request's require. It leaves out data_age_seconds and
 	// anything the request did not resolve, such as unknown query parameters.
 	Validator string
-	// NotModified is set when Request.Fresh answered true. Payload and
-	// Metadata are then empty: nothing was looked up or rendered.
+	// NotModified is set when Request.Fresh answered true. Payload is then
+	// nil, and Metadata is set only when the payload was cached: nothing was
+	// rendered.
 	NotModified bool
+	// Final is set when the served scan can no longer change: an at= scan
+	// resolved past the live window, complete, with a newer volume known
+	// (see final). The HTTP layer marks it immutable (issue #51).
+	Final bool
 }
 
 // Option configures New.
@@ -203,10 +208,18 @@ func (p *Pipeline) newestRef(ctx context.Context, srcName string, src Source, si
 func (p *Pipeline) serveRef(ctx context.Context, r Request, src Source, rend Renderer, ref scan.Ref, opts scan.RenderOptions, floor float64, format string) (Response, error) {
 	key := cacheKey(ref, format, opts, floor)
 	v := p.validator(key, r.Require)
-	if r.Fresh != nil && r.Fresh(v) {
-		return Response{Validator: v, MediaType: rend.MediaType(), NotModified: true}, nil
+	e, hit := p.cache.Get(key)
+	// An archive object's completeness is in the file (at= design §4.4), and
+	// final needs it, so an uncached archive ref is rendered before Fresh is
+	// asked; the caller compares its validator afterwards.
+	if r.Fresh != nil && (hit || !ref.Archive) && r.Fresh(v) {
+		resp := Response{Validator: v, MediaType: rend.MediaType(), NotModified: true}
+		if hit {
+			resp.Metadata, resp.Spans360 = e.Metadata, e.Spans360
+		}
+		return resp, nil
 	}
-	if e, hit := p.cache.Get(key); hit {
+	if hit {
 		resp := p.hitResponse(e, rend, ref)
 		resp.Validator = v
 		return resp, nil

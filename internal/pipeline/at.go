@@ -53,7 +53,33 @@ func (p *Pipeline) serveAt(ctx context.Context, r Request, srcName string, src S
 	if cand == nil || !w.contains(cand.ScanTime) {
 		return Response{}, &scan.Error{Code: scan.NoRecentScan, Detail: windowMissDetail(srcName, site, w)}
 	}
-	return p.serveCandidate(ctx, r, srcName, src, rend, site, *cand, opts, minDBZ, format, at)
+	resp, err := p.serveCandidate(ctx, r, srcName, src, rend, site, *cand, opts, minDBZ, format, at)
+	if err != nil {
+		return Response{}, err
+	}
+	resp.Final = final(p.now(), at, *cand, resp)
+	return resp, nil
+}
+
+// final reports whether the archive leg's answer can no longer change
+// (issue #51, Response.Final): at is past the live window, the served scan
+// is complete, and the listing it came from held a later volume. Past the
+// live window a past at always resolves to the same scan; inside it the
+// answer can still move as discovery and the History listing catch up, and
+// a chunk-set render gives way to the archive object's (at= design §4.3,
+// F4). Supersession comes from the listing, never a live call, which the
+// archive leg does not make (at= design §7, test 4); a later volume on the
+// next UTC day is not listed, and the answer is then not final.
+func final(now, at time.Time, cand scan.Ref, resp Response) bool {
+	if now.Sub(at) <= liveWindow || !cand.Superseded {
+		return false
+	}
+	// A listed ref's completeness is the decoded one, except an archive
+	// object's, which only the file tells (at= design §4.4).
+	if cand.Archive {
+		return resp.Metadata.Complete
+	}
+	return cand.Complete
 }
 
 // serveLive is the live edge (at= design §4.3 step 2): the newest ref N, got

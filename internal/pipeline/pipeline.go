@@ -217,10 +217,12 @@ func (p *Pipeline) serveRef(ctx context.Context, r Request, src Source, rend Ren
 	// may step back through History instead. Accepted: that costs a listing,
 	// never a wrong answer.
 	if r.Fresh != nil && (hit || !ref.Archive) && r.Fresh(v) {
-		resp := Response{Validator: v, MediaType: rend.MediaType(), NotModified: true}
+		resp := Response{MediaType: rend.MediaType()}
 		if hit {
-			resp.Metadata, resp.Spans360 = e.Metadata, e.Spans360
+			resp = p.hitResponse(e, rend, ref)
+			resp.Payload = nil
 		}
+		resp.Validator, resp.NotModified = v, true
 		return resp, nil
 	}
 	if hit {

@@ -57,7 +57,7 @@ type scanInput struct {
 	At        string  `query:"at" doc:"Serve the newest scan whose volume started at or before this RFC 3339 time (within 20 minutes), e.g. 2026-11-30T16:20:00Z; encode + as %2B. Any other value, the empty value included, returns 400."`
 	// IfNoneMatch is here for the OpenAPI document; Resolve reads every field
 	// line of it into ifNoneMatch.
-	IfNoneMatch string `header:"If-None-Match" doc:"Entity tags from earlier responses; a match (weak comparison, * included) answers 304 Not Modified without rendering"`
+	IfNoneMatch string `header:"If-None-Match" doc:"Entity tags from earlier responses (weak comparison). A listed tag that matches answers 304 Not Modified without rendering; * answers 304 only when the request would get a 200."`
 
 	// present is the set of query keys the caller sent; see Resolve.
 	present map[string]bool
@@ -311,7 +311,8 @@ func errorStatuses() []int {
 // scanCacheDescription is the cache contract in the operation's
 // description; docs/schema/scan-http-caching.md has the whole of it.
 const scanCacheDescription = "Caching: a 200 carries a weak ETag and Cache-Control: max-age=30, stale-while-revalidate=60, stale-if-error=300, " +
-	"or max-age=86400, immutable for an at= scan that can no longer change. A matching If-None-Match answers 304 without rendering. " +
+	"or max-age=86400, immutable for an at= scan that can no longer change. An If-None-Match tag that matches answers 304 without rendering; " +
+	"* answers 304 only when the request would get a 200. " +
 	"Raw GeoJSON is gzip-compressed when Accept-Encoding allows it and carries Vary: Accept-Encoding. " +
 	"Every error carries Cache-Control: no-store. Every response lets any origin read it and its X-Radar-Metadata and ETag. " +
 	"data_age_seconds is the age when the service produced the response: a cached copy is older, so compute the age from scan_time."

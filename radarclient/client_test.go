@@ -498,6 +498,39 @@ func TestUserAgent_SentOnlyWhenNonEmpty(t *testing.T) {
 	}
 }
 
+// TestNoConditionalHeaders pins issue #51: the service answers 304 to a
+// matching If-None-Match, and the client reports any non-2xx as an error, so
+// it must send no conditional header.
+func TestNoConditionalHeaders(t *testing.T) {
+	var mu sync.Mutex
+	var seen []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		for _, h := range []string{"If-None-Match", "If-Modified-Since", "If-Match", "If-Unmodified-Since", "If-Range"} {
+			if v := r.Header.Get(h); v != "" {
+				seen = append(seen, h+": "+v)
+			}
+		}
+		mu.Unlock()
+		w.Header().Set("X-Radar-Metadata", testEnvelope)
+		w.Header().Set("ETag", `W/"abc"`)
+		w.Header().Set("Content-Type", "image/png")
+		_, _ = w.Write(testPayload)
+	}))
+	defer srv.Close()
+	c := newTestClient(t, srv.URL)
+	for range 2 {
+		if _, err := c.PNG(t.Context(), "TLX"); err != nil {
+			t.Fatalf("PNG: %v", err)
+		}
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(seen) > 0 {
+		t.Errorf("the client sent conditional headers: %v", seen)
+	}
+}
+
 func TestTransportError_DoesNotLeakTheRequestURL(t *testing.T) {
 	// *url.Error embeds the full scheme://host/path?query. This must go, per
 	// design §5.3 and Global Constraint 10.

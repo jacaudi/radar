@@ -74,7 +74,7 @@ func (p *Pipeline) serveLive(ctx context.Context, r Request, srcName string, src
 		case !w.contains(n.ScanTime):
 			err = &scan.Error{Code: scan.NoRecentScan, Detail: windowMissDetail(srcName, site, w)}
 		case r.Require == "":
-			resp, err = p.serveRef(ctx, src, rend, *n, opts, minDBZ, format)
+			resp, err = p.serveRef(ctx, r, src, rend, *n, opts, minDBZ, format)
 		default:
 			resp, err = p.serveRequire(ctx, r, srcName, src, rend, site, product, *n, opts, minDBZ, format, w)
 		}
@@ -111,14 +111,16 @@ func previousIn(refs []scan.Ref, newest scan.Ref, w window) *scan.Ref {
 // skip of decode failures on incomplete refs would turn an undecodable archive
 // volume's 502 into a 404. There is no ladder below a historical candidate.
 func (p *Pipeline) serveCandidate(ctx context.Context, r Request, srcName string, src Source, rend Renderer, site sites.Site, ref scan.Ref, opts scan.RenderOptions, minDBZ float64, format string, at time.Time) (Response, error) {
-	resp, err := p.serveRef(ctx, src, rend, ref, opts, minDBZ, format)
+	resp, err := p.serveRef(ctx, r, src, rend, ref, opts, minDBZ, format)
 	if err != nil {
 		return Response{}, err
 	}
 	if r.Require == "" {
 		return resp, nil
 	}
-	if !r.Require.Passes(resp.Metadata.Complete, resp.Spans360) {
+	// A NotModified answer met require when it was first served: its
+	// validator names the require (see Response.Validator).
+	if !resp.NotModified && !r.Require.Passes(resp.Metadata.Complete, resp.Spans360) {
 		return Response{}, &scan.Error{Code: scan.NoRecentScan, Detail: requireMissDetail(srcName, site, r.Require, atWindow(at))}
 	}
 	p.m.RequireServed(srcName, string(r.Require), "at") //nolint:contextcheck // the instruments record under their own background context

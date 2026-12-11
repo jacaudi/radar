@@ -15,11 +15,14 @@ vars:
   PORT: '{{.PORT | default "8080"}}'
   VIEWER_PORT: '{{.VIEWER_PORT | default "8931"}}'
   SITE: '{{.SITE | default "KSGF"}}'
-  # Sites the viewer leg tries after SITE, in order, spread across regions. The
-  # leg needs a Level III frame with echoes to draw; one radar's feed can stop
-  # for days (SGF had none from 2026-12-02 18:41 UTC) and one sky can be clear
-  # (KTLX at 08:11 UTC on 2026-12-04), so it must not depend on a single site.
-  SMOKE_L3_SITES: '{{.SMOKE_L3_SITES | default "KATX KIND KHGX KFWS KMOB KLOT KMPX KAMX KTLX KRTX"}}'
+  # Sites the wire and viewer legs try after SITE, in order, spread across
+  # regions. One radar's feed can stop for days (SGF had no Level II or III
+  # from 2026-12-02 18:41 UTC) and one sky can be clear (KTLX at 08:11 UTC on
+  # 2026-12-04, which only the viewer leg cares about), so no leg may depend
+  # on a single site.
+  SMOKE_SITES: '{{.SMOKE_SITES | default "KATX KIND KHGX KFWS KMOB KLOT KMPX KAMX KTLX KRTX"}}'
+  # The Level II site smoke:wire chose; smoke:client drives the same one.
+  SMOKE_L2_SITE_FILE: /tmp/smoke-l2-site
 
 includes:
   repo:
@@ -164,10 +167,29 @@ tasks:
         curl -sf http://localhost:9090/metrics | grep -q 'radar_dependency_up' \
           || { echo "  FAIL /metrics does not export radar_dependency_up"; exit 1; }
         echo "  ok  /metrics exports dependency gauges"
-        curl -sf --max-time 180 -o /tmp/smoke.png "http://localhost:{{.PORT}}/v1/scan/{{.SITE}}?source=l2&format=png"
+        # The first site with a recent Level II scan. A 404 no_recent_scan means
+        # that radar's feed is empty right now and moves on; any other answer
+        # is a failure of the service under test, never skipped. No break: see
+        # smoke:viewer.
+        site=""
+        for s in {{.SITE}} {{.SMOKE_SITES}}; do
+          if [ -z "$site" ]; then
+            code=$(curl -s --max-time 180 -o /tmp/smoke.png -w '%{http_code}' \
+              "http://localhost:{{.PORT}}/v1/scan/$s?source=l2&format=png")
+            if [ "$code" = "200" ]; then
+              site=$s
+            elif [ "$code" = "404" ] && grep -q '"error":"no_recent_scan"' /tmp/smoke.png; then
+              echo "  skip $s: no recent Level II scan"
+            else
+              echo "  FAIL $s Level II returned $code"; cat /tmp/smoke.png; exit 1
+            fi
+          fi
+        done
+        [ -n "$site" ] || { echo "  FAIL no site in {{.SITE}} {{.SMOKE_SITES}} has a recent Level II scan"; exit 1; }
+        echo "$site" > {{.SMOKE_L2_SITE_FILE}}
         [ "$(head -c 4 /tmp/smoke.png | tail -c 3)" = "PNG" ] \
           || { echo "  FAIL real PNG"; exit 1; }
-        echo "  ok  real PNG -- now LOOK at /tmp/smoke.png; a valid PNG can still be a broken render"
+        echo "  ok  real PNG from $site -- now LOOK at /tmp/smoke.png; a valid PNG can still be a broken render"
         curl -s "http://localhost:{{.PORT}}/v1/scan/ZZZ" | grep -q '"error":"unknown_site"' \
           || { echo "  FAIL error envelope"; exit 1; }
         echo "  ok  error envelope"
@@ -192,10 +214,13 @@ tasks:
         # Both variables are set INLINE, on the command. A task-level env:
         # block loses to a variable exported in the caller's shell (measured),
         # which would point this leg at a different server than the wire and
-        # viewer legs. SITE is owned by the vars block; never hardcode it in
-        # the Go test. And it is a shell call, not `- task:` — a task invoked
+        # viewer legs. The site is the one smoke:wire found a recent Level II
+        # scan for (SITE when this leg runs alone); never hardcode it in the
+        # Go test. And it is a shell call, not `- task:` — a task invoked
         # that way does not inherit this task's environment.
-        RADAR_BASE_URL=http://localhost:{{.PORT}} RADAR_SITE={{.SITE}} task go:test-integration
+        site=$(cat {{.SMOKE_L2_SITE_FILE}} 2>/dev/null || echo {{.SITE}})
+        echo "  site $site"
+        RADAR_BASE_URL=http://localhost:{{.PORT}} RADAR_SITE=$site task go:test-integration
 
   smoke:viewer:
     internal: true
@@ -210,7 +235,7 @@ tasks:
         # No break or continue: Task's built-in shell does not stop at a break
         # nested in an if, so a chosen site only turns the later probes off.
         site=""
-        for s in {{.SITE}} {{.SMOKE_L3_SITES}}; do
+        for s in {{.SITE}} {{.SMOKE_SITES}}; do
           if [ -z "$site" ]; then
             code=$(curl -s --max-time 120 -o /tmp/smoke-l3.json -w '%{http_code}' \
               "http://localhost:{{.PORT}}/v1/scan/$s?source=l3&format=geojson")
@@ -225,7 +250,7 @@ tasks:
             fi
           fi
         done
-        [ -n "$site" ] || { echo "  FAIL no site in {{.SITE}} {{.SMOKE_L3_SITES}} has a recent Level III scan with echoes"; exit 1; }
+        [ -n "$site" ] || { echo "  FAIL no site in {{.SITE}} {{.SMOKE_SITES}} has a recent Level III scan with echoes"; exit 1; }
         echo "  ok  viewer site $site"
         go run ./cmd/radar frames --site "$site" --frames 1 --from http://localhost:{{.PORT}} --out {{.VIEWER_DIR}}/frames
       - |

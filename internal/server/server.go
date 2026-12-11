@@ -94,7 +94,11 @@ func New(p *pipeline.Pipeline, ready http.Handler, m *metrics.Instruments, versi
 func (s *service) guard(mux *http.ServeMux) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		started := time.Now()
-		tw := &trackWriter{ResponseWriter: w, noStoreErrors: isScanPath(r.URL.Path)}
+		scanPath := isScanPath(r.URL.Path)
+		if scanPath {
+			allowCrossOrigin(w.Header())
+		}
+		tw := &trackWriter{ResponseWriter: w, noStoreErrors: scanPath}
 		rec := &AccessRecord{Method: r.Method, Path: r.URL.Path}
 		defer func() { //nolint:contextcheck // the hook gets the request's own context, r.Context()
 			v := recover()
@@ -158,6 +162,18 @@ func (p *statusProbe) Header() http.Header { return p.header }
 func (p *statusProbe) Write(b []byte) (int, error) { return len(b), nil }
 
 func (p *statusProbe) WriteHeader(status int) { p.status = status }
+
+// allowCrossOrigin lets a page on any origin read a /v1/scan response,
+// whatever its status, and its X-Radar-Metadata and ETag (issue #51). * needs
+// no Vary: Origin, which an echoed origin would (Fetch, HTTP responses;
+// MDN, Access-Control-Allow-Origin); requests carry no credentials. Only
+// the CORS-safelisted response headers are readable without the expose list.
+// A plain GET with no custom header is not preflighted, so there is no
+// OPTIONS handler.
+func allowCrossOrigin(h http.Header) {
+	h.Set("Access-Control-Allow-Origin", "*")
+	h.Set("Access-Control-Expose-Headers", "X-Radar-Metadata, ETag")
+}
 
 // isScanPath reports whether path is under /v1/scan, routed or not.
 func isScanPath(path string) bool {

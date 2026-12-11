@@ -572,3 +572,68 @@ func TestGeoJSONErrorsAreNotCompressed(t *testing.T) {
 		t.Errorf("Content-Encoding = %q", got)
 	}
 }
+
+// TestScanCORS pins issue #51 item 5: every /v1/scan response, whatever its
+// format, encoding or status, lets a page on another origin read it and its
+// X-Radar-Metadata and ETag, with one Access-Control-Allow-Origin: * and no
+// Vary: Origin.
+func TestScanCORS(t *testing.T) {
+	tag := etagOf(t, newEnv(t), "/v1/scan/ATX")
+	for _, tc := range []struct {
+		name, method, target string
+		header               map[string]string
+		status               int
+		setup                func(*env)
+	}{
+		{name: "png", target: "/v1/scan/ATX", status: 200},
+		{name: "geojson", target: geoTarget, status: 200},
+		{name: "geojson gzip", target: geoTarget, header: map[string]string{"Accept-Encoding": "gzip"}, status: 200},
+		{name: "base64", target: "/v1/scan/ATX?encoding=base64", status: 200},
+		{name: "304", target: "/v1/scan/ATX", header: map[string]string{"If-None-Match": tag}, status: 304},
+		{name: "400", target: "/v1/scan/ZZZ", status: 400},
+		{name: "404", target: "/v1/scan/ATX", status: 404,
+			setup: func(e *env) { e.l2.set(func(f *fakeFetcher) { f.none = true }) }},
+		{name: "405", method: http.MethodPost, target: "/v1/scan/ATX", status: 405},
+		{name: "500", target: "/v1/scan/ATX", status: 500,
+			setup: func(e *env) { e.png.set(func(r *fakeRenderer) { r.panicv = "boom" }) }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newEnv(t)
+			if tc.setup != nil {
+				tc.setup(e)
+			}
+			rec := httptest.NewRecorder()
+			req := httptest.NewRequestWithContext(t.Context(), cmp.Or(tc.method, http.MethodGet), tc.target, http.NoBody)
+			req.Header.Set("Origin", "https://maps.example.org")
+			for k, v := range tc.header {
+				req.Header.Set(k, v)
+			}
+			e.h.ServeHTTP(rec, req)
+			if rec.Code != tc.status {
+				t.Fatalf("status = %d, want %d", rec.Code, tc.status)
+			}
+			h := rec.Header()
+			if got := h.Values("Access-Control-Allow-Origin"); !slices.Equal(got, []string{"*"}) {
+				t.Errorf("Access-Control-Allow-Origin = %q, want exactly *", got)
+			}
+			if got := h.Values("Access-Control-Expose-Headers"); !slices.Equal(got, []string{"X-Radar-Metadata, ETag"}) {
+				t.Errorf("Access-Control-Expose-Headers = %q", got)
+			}
+			for _, v := range h.Values("Vary") {
+				if strings.Contains(strings.ToLower(v), "origin") {
+					t.Errorf("Vary = %q names Origin", v)
+				}
+			}
+		})
+	}
+}
+
+// TestNonScanResponsesHaveNoCORS pins that CORS stays a /v1/scan rule.
+func TestNonScanResponsesHaveNoCORS(t *testing.T) {
+	e := newEnv(t)
+	for _, target := range []string{"/health", "/nope", "/openapi.json"} {
+		if got := e.get(t, target).Header().Get("Access-Control-Allow-Origin"); got != "" {
+			t.Errorf("%s: Access-Control-Allow-Origin = %q", target, got)
+		}
+	}
+}

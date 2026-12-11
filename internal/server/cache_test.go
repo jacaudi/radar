@@ -177,7 +177,6 @@ func TestScanIfNoneMatchComparison(t *testing.T) {
 	for name, inm := range map[string]string{
 		"strong form": strings.TrimPrefix(tag, "W/"),
 		"in a list":   `"nope", ` + tag + `, W/"other"`,
-		"star":        "*",
 	} {
 		t.Run(name, func(t *testing.T) {
 			e := newEnv(t)
@@ -270,6 +269,9 @@ func TestNonScanResponsesKeepTheirCaching(t *testing.T) {
 // a real listener, which is what drops a HEAD body.
 func TestScanHeadMatchesGet(t *testing.T) {
 	e := newEnv(t)
+	// Bodies past net/http's 2 KiB buffer get no Content-Length unless the
+	// handler sets one, and then HEAD could not tell the size.
+	e.png.set(func(r *fakeRenderer) { r.payload = bytes.Repeat([]byte("p"), 9000) })
 	srv := httptest.NewServer(e.h)
 	defer srv.Close()
 	call := func(method, target string, header map[string]string) (status int, h http.Header, body []byte) {
@@ -319,6 +321,9 @@ func TestScanHeadMatchesGet(t *testing.T) {
 			}
 			if !maps.EqualFunc(g, h, slices.Equal) {
 				t.Errorf("header fields differ\n GET  %v\n HEAD %v", g, h)
+			}
+			if getStatus == http.StatusOK && g.Get("Content-Length") == "" {
+				t.Errorf("a 200 without Content-Length: %v", g)
 			}
 		})
 	}
@@ -546,6 +551,7 @@ func TestUncompressedRepresentations(t *testing.T) {
 		"*;q=0":                "",
 		"br":                   "",
 		"gzip;q=nope":          "",
+		"gzip;q=-1, *":         "",
 		"gzip":                 "gzip",
 		"GZip;Q=0.5":           "gzip",
 		"br, gzip;q=0.5":       "gzip",
@@ -720,5 +726,77 @@ func TestScanCacheContractInOpenAPI(t *testing.T) {
 		return p.Name == "If-None-Match" && p.In == "header"
 	}) {
 		t.Error("no If-None-Match header parameter")
+	}
+}
+
+// TestScanIfNoneMatchStarOnlyMatchesA200 pins RFC 9110 §13.2.1: * matches any
+// current representation, so it is judged on the answer the request would
+// get. A request that would fail is the failure, not a 304; one that would
+// succeed is a 304 with that answer's tag.
+func TestScanIfNoneMatchStarOnlyMatchesA200(t *testing.T) {
+	star := map[string]string{"If-None-Match": "*"}
+	e := newEnv(t)
+	tag := etagOf(t, e, "/v1/scan/ATX")
+	want304(t, e.getWith(t, "/v1/scan/ATX", star), tag)
+
+	// The fake's one-ray sweep never spans 360°: require=sweep is a 404.
+	e = newEnv(t)
+	wantEnvelope(t, e.getWith(t, "/v1/scan/ATX?require=sweep", star), http.StatusNotFound, "no_recent_scan")
+	e.l2.set(func(f *fakeFetcher) { f.none = true })
+	wantEnvelope(t, e.getWith(t, "/v1/scan/ATX", star), http.StatusNotFound, "no_recent_scan")
+}
+
+// TestScanRequireLadder304 pins the require ladder's short-circuit: a tag of
+// the rung that met require is a 304 without rendering it, and the tag of the
+// same payload served without require is no match, since that payload never
+// met require.
+func TestScanRequireLadder304(t *testing.T) {
+	// vol-2 is the newest and still open, so require=volume steps back to
+	// vol-1 through the History listing (rung 3).
+	ladder := func(e *env) {
+		superseded(e)
+		e.l2.set(func(f *fakeFetcher) { f.newerOpen = true })
+	}
+	const target = "/v1/scan/ATX?require=volume"
+	first := newEnv(t)
+	ladder(first)
+	rec := first.get(t, target)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d: %s", rec.Code, rec.Body.String())
+	}
+	if !strings.Contains(rec.Header().Get("X-Radar-Metadata"), `"complete":true`) {
+		t.Fatalf("served %s, want the complete vol-1", rec.Header().Get("X-Radar-Metadata"))
+	}
+	tag := rec.Header().Get("ETag")
+
+	e := newEnv(t)
+	ladder(e)
+	want304(t, e.getWith(t, target, map[string]string{"If-None-Match": tag}), tag)
+	if n := e.png.calls.Load(); n != 0 {
+		t.Errorf("renders = %d, want 0", n)
+	}
+
+	// The newest payload's tag without require is not a require=volume tag.
+	e = newEnv(t)
+	ladder(e)
+	plainTag := etagOf(t, e, "/v1/scan/ATX")
+	if got := e.getWith(t, target, map[string]string{"If-None-Match": plainTag}); got.Code != http.StatusOK {
+		t.Errorf("status = %d with the tag of a request without require, want 200", got.Code)
+	}
+}
+
+// TestScan304AccessRecord pins that a 304 is logged as one: its status, and
+// what it confirmed when the payload was cached.
+func TestScan304AccessRecord(t *testing.T) {
+	e := newEnv(t)
+	tag := etagOf(t, e, "/v1/scan/ATX")
+	want304(t, e.getWith(t, "/v1/scan/ATX", map[string]string{"If-None-Match": tag}), tag)
+	recs := e.hook.all()
+	last := recs[len(recs)-1]
+	if last.Status != http.StatusNotModified || last.Code != "" || last.Scan == nil || last.Scan.Served == nil {
+		t.Fatalf("access record = %+v", last)
+	}
+	if last.Scan.Served.ScanTime.String() != "2026-09-18T14:32:07Z" {
+		t.Errorf("served scan_time = %s", last.Scan.Served.ScanTime)
 	}
 }

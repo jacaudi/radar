@@ -212,6 +212,10 @@ func (p *Pipeline) serveRef(ctx context.Context, r Request, src Source, rend Ren
 	// An archive object's completeness is in the file (at= design §4.4), and
 	// final needs it, so an uncached archive ref is rendered before Fresh is
 	// asked; the caller compares its validator afterwards.
+	// A NotModified miss renders nothing, so it leaves the require ladder's
+	// full-sweep memory (recordFull) as it was: a later require=sweep request
+	// may step back through History instead. Accepted: that costs a listing,
+	// never a wrong answer.
 	if r.Fresh != nil && (hit || !ref.Archive) && r.Fresh(v) {
 		resp := Response{Validator: v, MediaType: rend.MediaType(), NotModified: true}
 		if hit {

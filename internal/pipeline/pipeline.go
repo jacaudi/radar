@@ -3,6 +3,8 @@ package pipeline
 import (
 	"cmp"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"maps"
 	"slices"
@@ -38,6 +40,11 @@ type Request struct {
 	// At is the time to serve the scan at, UTC, whole seconds; nil serves the
 	// newest (at= design §4.1).
 	At *time.Time
+	// Fresh, when set, is asked whether the caller already holds the payload
+	// about to be served, given its validator, before that payload is looked
+	// up or rendered. A true answer ends the request with a NotModified
+	// response (HTTP If-None-Match, issue #51).
+	Fresh func(validator string) bool
 }
 
 // Response is a served payload with the envelope that travels with it.
@@ -48,6 +55,15 @@ type Response struct {
 	CacheHit  bool
 	// Spans360 is whether the served sweep covers the full circle (design §4.2).
 	Spans360 bool
+	// Validator identifies the payload and what it was served for: its cache
+	// key, the require it met, the service version and a digest of the
+	// configuration. Equal validators mean equal payload bytes, and a payload
+	// that met the request's require. It leaves out data_age_seconds and
+	// anything the request did not resolve, such as unknown query parameters.
+	Validator string
+	// NotModified is set when Request.Fresh answered true. Payload and
+	// Metadata are then empty: nothing was looked up or rendered.
+	NotModified bool
 }
 
 // Option configures New.
@@ -81,6 +97,7 @@ type Pipeline struct {
 	root      context.Context //nolint:containedctx // flights derive from the service root context (design §6.1)
 	cfg       config.Config
 	version   string
+	cfgSum    string // configSum(cfg), part of every validator
 	sources   map[string]Source
 	renderers map[string]Renderer
 	cache     *cache.Cache
@@ -109,7 +126,7 @@ type Pipeline struct {
 // ("png", "geojson").
 func New(ctx context.Context, cfg config.Config, version string, sources map[string]Source, renderers map[string]Renderer, c *cache.Cache, q *queue.Queue, m *metrics.Instruments, opts ...Option) *Pipeline {
 	p := &Pipeline{
-		root: ctx, cfg: cfg, version: version, sources: sources, renderers: renderers,
+		root: ctx, cfg: cfg, version: version, cfgSum: configSum(cfg), sources: sources, renderers: renderers,
 		cache: c, queue: q, m: m, now: time.Now, flights: newFlights(),
 		discSlots: make(chan struct{}, maxConcurrentDiscoveries), atSlots: make(chan struct{}, maxConcurrentAtListings),
 		disc: make(map[discKey]discovered), pollMemo: make(map[discKey]discovered), pollTimeout: discoveryTimeout, pub: make(map[pubKey]published), fullSnap: make(map[discKey]scan.Ref), steps: make(map[discKey]stepBack),
@@ -165,7 +182,7 @@ func (p *Pipeline) Serve(ctx context.Context, r Request) (Response, error) {
 		return Response{}, &scan.Error{Code: scan.NoRecentScan, Detail: fmt.Sprintf("no recent %s scan for %s", srcName, site.Code)}
 	}
 	if r.Require == "" {
-		return p.serveRef(ctx, src, rend, *ref, opts, floor, format)
+		return p.serveRef(ctx, r, src, rend, *ref, opts, floor, format)
 	}
 	return p.serveRequire(ctx, r, srcName, src, rend, site, product, *ref, opts, floor, format, window{})
 }
@@ -181,14 +198,38 @@ func (p *Pipeline) newestRef(ctx context.Context, srcName string, src Source, si
 }
 
 // serveRef serves one ref under the request's own options and floor: the
-// cache lookup, then a render flight on a miss. The no-require path and every
-// rung of the require ladder share it.
-func (p *Pipeline) serveRef(ctx context.Context, src Source, rend Renderer, ref scan.Ref, opts scan.RenderOptions, floor float64, format string) (Response, error) {
+// caller's Fresh, then the cache lookup, then a render flight on a miss. The
+// no-require path and every rung of the require ladder share it.
+func (p *Pipeline) serveRef(ctx context.Context, r Request, src Source, rend Renderer, ref scan.Ref, opts scan.RenderOptions, floor float64, format string) (Response, error) {
 	key := cacheKey(ref, format, opts, floor)
-	if e, hit := p.cache.Get(key); hit {
-		return p.hitResponse(e, rend, ref), nil
+	v := p.validator(key, r.Require)
+	if r.Fresh != nil && r.Fresh(v) {
+		return Response{Validator: v, MediaType: rend.MediaType(), NotModified: true}, nil
 	}
-	return p.renderMiss(ctx, src, rend, ref, opts, floor, key)
+	if e, hit := p.cache.Get(key); hit {
+		resp := p.hitResponse(e, rend, ref)
+		resp.Validator = v
+		return resp, nil
+	}
+	resp, err := p.renderMiss(ctx, src, rend, ref, opts, floor, key)
+	resp.Validator = v
+	return resp, err
+}
+
+// validator is Response.Validator for the payload under key served for rq.
+func (p *Pipeline) validator(key string, rq scan.Require) string {
+	return strings.Join([]string{key, "q" + string(rq), p.version, p.cfgSum}, "|")
+}
+
+// configSum is a short digest of cfg. Settings change rendered bytes without
+// changing a cache key (colour scale, clutter floors, GeoJSON levels, basemap
+// layers), so every setting is folded in: a setting that does not draw costs
+// clients one full download after it changes, a missing one would serve them
+// stale bytes. Config holds only values, so %+v prints the same in every
+// process.
+func configSum(cfg config.Config) string {
+	sum := sha256.Sum256(fmt.Appendf(nil, "%+v", cfg))
+	return hex.EncodeToString(sum[:8])
 }
 
 // renderMiss joins (or starts) the render flight for key. The flight admits,

@@ -427,7 +427,7 @@ func TestArchiveRenderLeavesFullSnapshotUnchanged(t *testing.T) {
 	if _, ok := pt.p.lastFull(k); ok {
 		t.Fatal("the memory was set before any render")
 	}
-	resp, err := pt.p.serveRef(t.Context(), pt.p.sources["l2"], pt.png, ref, scan.DefaultRenderOptions(), pt.cfg.GeoJSONMinDBZ, "png")
+	resp, err := pt.p.serveRef(t.Context(), Request{}, pt.p.sources["l2"], pt.png, ref, scan.DefaultRenderOptions(), pt.cfg.GeoJSONMinDBZ, "png")
 	if err != nil {
 		t.Fatalf("serveRef: %v", err)
 	}

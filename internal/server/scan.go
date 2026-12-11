@@ -2,7 +2,9 @@ package server
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -50,10 +52,15 @@ type scanInput struct {
 	MinDBZ    float64 `query:"min_dbz" minimum:"-32" maximum:"95" doc:"GeoJSON reflectivity floor in dBZ"`
 	Require   string  `query:"require" doc:"Serve only a full image: sweep (the newest image whose sweep spans 360°) or volume (the newest complete volume). Any other value, the empty value included, returns 400."`
 	At        string  `query:"at" doc:"Serve the newest scan whose volume started at or before this RFC 3339 time (within 20 minutes), e.g. 2026-11-30T16:20:00Z; encode + as %2B. Any other value, the empty value included, returns 400."`
+	// IfNoneMatch is here for the OpenAPI document; Resolve reads every field
+	// line of it into ifNoneMatch.
+	IfNoneMatch string `header:"If-None-Match" doc:"Entity tags from earlier responses; a match (weak comparison, * included) answers 304 Not Modified without rendering"`
 
 	// present is the set of query keys the caller sent; see Resolve.
 	present map[string]bool
 	raw     map[string]string
+	// ifNoneMatch is every If-None-Match field line the caller sent.
+	ifNoneMatch []string
 }
 
 // Resolve records which query keys the caller sent and what they sent. Huma
@@ -71,6 +78,11 @@ func (in *scanInput) Resolve(ctx huma.Context) []error {
 	for k, v := range q {
 		in.present[k], in.raw[k] = true, v[0]
 	}
+	ctx.EachHeader(func(name, value string) {
+		if strings.EqualFold(name, "If-None-Match") {
+			in.ifNoneMatch = append(in.ifNoneMatch, value)
+		}
+	})
 	// Huma runs resolvers before it writes validation errors, so a request it
 	// rejects still records what was asked.
 	if rec := recordOf(ctx.Context()); rec != nil {
@@ -169,10 +181,13 @@ func (in *scanInput) optional(name string, v float64) *float64 {
 
 // scanOutput is the raw encoding: the payload bytes under their own media
 // type, with the metadata in a header (app.py:277-281). The base64 encoding
-// uses the same shape with an application/json body.
+// uses the same shape with an application/json body. A 304 sets only Status
+// and ETag: Huma writes no empty header.
 type scanOutput struct {
+	Status      int
 	ContentType string `header:"Content-Type"`
 	Metadata    string `header:"X-Radar-Metadata"`
+	ETag        string `header:"ETag"`
 	Body        []byte
 }
 
@@ -255,6 +270,11 @@ func (s *service) scan(ctx context.Context, in *scanInput) (*scanOutput, error) 
 		return nil, err
 	}
 
+	var fresh func(string) bool
+	if len(in.ifNoneMatch) > 0 {
+		fresh = func(v string) bool { return noneMatch(in.ifNoneMatch, entityTag(v, enc)) }
+	}
+
 	ctx, cancel := context.WithTimeout(ctx, s.st.deadline)
 	defer cancel()
 	started := time.Now()
@@ -268,9 +288,16 @@ func (s *service) scan(ctx context.Context, in *scanInput) (*scanOutput, error) 
 		MinDBZ:            in.optional("min_dbz", in.MinDBZ),
 		Require:           req,
 		At:                at,
+		Fresh:             fresh,
 	})
 	if err != nil {
 		return nil, s.fail(ctx, source, format, err)
+	}
+	tag := entityTag(res.Validator, enc)
+	if res.NotModified {
+		s.m.Request(source, format, "ok")                       //nolint:contextcheck // metrics.Instruments records under its own background context
+		s.m.RenderDuration(source, format, time.Since(started)) //nolint:contextcheck // as above
+		return &scanOutput{Status: http.StatusNotModified, ETag: tag}, nil
 	}
 
 	// The header and the body are built before the request is counted ok: a
@@ -279,7 +306,7 @@ func (s *service) scan(ctx context.Context, in *scanInput) (*scanOutput, error) 
 	if err != nil {
 		return nil, s.fail(ctx, source, format, err)
 	}
-	out := &scanOutput{ContentType: res.MediaType, Metadata: header, Body: res.Payload}
+	out := &scanOutput{Status: http.StatusOK, ContentType: res.MediaType, Metadata: header, ETag: tag, Body: res.Payload}
 	if enc == encodingBase64 {
 		body, err := json.Marshal(base64Body{Data: base64.StdEncoding.EncodeToString(res.Payload), Metadata: res.Metadata})
 		if err != nil {
@@ -313,4 +340,30 @@ func (s *service) fail(ctx context.Context, source, format string, err error) er
 		}
 	}
 	return e
+}
+
+// entityTag is the weak ETag of one representation: the pipeline's validator
+// (the payload and what it was served for) and the encoding wrapping it. It is
+// weak because a base64 body embeds data_age_seconds, so one tag covers bytes
+// that differ in that member; If-None-Match compares weakly anyway (RFC 9110
+// §8.8.3.2, §13.1.2).
+func entityTag(validator string, enc encoding) string {
+	sum := sha256.Sum256([]byte(validator + "|" + enc.String()))
+	return `W/"` + hex.EncodeToString(sum[:16]) + `"`
+}
+
+// noneMatch reports whether any If-None-Match field line lists tag under the
+// weak comparison (W/ ignored) or is *, which matches any current
+// representation (RFC 9110 §13.1.2).
+func noneMatch(lines []string, tag string) bool {
+	opaque := strings.TrimPrefix(tag, "W/")
+	for _, line := range lines {
+		for t := range strings.SplitSeq(line, ",") {
+			t = strings.TrimSpace(t)
+			if t == "*" || strings.TrimPrefix(t, "W/") == opaque {
+				return true
+			}
+		}
+	}
+	return false
 }

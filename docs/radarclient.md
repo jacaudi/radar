@@ -126,7 +126,7 @@ fmt.Println(m.Site, m.ICAO, m.Source, m.Product, m.ScanTime, m.DataAgeSeconds)
 |---|---|---|
 | `Site`, `ICAO` | `string` | The three-letter and four-letter site codes. |
 | `Source` | `Source` | Compares with `SourceL2` and `SourceL3`. |
-| `Product`, `RequestedProduct` | `string` | What was served and what was asked for. They can differ: Level III falls back to `N0Q` when `N0B` is absent. |
+| `Product`, `RequestedProduct` | `string` | What was served and what was asked for. For Level III they are always equal: a request for `N0B` never falls back to `N0Q`, and `N0Q` is served only when asked for by name. |
 | `Format` | `string` | `png` or `geojson`. |
 | `ScanTime` | `time.Time` | The scan time, in UTC. |
 | `ElevationDeg` | `float64` | The sweep's elevation angle. |

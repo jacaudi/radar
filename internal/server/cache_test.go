@@ -1,13 +1,19 @@
 package server
 
 import (
+	"cmp"
+	"fmt"
+	"io"
+	"maps"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/jacaudi/radar/internal/config"
+	"github.com/jacaudi/radar/internal/scan"
 )
 
 // getWith serves one GET with the given request header fields.
@@ -193,5 +199,123 @@ func TestScanStaleTagGetsFull200(t *testing.T) {
 	}
 	if rec.Header().Get("X-Radar-Metadata") == "" {
 		t.Error("full 200 lost X-Radar-Metadata")
+	}
+}
+
+// TestScanErrorsAreNoStore pins issue #51 item 2: every 4xx and 5xx from
+// /v1/scan says Cache-Control: no-store, whoever wrote it (the handler, Huma's
+// validation or the router), and queue_full keeps its Retry-After.
+func TestScanErrorsAreNoStore(t *testing.T) {
+	for _, tc := range []struct {
+		name, method, target string
+		status               int
+		setup                func(*env)
+	}{
+		{name: "unknown_site", method: http.MethodGet, target: "/v1/scan/ZZZ", status: 400},
+		{name: "validation", method: http.MethodGet, target: "/v1/scan/ATX?width=abc", status: 400},
+		{name: "unsupported", method: http.MethodGet, target: "/v1/scan/ATX?format=tiff", status: 400},
+		{name: "no_recent_scan", method: http.MethodGet, target: "/v1/scan/ATX", status: 404,
+			setup: func(e *env) { e.l2.set(func(f *fakeFetcher) { f.none = true }) }},
+		{name: "router 405", method: http.MethodPost, target: "/v1/scan/ATX", status: 405},
+		{name: "decode_failed", method: http.MethodGet, target: "/v1/scan/ATX", status: 502,
+			setup: func(e *env) {
+				e.png.set(func(r *fakeRenderer) { r.err = &scan.Error{Code: scan.DecodeFailed, Detail: "d"} })
+			}},
+		{name: "queue_full", method: http.MethodGet, target: "/v1/scan/ATX", status: 503,
+			setup: func(e *env) {
+				e.png.set(func(r *fakeRenderer) { r.err = &scan.Error{Code: scan.QueueFull, Detail: "d"} })
+			}},
+		{name: "internal", method: http.MethodGet, target: "/v1/scan/ATX", status: 500,
+			setup: func(e *env) { e.png.set(func(r *fakeRenderer) { r.panicv = "boom" }) }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newEnv(t)
+			if tc.setup != nil {
+				tc.setup(e)
+			}
+			rec := do(t, e.h, tc.method, tc.target)
+			if rec.Code != tc.status {
+				t.Fatalf("status = %d, want %d; body %s", rec.Code, tc.status, rec.Body.String())
+			}
+			if got := rec.Header().Get("Cache-Control"); got != "no-store" {
+				t.Errorf("Cache-Control = %q, want no-store", got)
+			}
+			if got := rec.Header().Get("ETag"); got != "" {
+				t.Errorf("an error carries ETag %q", got)
+			}
+			if tc.status == 503 && rec.Header().Get("Retry-After") != "2" {
+				t.Errorf("Retry-After = %q, want 2", rec.Header().Get("Retry-After"))
+			}
+		})
+	}
+}
+
+// TestNonScanResponsesKeepTheirCaching pins that no-store stays a /v1/scan
+// rule: /health and the router's 404 for other paths are unchanged.
+func TestNonScanResponsesKeepTheirCaching(t *testing.T) {
+	e := newEnv(t)
+	for _, target := range []string{"/health", "/nope"} {
+		if got := e.get(t, target).Header().Get("Cache-Control"); got != "" {
+			t.Errorf("%s: Cache-Control = %q, want none", target, got)
+		}
+	}
+}
+
+// TestScanHeadMatchesGet pins issue #51 item 2 (RFC 9110 §9.3.2): HEAD answers
+// with the status and every header field GET does, and no body. It runs over
+// a real listener, which is what drops a HEAD body.
+func TestScanHeadMatchesGet(t *testing.T) {
+	e := newEnv(t)
+	srv := httptest.NewServer(e.h)
+	defer srv.Close()
+	call := func(method, target string, header map[string]string) (status int, h http.Header, body []byte) {
+		t.Helper()
+		req, err := http.NewRequestWithContext(t.Context(), method, srv.URL+target, http.NoBody)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for k, v := range header {
+			req.Header.Set(k, v)
+		}
+		// The transport would ask for gzip itself and hide Content-Encoding.
+		req.Header.Set("Accept-Encoding", cmp.Or(header["Accept-Encoding"], "identity"))
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		body, err = io.ReadAll(resp.Body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return resp.StatusCode, resp.Header, body
+	}
+	for _, tc := range []struct {
+		target string
+		header map[string]string
+	}{
+		{target: "/v1/scan/ATX"},
+		{target: "/v1/scan/ATX?format=geojson"},
+		{target: "/v1/scan/ATX?format=geojson", header: map[string]string{"Accept-Encoding": "gzip"}},
+		{target: "/v1/scan/ATX?encoding=base64"},
+		{target: "/v1/scan/ZZZ"},
+		{target: "/v1/scan/ATX", header: map[string]string{"If-None-Match": "*"}},
+	} {
+		t.Run(tc.target+fmt.Sprint(tc.header), func(t *testing.T) {
+			getStatus, g, _ := call(http.MethodGet, tc.target, tc.header)
+			headStatus, h, body := call(http.MethodHead, tc.target, tc.header)
+			if headStatus != getStatus {
+				t.Errorf("HEAD status %d, GET %d", headStatus, getStatus)
+			}
+			if len(body) != 0 {
+				t.Errorf("HEAD has a %d-byte body", len(body))
+			}
+			for _, hdr := range []http.Header{g, h} {
+				hdr.Del("Date")
+			}
+			if !maps.EqualFunc(g, h, slices.Equal) {
+				t.Errorf("header fields differ\n GET  %v\n HEAD %v", g, h)
+			}
+		})
 	}
 }

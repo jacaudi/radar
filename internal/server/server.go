@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"runtime/debug"
+	"strings"
 	"time"
 
 	"github.com/danielgtaylor/huma/v2"
@@ -93,7 +94,7 @@ func New(p *pipeline.Pipeline, ready http.Handler, m *metrics.Instruments, versi
 func (s *service) guard(mux *http.ServeMux) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		started := time.Now()
-		tw := &trackWriter{ResponseWriter: w}
+		tw := &trackWriter{ResponseWriter: w, noStoreErrors: isScanPath(r.URL.Path)}
 		rec := &AccessRecord{Method: r.Method, Path: r.URL.Path}
 		defer func() { //nolint:contextcheck // the hook gets the request's own context, r.Context()
 			v := recover()
@@ -158,18 +159,30 @@ func (p *statusProbe) Write(b []byte) (int, error) { return len(b), nil }
 
 func (p *statusProbe) WriteHeader(status int) { p.status = status }
 
+// isScanPath reports whether path is under /v1/scan, routed or not.
+func isScanPath(path string) bool {
+	return path == "/v1/scan" || strings.HasPrefix(path, "/v1/scan/")
+}
+
 // trackWriter notes whether the response has started, so a panic after the
 // headers went out does not write a second envelope, and records the status
-// and body size for the access record.
+// and body size for the access record. With noStoreErrors it marks every
+// 4xx and 5xx Cache-Control: no-store, whoever wrote it: a cached
+// no_recent_scan would hide the scan that arrives seconds later (RFC 9110
+// §15.1 lets a cache keep a 404 without a directive; RFC 9111 §5.2.2.5).
 type trackWriter struct {
 	http.ResponseWriter
 
-	wrote  bool
-	status int   // the first status written; net/http ignores later ones
-	bytes  int64 // body bytes the handler wrote
+	noStoreErrors bool
+	wrote         bool
+	status        int   // the first status written; net/http ignores later ones
+	bytes         int64 // body bytes the handler wrote
 }
 
 func (w *trackWriter) WriteHeader(status int) {
+	if w.noStoreErrors && status >= http.StatusBadRequest && !w.wrote {
+		w.Header().Set("Cache-Control", "no-store")
+	}
 	w.wrote = true
 	if w.status == 0 {
 		w.status = status

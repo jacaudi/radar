@@ -197,6 +197,7 @@ type scanOutput struct {
 	Status          int
 	ContentType     string `header:"Content-Type" hidden:"true"`
 	ContentEncoding string `header:"Content-Encoding" hidden:"true"`
+	ContentLength   string `header:"Content-Length" hidden:"true"`
 	Metadata        string `header:"X-Radar-Metadata" hidden:"true"`
 	ETag            string `header:"ETag" hidden:"true"`
 	CacheControl    string `header:"Cache-Control" hidden:"true"`
@@ -363,9 +364,12 @@ func (s *service) scan(ctx context.Context, in *scanInput) (*scanOutput, error) 
 	}
 
 	rp := newRepresentation(format, enc, in.acceptEncoding)
+	// Fresh sees explicit tags only: * matches whatever the request would
+	// get, so it is judged once Serve succeeded, never on a payload a
+	// require has yet to pass (RFC 9110 §13.2.1).
 	var fresh func(string) bool
 	if len(in.ifNoneMatch) > 0 {
-		fresh = func(v string) bool { return noneMatch(in.ifNoneMatch, rp.tag(v)) }
+		fresh = func(v string) bool { return noneMatch(in.ifNoneMatch, rp.tag(v), false) }
 	}
 
 	ctx, cancel := context.WithTimeout(ctx, s.st.deadline)
@@ -389,9 +393,8 @@ func (s *service) scan(ctx context.Context, in *scanInput) (*scanOutput, error) 
 	// A match the pipeline could not judge before rendering (an uncached
 	// archive object) is judged here.
 	tag := rp.tag(res.Validator)
-	if res.NotModified || noneMatch(in.ifNoneMatch, tag) {
-		s.m.Request(source, format, "ok")                       //nolint:contextcheck // metrics.Instruments records under its own background context
-		s.m.RenderDuration(source, format, time.Since(started)) //nolint:contextcheck // as above
+	if res.NotModified || noneMatch(in.ifNoneMatch, tag, true) {
+		s.served(ctx, source, format, started, res)
 		return &scanOutput{Status: http.StatusNotModified, ETag: tag, CacheControl: cachePolicy(res), Vary: rp.vary}, nil
 	}
 
@@ -406,15 +409,22 @@ func (s *service) scan(ctx context.Context, in *scanInput) (*scanOutput, error) 
 		return nil, s.fail(ctx, source, format, err)
 	}
 	out := &scanOutput{
-		Status: http.StatusOK, ContentType: contentType, ContentEncoding: rp.coding, Metadata: header,
+		Status: http.StatusOK, ContentType: contentType, ContentEncoding: rp.coding,
+		ContentLength: strconv.Itoa(len(body)), Metadata: header,
 		ETag: tag, CacheControl: cachePolicy(res), Vary: rp.vary, Body: body,
 	}
+	s.served(ctx, source, format, started, res)
+	return out, nil
+}
+
+// served counts the request ok and puts what it served in the access record.
+// A 304 has metadata only when it was answered from the cache.
+func (s *service) served(ctx context.Context, source, format string, started time.Time, res pipeline.Response) {
 	s.m.Request(source, format, "ok")                       //nolint:contextcheck // metrics.Instruments records under its own background context
 	s.m.RenderDuration(source, format, time.Since(started)) //nolint:contextcheck // as above
-	if rec := recordOf(ctx); rec != nil && rec.Scan != nil {
+	if rec := recordOf(ctx); rec != nil && rec.Scan != nil && res.Metadata.Site != "" {
 		rec.Scan.Served = new(res.Metadata)
 	}
-	return out, nil
 }
 
 // fail counts the request under its error code and maps err to the envelope.
@@ -515,7 +525,7 @@ func acceptsGzip(lines []string) bool {
 					continue
 				}
 				f, err := strconv.ParseFloat(strings.TrimSpace(v), 64)
-				if err != nil || math.IsNaN(f) {
+				if err != nil || math.IsNaN(f) || f < 0 {
 					f = 0
 				}
 				q = f
@@ -534,11 +544,16 @@ func acceptsGzip(lines []string) bool {
 	return star > 0
 }
 
-// gzipped is b under the gzip content coding, at the default level: 30% of
-// an 11.5 MB storm GeoJSON in about 160 ms on one core.
+// gzipped is b under the gzip content coding. It runs on every GeoJSON 200,
+// outside the render queue, so it takes the fastest level: 32% of an 11.5 MB
+// storm GeoJSON in about 80 ms on one core, where the default level gives
+// 30% in about 160 ms.
 func gzipped(b []byte) ([]byte, error) {
 	var buf bytes.Buffer
-	zw := gzip.NewWriter(&buf)
+	zw, err := gzip.NewWriterLevel(&buf, gzip.BestSpeed)
+	if err != nil {
+		return nil, fmt.Errorf("server: gzip: %w", err)
+	}
 	if _, err := zw.Write(b); err != nil {
 		return nil, fmt.Errorf("server: gzip: %w", err)
 	}
@@ -549,14 +564,14 @@ func gzipped(b []byte) ([]byte, error) {
 }
 
 // noneMatch reports whether any If-None-Match field line lists tag under the
-// weak comparison (W/ ignored) or is *, which matches any current
+// weak comparison (W/ ignored) or, with star, is *, which matches any current
 // representation (RFC 9110 §13.1.2).
-func noneMatch(lines []string, tag string) bool {
+func noneMatch(lines []string, tag string, star bool) bool {
 	opaque := strings.TrimPrefix(tag, "W/")
 	for _, line := range lines {
 		for t := range strings.SplitSeq(line, ",") {
 			t = strings.TrimSpace(t)
-			if t == "*" || strings.TrimPrefix(t, "W/") == opaque {
+			if (star && t == "*") || strings.TrimPrefix(t, "W/") == opaque {
 				return true
 			}
 		}

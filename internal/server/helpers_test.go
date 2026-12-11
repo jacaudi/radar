@@ -45,6 +45,7 @@ type fakeFetcher struct {
 	none       bool
 	newer      time.Time // when set, a second volume vol-2 started then: Latest returns it, History lists both
 	incomplete bool      // vol-1 and its decode are not complete
+	newerOpen  bool      // vol-2 is listed incomplete
 	archive    bool      // NewestIn returns archive refs
 	elevation  float64
 	vcp        int
@@ -99,7 +100,7 @@ func (f *fakeFetcher) refs(site sites.Site, product string) []scan.Ref {
 	if !f.newer.IsZero() {
 		refs = append(refs, scan.Ref{
 			Source: f.source, Site: site, Product: product, RequestedProduct: product,
-			Identity: "vol-2", ScanTime: f.newer, UploadedAt: f.newer, Complete: true, Locator: []string{"k2"},
+			Identity: "vol-2", ScanTime: f.newer, UploadedAt: f.newer, Complete: !f.newerOpen, Locator: []string{"k2"},
 		})
 	}
 	return refs

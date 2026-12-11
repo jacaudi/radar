@@ -26,6 +26,10 @@ should see. The OpenAPI document at `/openapi.json` declares the same headers.
      site. That listing covers the UTC day of `at`, so when the next volume
      starts after midnight the answer stays on the short policy.
 
+  The pin assumes, as `at=` itself does, that volumes reach the archive in
+  the order they started: a volume that arrived after a later one would
+  leave the wrong scan pinned for the day.
+
   `immutable` tells a browser not to revalidate during the day
   ([RFC 8246](https://www.rfc-editor.org/rfc/rfc8246.html)). A day, and not a
   year, lets a release that redraws the scan reach callers the next day.
@@ -66,17 +70,21 @@ differently ([The Go spec, Floating-point operators](https://go.dev/ref/spec#Flo
 ## Conditional Requests
 
 A request whose `If-None-Match` lists the tag of the representation it would
-get, or `*`, is answered `304 Not Modified` with no body. The comparison is
-weak: `W/` is ignored, and any tag in the list can match.
+get is answered `304 Not Modified` with no body. The comparison is weak: `W/`
+is ignored, and any tag in the list can match. `*` matches whatever the
+request would get, so it is a `304` only when that is a `200`; a request that
+would fail gets the error
+([RFC 9110 §13.2.1](https://www.rfc-editor.org/rfc/rfc9110.html#section-13.2.1)).
 
 - The `304` carries `ETag`, `Cache-Control`, `Vary` (raw GeoJSON only) and the
   CORS headers. It leaves out `Content-Type` and `X-Radar-Metadata`
   ([RFC 9110 §15.4.5](https://www.rfc-editor.org/rfc/rfc9110.html#section-15.4.5)).
-- The match is checked once the scan is found and before it is rendered, so a
-  match costs no download and no render. The one exception is an `at=` scan
-  read from the archive that the service has not rendered yet: its
-  completeness is in the file, and the pinned policy needs it, so it is
-  rendered once first.
+- An explicit tag is checked once the scan is found and before it is rendered,
+  so the matching scan is neither downloaded nor rendered. With `require`,
+  newer scans that fail it are still judged first, as without a tag. Two
+  answers do render: `*`, and an `at=` scan read from the archive that the
+  service has not rendered yet, whose completeness is in the file the pinned
+  policy needs.
 - A tag of the other content coding is not a match: a gzip tag sent without
   `Accept-Encoding: gzip` gets a full `200`.
 - The service sends no `Last-Modified` and ignores `If-Modified-Since`.
@@ -97,10 +105,12 @@ is compressed.
   ([RFC 9110 §12.5.5](https://www.rfc-editor.org/rfc/rfc9110.html#section-12.5.5)).
 - PNG is already deflate-compressed, and `base64` is not GeoJSON's media type:
   neither is compressed, and neither carries `Vary`.
-- Brotli is not offered. On an 11.5 MB storm GeoJSON, gzip at its default level
-  gives 29.8% of the size in about 160 ms. Brotli at quality 4 and 6 is only
-  2.1% and 7.7% smaller than that at 3.8 and 7.2 times the time, and at
-  quality 11 it takes 42 s.
+- Compression runs on every GeoJSON `200`, so it uses gzip's fastest level:
+  on an 11.5 MB storm GeoJSON it gives 31.9% of the size in about 80 ms, where
+  the default level gives 29.8% in about 160 ms.
+- Brotli is not offered. On the same GeoJSON, brotli at quality 4 and 6 is
+  only 2.1% and 7.7% smaller than gzip's default level at 3.8 and 7.2 times
+  its time, and at quality 11 it takes 42 s.
 
 A gateway in front of the service should not compress GeoJSON again, and must
 pass the `ETag` through unchanged.
@@ -119,11 +129,15 @@ GeoJSON, the error envelope, `X-Radar-Metadata` and `ETag`. `*` needs no
 `Vary: Origin`. A plain `GET` with no custom request header is not
 preflighted, so there is no `OPTIONS` handler
 ([Fetch, CORS protocol](https://fetch.spec.whatwg.org/#http-cors-protocol)).
+The browser's own cache revalidates with `If-None-Match` for the page. A page
+script that sets `If-None-Match` itself sends a header that is not
+CORS-safelisted, so the browser preflights it, and the preflight gets
+`405`.
 
 ## HEAD
 
 `HEAD /v1/scan/{site}` answers with the status and every header field `GET`
-would, and no body
+would, `Content-Length` included, and no body
 ([RFC 9110 §9.3.2](https://www.rfc-editor.org/rfc/rfc9110.html#section-9.3.2)).
 It finds and renders the scan as `GET` does.
 

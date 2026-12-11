@@ -776,13 +776,13 @@ func TestScanRequireLadder304(t *testing.T) {
 		t.Errorf("renders = %d, want 0", n)
 	}
 
-	// The newest payload's tag without require is not a require=volume tag.
+	// The newest payload's tag without require is not a require=sweep tag:
+	// rung 1 is that very payload, which never spans 360° in the fake, so
+	// the answer is the 404, not a 304.
 	e = newEnv(t)
-	ladder(e)
 	plainTag := etagOf(t, e, "/v1/scan/ATX")
-	if got := e.getWith(t, target, map[string]string{"If-None-Match": plainTag}); got.Code != http.StatusOK {
-		t.Errorf("status = %d with the tag of a request without require, want 200", got.Code)
-	}
+	wantEnvelope(t, e.getWith(t, "/v1/scan/ATX?require=sweep", map[string]string{"If-None-Match": plainTag}),
+		http.StatusNotFound, "no_recent_scan")
 }
 
 // TestScan304AccessRecord pins that a 304 is logged as one: its status, and

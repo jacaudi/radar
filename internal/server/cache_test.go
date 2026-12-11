@@ -1,7 +1,9 @@
 package server
 
 import (
+	"bytes"
 	"cmp"
+	"compress/gzip"
 	"fmt"
 	"io"
 	"maps"
@@ -421,5 +423,152 @@ func TestScanArchiveMissRendersBeforeItsVerdict(t *testing.T) {
 	}
 	if n := e.png.calls.Load(); n != 1 {
 		t.Errorf("renders = %d, want 1", n)
+	}
+}
+
+// gunzip decodes a gzip body, failing the test on a bad stream.
+func gunzip(t *testing.T, b []byte) []byte {
+	t.Helper()
+	zr, err := gzip.NewReader(bytes.NewReader(b))
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, err := io.ReadAll(zr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return out
+}
+
+func realGeo(c *envCfg) { c.realGeoJSON = true }
+
+const geoTarget = "/v1/scan/ATX?format=geojson"
+
+// TestGeoJSONGzip pins issue #51 item 4: a GeoJSON request that accepts gzip
+// gets it, the decoded body is byte-identical to the uncompressed one, and
+// both carry Vary: Accept-Encoding.
+func TestGeoJSONGzip(t *testing.T) {
+	e := newEnv(t, realGeo)
+	plain := e.get(t, geoTarget)
+	gz := e.getWith(t, geoTarget, map[string]string{"Accept-Encoding": "gzip"})
+	if plain.Code != http.StatusOK || gz.Code != http.StatusOK {
+		t.Fatalf("status = %d, %d", plain.Code, gz.Code)
+	}
+	if got := gz.Header().Get("Content-Encoding"); got != "gzip" {
+		t.Fatalf("Content-Encoding = %q, want gzip", got)
+	}
+	if got := plain.Header().Get("Content-Encoding"); got != "" {
+		t.Errorf("uncompressed Content-Encoding = %q", got)
+	}
+	if !bytes.Equal(gunzip(t, gz.Body.Bytes()), plain.Body.Bytes()) {
+		t.Error("the decoded gzip body differs from the uncompressed body")
+	}
+	if !bytes.Contains(plain.Body.Bytes(), []byte(`"FeatureCollection"`)) {
+		t.Errorf("uncompressed body is not GeoJSON: %.80s", plain.Body.String())
+	}
+	for name, rec := range map[string]*httptest.ResponseRecorder{"plain": plain, "gzip": gz} {
+		if got := rec.Header().Get("Vary"); got != "Accept-Encoding" {
+			t.Errorf("%s: Vary = %q, want Accept-Encoding", name, got)
+		}
+		if got := rec.Header().Get("Content-Type"); got != "application/geo+json" {
+			t.Errorf("%s: Content-Type = %q", name, got)
+		}
+	}
+}
+
+// TestGeoJSONETagPerEncoding pins that each content coding has its own tag,
+// the gzip one suffixed inside the quotes (RFC 9110 §8.8.1, §8.8.3.3), and
+// that each tag is answered 304 for its own coding, with Vary, without
+// rendering. A tag of the other coding is a full response.
+func TestGeoJSONETagPerEncoding(t *testing.T) {
+	e := newEnv(t)
+	gzHeader := map[string]string{"Accept-Encoding": "gzip"}
+	plainTag := etagOf(t, e, geoTarget)
+	gz := e.getWith(t, geoTarget, gzHeader)
+	gzTag := gz.Header().Get("ETag")
+	if want := strings.TrimSuffix(plainTag, `"`) + `-gzip"`; gzTag != want {
+		t.Fatalf("gzip ETag = %q, want %q", gzTag, want)
+	}
+	for _, tc := range []struct {
+		name, inm string
+		header    map[string]string
+		want      int
+	}{
+		{name: "gzip tag, gzip request", inm: gzTag, header: gzHeader, want: http.StatusNotModified},
+		{name: "plain tag, plain request", inm: plainTag, want: http.StatusNotModified},
+		{name: "plain tag, gzip request", inm: plainTag, header: gzHeader, want: http.StatusOK},
+		{name: "gzip tag, plain request", inm: gzTag, want: http.StatusOK},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fresh := newEnv(t)
+			h := map[string]string{"If-None-Match": tc.inm}
+			maps.Copy(h, tc.header)
+			rec := fresh.getWith(t, geoTarget, h)
+			if rec.Code != tc.want {
+				t.Fatalf("status = %d, want %d", rec.Code, tc.want)
+			}
+			if got := rec.Header().Get("Vary"); got != "Accept-Encoding" {
+				t.Errorf("Vary = %q, want Accept-Encoding", got)
+			}
+			if tc.want == http.StatusNotModified {
+				want304(t, rec, tc.inm)
+				if n := fresh.geo.calls.Load(); n != 0 {
+					t.Errorf("renders = %d, want 0", n)
+				}
+			}
+		})
+	}
+}
+
+// TestUncompressedRepresentations pins that PNG and base64 are never
+// compressed and carry no Vary, and that GeoJSON stays uncompressed unless
+// Accept-Encoding lets gzip through (RFC 9110 §12.5.3).
+func TestUncompressedRepresentations(t *testing.T) {
+	e := newEnv(t)
+	for _, target := range []string{"/v1/scan/ATX", "/v1/scan/ATX?encoding=base64", "/v1/scan/ATX?format=geojson&encoding=base64"} {
+		rec := e.getWith(t, target, map[string]string{"Accept-Encoding": "gzip"})
+		if rec.Code != http.StatusOK {
+			t.Fatalf("%s: status = %d", target, rec.Code)
+		}
+		for _, h := range []string{"Content-Encoding", "Vary"} {
+			if got := rec.Header().Get(h); got != "" {
+				t.Errorf("%s: %s = %q, want none", target, h, got)
+			}
+		}
+	}
+	for ae, want := range map[string]string{
+		"":                     "",
+		"identity":             "",
+		"gzip;q=0":             "",
+		"gzip;q=0, identity":   "",
+		"*;q=0":                "",
+		"br":                   "",
+		"gzip;q=nope":          "",
+		"gzip":                 "gzip",
+		"GZip;Q=0.5":           "gzip",
+		"br, gzip;q=0.5":       "gzip",
+		"*":                    "gzip",
+		"deflate, x-gzip;q=.1": "gzip",
+	} {
+		h := map[string]string{}
+		if ae != "" {
+			h["Accept-Encoding"] = ae
+		}
+		rec := e.getWith(t, geoTarget, h)
+		if got := rec.Header().Get("Content-Encoding"); got != want {
+			t.Errorf("Accept-Encoding %q: Content-Encoding = %q, want %q", ae, got, want)
+		}
+	}
+}
+
+// TestGeoJSONErrorsAreNotCompressed pins that only a 200 is compressed: the
+// error envelope stays plain JSON.
+func TestGeoJSONErrorsAreNotCompressed(t *testing.T) {
+	e := newEnv(t)
+	e.l2.set(func(f *fakeFetcher) { f.none = true })
+	rec := e.getWith(t, geoTarget, map[string]string{"Accept-Encoding": "gzip"})
+	wantEnvelope(t, rec, http.StatusNotFound, "no_recent_scan")
+	if got := rec.Header().Get("Content-Encoding"); got != "" {
+		t.Errorf("Content-Encoding = %q", got)
 	}
 }

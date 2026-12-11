@@ -1,6 +1,8 @@
 package server
 
 import (
+	"bytes"
+	"compress/gzip"
 	"context"
 	"crypto/sha256"
 	"encoding/base64"
@@ -61,6 +63,8 @@ type scanInput struct {
 	raw     map[string]string
 	// ifNoneMatch is every If-None-Match field line the caller sent.
 	ifNoneMatch []string
+	// acceptEncoding is every Accept-Encoding field line the caller sent.
+	acceptEncoding []string
 }
 
 // Resolve records which query keys the caller sent and what they sent. Huma
@@ -79,8 +83,11 @@ func (in *scanInput) Resolve(ctx huma.Context) []error {
 		in.present[k], in.raw[k] = true, v[0]
 	}
 	ctx.EachHeader(func(name, value string) {
-		if strings.EqualFold(name, "If-None-Match") {
+		switch {
+		case strings.EqualFold(name, "If-None-Match"):
 			in.ifNoneMatch = append(in.ifNoneMatch, value)
+		case strings.EqualFold(name, "Accept-Encoding"):
+			in.acceptEncoding = append(in.acceptEncoding, value)
 		}
 	})
 	// Huma runs resolvers before it writes validation errors, so a request it
@@ -184,12 +191,14 @@ func (in *scanInput) optional(name string, v float64) *float64 {
 // uses the same shape with an application/json body. A 304 sets only Status
 // and ETag: Huma writes no empty header.
 type scanOutput struct {
-	Status       int
-	ContentType  string `header:"Content-Type"`
-	Metadata     string `header:"X-Radar-Metadata"`
-	ETag         string `header:"ETag"`
-	CacheControl string `header:"Cache-Control"`
-	Body         []byte
+	Status          int
+	ContentType     string `header:"Content-Type"`
+	ContentEncoding string `header:"Content-Encoding"`
+	Metadata        string `header:"X-Radar-Metadata"`
+	ETag            string `header:"ETag"`
+	CacheControl    string `header:"Cache-Control"`
+	Vary            string `header:"Vary"`
+	Body            []byte
 }
 
 const (
@@ -293,9 +302,10 @@ func (s *service) scan(ctx context.Context, in *scanInput) (*scanOutput, error) 
 		return nil, err
 	}
 
+	rp := newRepresentation(format, enc, in.acceptEncoding)
 	var fresh func(string) bool
 	if len(in.ifNoneMatch) > 0 {
-		fresh = func(v string) bool { return noneMatch(in.ifNoneMatch, entityTag(v, enc)) }
+		fresh = func(v string) bool { return noneMatch(in.ifNoneMatch, rp.tag(v)) }
 	}
 
 	ctx, cancel := context.WithTimeout(ctx, s.st.deadline)
@@ -318,11 +328,11 @@ func (s *service) scan(ctx context.Context, in *scanInput) (*scanOutput, error) 
 	}
 	// A match the pipeline could not judge before rendering (an uncached
 	// archive object) is judged here.
-	tag := entityTag(res.Validator, enc)
+	tag := rp.tag(res.Validator)
 	if res.NotModified || noneMatch(in.ifNoneMatch, tag) {
 		s.m.Request(source, format, "ok")                       //nolint:contextcheck // metrics.Instruments records under its own background context
 		s.m.RenderDuration(source, format, time.Since(started)) //nolint:contextcheck // as above
-		return &scanOutput{Status: http.StatusNotModified, ETag: tag, CacheControl: cachePolicy(res)}, nil
+		return &scanOutput{Status: http.StatusNotModified, ETag: tag, CacheControl: cachePolicy(res), Vary: rp.vary}, nil
 	}
 
 	// The header and the body are built before the request is counted ok: a
@@ -331,13 +341,13 @@ func (s *service) scan(ctx context.Context, in *scanInput) (*scanOutput, error) 
 	if err != nil {
 		return nil, s.fail(ctx, source, format, err)
 	}
-	out := &scanOutput{Status: http.StatusOK, ContentType: res.MediaType, Metadata: header, ETag: tag, CacheControl: cachePolicy(res), Body: res.Payload}
-	if enc == encodingBase64 {
-		body, err := json.Marshal(base64Body{Data: base64.StdEncoding.EncodeToString(res.Payload), Metadata: res.Metadata})
-		if err != nil {
-			return nil, s.fail(ctx, source, format, fmt.Errorf("server: encode base64 body: %w", err))
-		}
-		out.ContentType, out.Body = "application/json", body
+	contentType, body, err := rp.body(res)
+	if err != nil {
+		return nil, s.fail(ctx, source, format, err)
+	}
+	out := &scanOutput{
+		Status: http.StatusOK, ContentType: contentType, ContentEncoding: rp.coding, Metadata: header,
+		ETag: tag, CacheControl: cachePolicy(res), Vary: rp.vary, Body: body,
 	}
 	s.m.Request(source, format, "ok")                       //nolint:contextcheck // metrics.Instruments records under its own background context
 	s.m.RenderDuration(source, format, time.Since(started)) //nolint:contextcheck // as above
@@ -367,14 +377,115 @@ func (s *service) fail(ctx context.Context, source, format string, err error) er
 	return e
 }
 
-// entityTag is the weak ETag of one representation: the pipeline's validator
-// (the payload and what it was served for) and the encoding wrapping it. It is
-// weak because a base64 body embeds data_age_seconds, so one tag covers bytes
-// that differ in that member; If-None-Match compares weakly anyway (RFC 9110
-// §8.8.3.2, §13.1.2).
-func entityTag(validator string, enc encoding) string {
-	sum := sha256.Sum256([]byte(validator + "|" + enc.String()))
-	return `W/"` + hex.EncodeToString(sum[:16]) + `"`
+// representation is how a served payload goes on the wire: its encoding, its
+// content coding and the Vary that coding needs.
+type representation struct {
+	enc    encoding
+	coding string // "" or codingGzip
+	vary   string // "Accept-Encoding" when the coding depends on it
+}
+
+// newRepresentation picks the representation of a request. Raw GeoJSON is
+// the one compressed (issue #51): PNG is deflate-compressed already, and
+// base64 is not GeoJSON's media type.
+func newRepresentation(format string, enc encoding, acceptEncoding []string) representation {
+	rp := representation{enc: enc}
+	if format == geoJSONFormat && enc == encodingRaw {
+		rp.vary = "Accept-Encoding"
+		if acceptsGzip(acceptEncoding) {
+			rp.coding = codingGzip
+		}
+	}
+	return rp
+}
+
+// tag is the weak ETag of the representation of the payload validator names:
+// the validator (the payload and what it was served for), the encoding and
+// the content coding, a "-gzip" suffix inside the quotes, so each coding has
+// its own tag (RFC 9110 §8.8.1, §8.8.3.3). It is weak because a base64 body
+// embeds data_age_seconds, so one tag covers bytes that differ in that
+// member; If-None-Match compares weakly anyway (RFC 9110 §8.8.3.2, §13.1.2).
+func (rp representation) tag(validator string) string {
+	sum := sha256.Sum256([]byte(validator + "|" + rp.enc.String()))
+	suffix := ""
+	if rp.coding != "" {
+		suffix = "-" + rp.coding
+	}
+	return `W/"` + hex.EncodeToString(sum[:16]) + suffix + `"`
+}
+
+// body is the media type and the bytes of res in this representation.
+func (rp representation) body(res pipeline.Response) (contentType string, body []byte, err error) {
+	contentType, body = res.MediaType, res.Payload
+	if rp.enc == encodingBase64 {
+		body, err = json.Marshal(base64Body{Data: base64.StdEncoding.EncodeToString(res.Payload), Metadata: res.Metadata})
+		if err != nil {
+			return "", nil, fmt.Errorf("server: encode base64 body: %w", err)
+		}
+		contentType = "application/json"
+	}
+	if rp.coding == codingGzip {
+		if body, err = gzipped(body); err != nil {
+			return "", nil, err
+		}
+	}
+	return contentType, body, nil
+}
+
+const (
+	// geoJSONFormat is the format parameter's GeoJSON value.
+	geoJSONFormat = "geojson"
+	// codingGzip is the gzip content coding (RFC 9110 §8.4.1.3).
+	codingGzip = "gzip"
+)
+
+// acceptsGzip reports whether the Accept-Encoding field lines let gzip
+// through: gzip (or x-gzip) with a non-zero weight, else * with one. No field
+// gets the uncompressed body, as most servers do, though RFC 9110 §12.5.3
+// would allow any coding; an unreadable weight counts as zero.
+func acceptsGzip(lines []string) bool {
+	gz, star := -1.0, -1.0
+	for _, line := range lines {
+		for item := range strings.SplitSeq(line, ",") {
+			name, params, _ := strings.Cut(item, ";")
+			q := 1.0
+			for p := range strings.SplitSeq(params, ";") {
+				k, v, ok := strings.Cut(strings.TrimSpace(p), "=")
+				if !ok || !strings.EqualFold(strings.TrimSpace(k), "q") {
+					continue
+				}
+				f, err := strconv.ParseFloat(strings.TrimSpace(v), 64)
+				if err != nil || math.IsNaN(f) {
+					f = 0
+				}
+				q = f
+			}
+			switch strings.ToLower(strings.TrimSpace(name)) {
+			case codingGzip, "x-gzip":
+				gz = max(gz, q)
+			case "*":
+				star = max(star, q)
+			}
+		}
+	}
+	if gz >= 0 {
+		return gz > 0
+	}
+	return star > 0
+}
+
+// gzipped is b under the gzip content coding, at the default level: 30% of
+// an 11.5 MB storm GeoJSON in about 160 ms on one core.
+func gzipped(b []byte) ([]byte, error) {
+	var buf bytes.Buffer
+	zw := gzip.NewWriter(&buf)
+	if _, err := zw.Write(b); err != nil {
+		return nil, fmt.Errorf("server: gzip: %w", err)
+	}
+	if err := zw.Close(); err != nil {
+		return nil, fmt.Errorf("server: gzip: %w", err)
+	}
+	return buf.Bytes(), nil
 }
 
 // noneMatch reports whether any If-None-Match field line lists tag under the

@@ -14,11 +14,13 @@ import (
 // maxConcurrentDiscoveries upstream discoveries run together, and every
 // request still gets its answer.
 func TestDiscoveryConcurrencyIsBoundedAcrossKeys(t *testing.T) {
-	pt := newParts(t)
 	codes := []string{
 		"ATX", "TLX", "IND", "FWS", "OKX", "LOT", "MPX", "DMX", "BOX", "JAX",
 		"MLB", "AMX", "HGX", "LZK", "SHV", "ICT", "EAX", "GRB", "DTX", "CLE",
 	}
+	// Every site's render is admitted: the bound under test is discovery's,
+	// and a queue smaller than the sites failed some with queue_full.
+	pt := newPartsQ(t, 2, len(codes))
 	var cur, peak atomic.Int32
 	pt.l2.set(func(f *fakeFetcher) {
 		f.onLatest = func() {

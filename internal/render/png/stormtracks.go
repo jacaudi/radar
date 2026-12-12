@@ -33,6 +33,9 @@ func (a *annotator) stormTracks(st *scan.StormTracks) []spot {
 		return nil
 	}
 	dc, ppt := a.dc, a.ppt
+	// Whatever is drawn after the tracks gets the context as it was.
+	dc.Push()
+	defer dc.Pop()
 	dc.SetLineCapRound()
 	dc.SetLineJoinRound()
 	// Lines first, casing under ink, so no line crosses a marker.

@@ -57,7 +57,9 @@ func (p *Pipeline) serveAt(ctx context.Context, r Request, srcName string, src S
 	if err != nil {
 		return Response{}, err
 	}
-	resp.Final = final(p.now(), at, *cand, resp)
+	// An answer missing a requested overlay can still change once the
+	// overlay's product is published, so it is never pinned.
+	resp.Final = final(p.now(), at, *cand, resp) && overlaysDrawn(r, resp)
 	return resp, nil
 }
 

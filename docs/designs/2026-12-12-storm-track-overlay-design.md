@@ -26,6 +26,8 @@ of the design #50 relies on.
   (`overlay must be a comma-separated list of [storm_tracks]`). Names are
   case-sensitive, like `require`.
 - Unknown query parameters stay ignored.
+- `radarclient.WithOverlays` sends the names sorted and once each, so one set
+  is one URL to a cache.
 
 ## 3. Which NST Is Drawn **(owner)**
 
@@ -112,14 +114,19 @@ AZ/RAN within ±1° and ±1 nmi.
 - **Adding #50.** A second overlay is:
   - a new `Overlay` implementation;
   - a member of `scan.Overlays`;
-  - a draw file in each renderer;
+  - a draw file in each renderer, called from the one place each renderer
+    draws overlays (`annotate` in PNG, `appendOverlays` in GeoJSON);
   - one entry in the map.
 
-  None of the existing overlays is edited.
+  None of the existing overlays is edited. `Match` must depend only on the
+  scan's site and start time, because that is what its memo is keyed on.
 - **Matching.** Matches are single-flighted and memoised per (overlay, site,
   scan time) for `DISCOVERY_TTL_SECONDS`. They run under the service root
-  context with a discovery slot, as a discovery does. Expired memo entries are
-  dropped on each store, so `at=` requests cannot grow the memo without bound.
+  context with a discovery slot, as a discovery does. They share the
+  discovery slots (8): a burst of overlay requests for new scans can make an
+  unrelated discovery wait for a slot, bounded by its own 30 s deadline, as a
+  burst of discoveries already can. Expired memo entries are dropped on each
+  store, so `at=` requests cannot grow the memo without bound.
 - **The cache key** gains `|o<name>=<matched identity or ->` per requested
   overlay. It gains nothing when no overlay is requested. The `ETag` follows
   the key, so it changes when the NST for a scan is published.
@@ -127,7 +134,10 @@ AZ/RAN within ±1° and ±1 nmi.
   the scan's own download and decode.
 - **Failures.** A failed listing or a failed load fails the request: a corrupt
   NST is `502 decode_failed`. A render without the tracks is never served or
-  cached in place of one that has them.
+  cached in place of one that has them. Under `require=`, an overlay's decode
+  failure is the request's error, never a rung the ladder steps over.
+- **Pinning.** An `at=` answer that did not draw every requested overlay is
+  never `immutable`: the product may still be published.
 
 ## 7. Out of Scope
 

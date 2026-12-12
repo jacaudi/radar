@@ -259,7 +259,7 @@ func (p *Pipeline) earlierSnapshot(k discKey, ref scan.Ref, w window) (scan.Ref,
 func (p *Pipeline) tryRung(ctx context.Context, r Request, src Source, rend Renderer, ref scan.Ref, opts scan.RenderOptions, floor float64, format string) (resp Response, passed bool, err error) {
 	resp, err = p.serveRef(ctx, r, src, rend, ref, opts, floor, format)
 	if err != nil {
-		if !ref.Complete && (isDecodeFailed(err) || errors.Is(err, scan.ErrTiltNotScanned)) {
+		if !ref.Complete && !errors.As(err, new(*overlayError)) && (isDecodeFailed(err) || errors.Is(err, scan.ErrTiltNotScanned)) {
 			return Response{}, false, nil
 		}
 		return Response{}, false, err

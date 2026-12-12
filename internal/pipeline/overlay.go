@@ -18,7 +18,9 @@ import (
 type Overlay interface {
 	// Match returns the overlay object to draw over the scan ref, or nil when
 	// there is none. Its Identity is part of the payload's cache key, so a
-	// match that changes (a product published later) is drawn again.
+	// match that changes (a product published later) is drawn again. The
+	// answer must depend only on the ref's site and ScanTime: the pipeline
+	// memoises it on those, for DISCOVERY_TTL, across sources and products.
 	Match(ctx context.Context, ref scan.Ref) (*scan.Ref, error)
 	// Load downloads and decodes the matched object into its member of dst
 	// and returns the overlay's status for the metadata.
@@ -108,6 +110,11 @@ func (p *Pipeline) matchOverlay(ctx context.Context, name string, ov Overlay, re
 		return m, nil
 	}
 	ch := p.group.DoChan(key.String(), func() (any, error) { //nolint:contextcheck // the flight runs under the service root context, never a caller's (design §6.1)
+		// Re-check: a flight that finished while this caller was between its
+		// miss and the group may already have filled the entry.
+		if m, ok := p.cachedOverlayMatch(key); ok {
+			return m, nil
+		}
 		return guard(func() (any, error) {
 			fctx, cancel := context.WithTimeout(p.root, discoveryTimeout)
 			defer cancel()
@@ -168,6 +175,32 @@ func (p *Pipeline) storeOverlayMatch(key overlayDiscKey, m *scan.Ref) {
 	p.ovMatch[key] = discovered{ref: m, at: now, ttl: ttl}
 }
 
+// overlayError marks a failure to load an overlay, so the require ladder
+// never reads an overlay's decode failure as the scan's (tryRung). It
+// unwraps to the overlay's own error, whose code the request fails with.
+type overlayError struct{ err error }
+
+func (e *overlayError) Error() string { return e.err.Error() }
+func (e *overlayError) Unwrap() error { return e.err }
+
+// overlaysDrawn reports whether resp drew every overlay r asked for. An
+// answer without the statuses (a NotModified that rendered nothing) cannot
+// tell, and counts as not drawn.
+func overlaysDrawn(r Request, resp Response) bool {
+	if len(r.Overlays) == 0 {
+		return true
+	}
+	if len(resp.Metadata.Overlays) != len(r.Overlays) {
+		return false
+	}
+	for _, st := range resp.Metadata.Overlays {
+		if !st.Drawn {
+			return false
+		}
+	}
+	return true
+}
+
 // loadOverlays loads every matched overlay into opts and returns the
 // metadata's statuses, in name order; nil when none was requested. An
 // overlay that matched nothing is reported as not drawn.
@@ -183,7 +216,7 @@ func loadOverlays(ctx context.Context, ms []overlayMatch, opts *scan.RenderOptio
 		}
 		st, err := m.ov.Load(ctx, *m.ref, &opts.Overlays)
 		if err != nil {
-			return nil, err
+			return nil, &overlayError{err: err}
 		}
 		out = append(out, st)
 	}

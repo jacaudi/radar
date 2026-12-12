@@ -353,7 +353,7 @@ func scanHeaderDocs(names ...string) map[string]*huma.Param {
 		"ETag": `A weak entity tag, W/"<hash>", with -gzip inside the quotes for gzip-coded GeoJSON. ` +
 			"The same scan, options, encoding, content coding and service version give the same tag; unknown query parameters do not change it.",
 		"Cache-Control": "max-age=30, stale-while-revalidate=60, stale-if-error=300; or max-age=86400, immutable for an at= scan " +
-			"resolved more than 30 minutes after at, complete, with a later volume in the archive.",
+			"resolved more than 30 minutes after at, complete, with a later volume in the archive and every requested overlay drawn.",
 		"Vary":                          "Accept-Encoding, on raw GeoJSON only.",
 		"Content-Encoding":              "gzip, on raw GeoJSON when Accept-Encoding allows it.",
 		"Access-Control-Allow-Origin":   "*, on every /v1/scan response.",

@@ -2,6 +2,7 @@ package radarclient
 
 import (
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -254,6 +255,7 @@ const OverlayStormTracks Overlay = "storm_tracks"
 // A service older than this release ignores the parameter and draws nothing,
 // so deploy the service before relying on it.
 //
+// The names are sent sorted and once each, so one set is one URL to a cache.
 // No overlays is a no-op, as with WithRequire: overlay= is never sent.
 func WithOverlays(overlays ...Overlay) SharedOption {
 	return SharedOption{setShared: func(q url.Values) {
@@ -264,7 +266,9 @@ func WithOverlays(overlays ...Overlay) SharedOption {
 		for i, o := range overlays {
 			names[i] = string(o)
 		}
-		q.Set("overlay", strings.Join(names, ","))
+		// Sorted and once, so one set is one URL to a cache.
+		slices.Sort(names)
+		q.Set("overlay", strings.Join(slices.Compact(names), ","))
 	}}
 }
 

@@ -163,12 +163,20 @@ func (w *nstWalker) packets(b []byte, parent int) error {
 	return nil
 }
 
-// stormIDs starts a cell for each (I, J, two characters) entry of a packet 15.
+// stormIDs starts a cell for each (I, J, two characters) entry of a packet
+// 15. A storm ID is a letter and a digit (SCIT's A0 to Z9); an ID with any
+// byte outside A-Z and 0-9 is malformed, so no renderer ever has to escape
+// one.
 func (w *nstWalker) stormIDs(data []byte) error {
 	if len(data) == 0 || len(data)%stormIDLen != 0 {
 		return failf("storm ID packet of %d bytes", len(data))
 	}
 	for ; len(data) > 0; data = data[stormIDLen:] {
+		for _, c := range data[4:6] {
+			if (c < 'A' || c > 'Z') && (c < '0' || c > '9') {
+				return failf("storm ID byte %#x", c)
+			}
+		}
 		w.p.Cells = append(w.p.Cells, NSTCell{
 			ID:      string(data[4:6]),
 			Current: NSTPoint{i16(data), i16(data[2:])},

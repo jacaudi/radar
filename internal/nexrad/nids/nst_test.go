@@ -239,6 +239,17 @@ func TestDecodeNSTHostileBytes(t *testing.T) {
 	}
 }
 
+// validStormID is what a decoded storm ID may be.
+var validStormID = regexp.MustCompile(`^[0-9A-Z]{2}$`)
+
+// cellsIfAny is p's cells, none for a nil p.
+func (p *NST) cellsIfAny() []NSTCell {
+	if p == nil {
+		return nil
+	}
+	return p.Cells
+}
+
 func FuzzDecodeNST(f *testing.F) {
 	f.Add(readFixture(f, "nst_ewx.nids"))
 	f.Add(readFixture(f, "nst_lsx.nids"))
@@ -247,6 +258,11 @@ func FuzzDecodeNST(f *testing.F) {
 		p, err := DecodeNST(t.Context(), b)
 		if err == nil && p == nil {
 			t.Fatal("nil product without an error")
+		}
+		for _, c := range p.cellsIfAny() {
+			if !validStormID.MatchString(c.ID) {
+				t.Fatalf("decoded storm ID %q", c.ID)
+			}
 		}
 	})
 }
@@ -258,5 +274,25 @@ func TestDecodeNSTWithNoCells(t *testing.T) {
 	p := decodeNST(t, "nst_atx_empty.nids")
 	if len(p.Cells) != 0 || !p.VolumeTime.Equal(time.Date(2026, 12, 12, 3, 49, 33, 0, time.UTC)) {
 		t.Errorf("decoded %d cells at %v", len(p.Cells), p.VolumeTime)
+	}
+}
+
+// TestDecodeNSTRejectsBadStormIDs: a storm ID is a letter and a digit; any
+// other byte is malformed input, never text a renderer has to escape.
+func TestDecodeNSTRejectsBadStormIDs(t *testing.T) {
+	raw := readFixture(t, "nst_ewx.nids")
+	// The first packet 15 holding one ID: code 15, length 6.
+	at := bytes.Index(raw[msgStart(raw)+headersLen:], []byte{0, 15, 0, 6})
+	if at < 0 {
+		t.Fatal("no storm ID packet in the fixture")
+	}
+	id := msgStart(raw) + headersLen + at + pktHeaderLen + 4
+	if got := string(raw[id : id+2]); got != "O0" {
+		t.Fatalf("first storm ID = %q, want O0", got)
+	}
+	for _, bad := range []string{"\xff0", "O\x01", "o0", "O ", "\"0", "\\0"} {
+		c := bytes.Clone(raw)
+		copy(c[id:], bad)
+		requireNSTFailed(t, c)
 	}
 }

@@ -257,3 +257,38 @@ func TestOverlayNamesListsTheConfiguredOverlays(t *testing.T) {
 		t.Errorf("OverlayNames = %v", got)
 	}
 }
+
+// TestOverlayDecodeFailureIsNotASkippedRung: under require, an incomplete
+// scan whose NST fails to decode is the request's 502, not a rung the ladder
+// steps over as a volume still being written (tryRung).
+func TestOverlayDecodeFailureIsNotASkippedRung(t *testing.T) {
+	pt, ov := newOverlayParts(t)
+	pt.l2.set(func(f *fakeFetcher) { f.complete = false })
+	ov.set(func(o *fakeOverlay) {
+		o.match = nst(when)
+		o.loadErr = &scan.Error{Code: scan.DecodeFailed, Detail: "bad NST"}
+	})
+	_, err := pt.p.Serve(t.Context(), req(withOverlays(scan.OverlayStormTracks), func(r *Request) { r.Require = scan.RequireSweep }))
+	wantCode(t, err, scan.DecodeFailed)
+}
+
+// TestAtWithoutTheTracksIsNotFinal: an at= answer that could not draw a
+// requested overlay may still change once the product is published, so it
+// is not marked immutable; with the tracks drawn it is.
+func TestAtWithoutTheTracksIsNotFinal(t *testing.T) {
+	for _, drawn := range []bool{false, true} {
+		pt, ov := newOverlayParts(t)
+		pt.clock.set(atTime.Add(2 * time.Hour))
+		ref := archiveVol("arch", true, atTime.Add(-3*time.Minute))
+		ref.Superseded = true
+		setNewestIn(pt.l2, ref)
+		if drawn {
+			ov.set(func(o *fakeOverlay) { o.match = nst(ref.ScanTime) })
+		}
+		plain := mustServe(t, pt.p, atReq(atTime))
+		with := mustServe(t, pt.p, atReq(atTime, withOverlays(scan.OverlayStormTracks)))
+		if !plain.Final || with.Final != drawn {
+			t.Errorf("drawn %v: Final without overlay %v, with %v; want true, %v", drawn, plain.Final, with.Final, drawn)
+		}
+	}
+}

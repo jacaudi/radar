@@ -148,7 +148,7 @@ func (r *Renderer) drawReport(ctx context.Context, d *scan.DecodedScan, excluded
 	if err := ctx.Err(); err != nil {
 		return nil, nil, nil, fmt.Errorf("png: %w", err)
 	}
-	rep := r.annotate(dc, v, d, centerLat, centerLon, opts.Overlays.StormTracks)
+	rep := r.annotate(dc, v, d, centerLat, centerLon, opts.Overlays)
 
 	img := image.NewRGBA(image.Rect(0, 0, l.width, l.height))
 	fillWhite(img)

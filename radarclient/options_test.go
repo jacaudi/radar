@@ -260,7 +260,7 @@ func TestWithOverlays_WritesACommaSeparatedList(t *testing.T) {
 	} {
 		q := url.Values{}
 		apply(q)
-		if got, want := q.Get("overlay"), "storm_tracks,probsevere"; got != want {
+		if got, want := q.Get("overlay"), "probsevere,storm_tracks"; got != want {
 			t.Errorf("%s: q[overlay] = %q, want %q", side, got, want)
 		}
 		if len(q) != 1 {
@@ -277,5 +277,14 @@ func TestWithOverlays_NoneIsANoOp(t *testing.T) {
 	WithOverlays().applyGeoJSON(q)
 	if _, ok := q["overlay"]; ok {
 		t.Errorf("query = %v, want no overlay key", q)
+	}
+}
+
+func TestWithOverlays_SortsAndDropsRepeats(t *testing.T) {
+	// One set, one URL: a cache keys on the URL (docs/schema/scan-http-caching.md).
+	q := url.Values{}
+	WithOverlays("b", OverlayStormTracks, "b").applyPNG(q)
+	if got, want := q.Get("overlay"), "b,storm_tracks"; got != want {
+		t.Errorf("q[overlay] = %q, want %q", got, want)
 	}
 }

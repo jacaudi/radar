@@ -13,7 +13,8 @@ import (
 // storm_id and a kind; the points at known times also carry minutes from the
 // volume (0, then 15, 30, ...). Coordinates are rounded to five decimals, as
 // the isobands' are. more says features were written before. A nil st, or
-// one with no cells, writes nothing.
+// one with no cells, writes nothing. Storm IDs are a letter and a digit
+// (nids.DecodeNST refuses anything else), so quoting needs no JSON escape.
 func appendStormTracks(buf []byte, more bool, st *scan.StormTracks) []byte {
 	if st == nil {
 		return buf

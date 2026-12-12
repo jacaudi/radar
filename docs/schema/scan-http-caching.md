@@ -17,7 +17,7 @@ should see. The OpenAPI document at `/openapi.json` declares the same headers.
   the service's own interval for looking for a newer scan. A cache may serve the
   stored copy for 60 s more while it revalidates, and for 300 s while the
   service fails ([RFC 5861](https://www.rfc-editor.org/rfc/rfc5861.html)).
-- **Pinned.** An `at=` answer is pinned only when all three hold:
+- **Pinned.** An `at=` answer is pinned only when all four hold:
   1. `at` is more than 30 minutes ago. Past that point a past `at` always
      resolves to the same scan, from the archive. Inside it, the answer comes
      from the live view and can still move as that view catches up.
@@ -25,6 +25,9 @@ should see. The OpenAPI document at `/openapi.json` declares the same headers.
   3. The archive listing that found the scan also holds a later volume of the
      site. That listing covers the UTC day of `at`, so when the next volume
      starts after midnight the answer stays on the short policy.
+  4. Every overlay the request named was drawn (`"drawn":true` in the
+     metadata's `overlays`). An overlay's product can be published after
+     the scan, and the answer then changes.
 
   The pin assumes, as `at=` itself does, that volumes reach the archive in
   the order they started: a volume that arrived after a later one would

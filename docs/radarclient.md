@@ -95,6 +95,7 @@ any case). An unknown site returns `ErrUnknownSite` with no network request.
 | `WithEncoding(EncodingRaw or EncodingBase64)` | both | How the service wraps the answer; see below. |
 | `WithRequire(RequireSweep or RequireVolume)` | both | Serve only a full image: `RequireSweep` a 360° sweep, `RequireVolume` a complete volume. An empty string is ignored. An older service ignores the parameter and may still serve a partial. |
 | `WithAt(time.Time)` | both | Serve the newest scan whose volume started at or before the time, within 20 minutes; else `ErrNoRecentScan`, also with `WithRequire` when no volume in the window meets it. Sent in UTC, whole seconds. More than a minute ahead of the service's clock is `ErrUnsupported`. The zero time is ignored. An older service ignores the parameter and serves the newest scan. |
+| `WithTilt(int)` | both | Serve the n-th distinct elevation angle, 1 the lowest. Level III reflectivity has tilts 1 to 6 (`N0B`, `NAB`, `N1B`, `NBB`, `N2B`, `N3B`), each the product's slot; a Level II volume has its VCP's. Below 1, or past a Level III product's tilts, is `ErrUnsupported`; a tilt the scan does not have is `ErrNoRecentScan`. Zero is ignored. An older service ignores the parameter and serves tilt 1. |
 | `WithWidth(int)`, `WithHeight(int)` | PNG | Pixels, 200 to 4000. Service defaults 1000 and 1100. |
 | `WithRangeKM(float64)` | PNG | Plotted range, 10 to 460 km. Service default 150. |
 | `WithCenter(lat, lon)` | PNG | Re-centres the map; both values are always sent together. |
@@ -126,10 +127,11 @@ fmt.Println(m.Site, m.ICAO, m.Source, m.Product, m.ScanTime, m.DataAgeSeconds)
 |---|---|---|
 | `Site`, `ICAO` | `string` | The three-letter and four-letter site codes. |
 | `Source` | `Source` | Compares with `SourceL2` and `SourceL3`. |
-| `Product`, `RequestedProduct` | `string` | What was served and what was asked for. For Level III they are always equal: a request for `N0B` never falls back to `N0Q`, and `N0Q` is served only when asked for by name. |
+| `Product`, `RequestedProduct` | `string` | What was served and what was asked for. For Level III they are always equal: a request for `N0B` never falls back to `N0Q`, and `N0Q` is served only when asked for by name. A Level III tilt above 1 is its own product: `WithTilt(3)` reads `N1B` in both. |
 | `Format` | `string` | `png` or `geojson`. |
 | `ScanTime` | `time.Time` | The scan time, in UTC. |
-| `ElevationDeg` | `float64` | The sweep's elevation angle. |
+| `ElevationDeg` | `float64` | The served sweep's elevation angle. |
+| `Tilt` | `int` | The served sweep's tilt: its 1-based index among the scan's distinct angles. 0 from a service older than tilts. |
 | `VCP` | `int` | The volume coverage pattern. |
 | `BBox` | `[]float64` | The extent of the data, not of the rendered view. Nil is a normal value (for example an empty GeoJSON). |
 | `DataAgeSeconds` | `float64` | Age of the scan, recomputed on every request. |

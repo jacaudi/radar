@@ -50,6 +50,8 @@ Every `200` and `304` carries a weak entity tag: `W/"<32 hex digits>"`, with
 - what identifies the rendered payload: source, site, product, requested
   product, format, the scan's identity and how much of the volume it holds,
   size, range, centre and dBZ floor;
+- the tilt, when a tilt other than 1 was asked for (`tilt=1` shares the tag of
+  the request without one);
 - the `require` value it was served under;
 - the service version, so a release that draws the same scan differently gets
   a new tag;
@@ -150,7 +152,7 @@ A cache keys on the URL as a string, so one image should have one URL:
 - the query parameters sorted by name, as Go's `url.Values.Encode` sorts and
   escapes them (`radarclient` builds its queries that way);
 - defaults left out: `source=l2`, `format=png`, `encoding=raw`, `width=1000`,
-  `height=1100`, `range_km=150`;
+  `height=1100`, `range_km=150`, `tilt=1`;
 - no unknown parameters. The service ignores them, but each one is a separate
   cache entry in front of it;
 - `at` in UTC, RFC 3339 with `Z` and whole seconds.

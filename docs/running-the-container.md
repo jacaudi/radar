@@ -246,6 +246,41 @@ error; none has been seen (809 of 809 volumes reached the archive within 0–2 s
 Deploy the service before clients send `at`: an older release ignores the
 parameter and silently serves the newest scan.
 
+**A higher tilt.** `tilt` picks the elevation angle: `1` is the lowest (the
+default), `2` the next, and so on. It counts distinct angles, so the SAILS
+repeats of the lowest angle and the paired scans below 1.8° are one tilt each.
+Level III reflectivity has six tilts, `N0B`, `NAB`, `N1B`, `NBB`, `N2B` and
+`N3B` (0.5°, 0.9°, 1.3°, 1.8°, 2.4° and 3.1° under the VCPs in use in December
+2026). A Level II volume has as many as its VCP: 9 in VCP 35, 15 in VCP 215.
+
+```bash
+curl -s -o katx-t3.png "http://localhost:8080/v1/scan/KATX?tilt=3"
+```
+
+The image's footer (`KATX  •  1.3° (tilt 3) base reflectivity  •  …`) and
+the `X-Radar-Metadata` header (`"elevation_deg":1.2744140625,"tilt":3`) name the
+served tilt and its angle. A Level III tilt is served as its own product, so
+`product` reads `N1B` for `tilt=3`. Level III upper tilts are made once per
+volume, so the newest can be a volume older than the newest `N0B`. A Level
+III tilt is the product's slot: VCPs 31 and 32 make no `NAB` or `NBB` and put
+`N1B`–`N3B` at other angles, so there `tilt=2` serves the newest `NAB` of
+today or yesterday, which can be hours old. Check `scan_time`;
+`elevation_deg` always reports the served angle.
+
+Anything other than a whole number of 1 or more, an empty value included, is
+`400 unsupported` (`tilt must be a whole number of 1 or more, such as
+tilt=2`), and so is a Level III tilt past the product's (`tilt must be 1 to 6
+for l3 product N0B (N0B NAB N1B NBB N2B N3B)`). A tilt the VCP does not have
+is `404 no_recent_scan` listing the ones it has (`VCP 35 has no tilt 10; its
+tilts are 1=0.5° 2=0.9° …`). A Level II volume still being written may not
+have reached the tilt yet: the newest complete volume before it is served
+instead. The `404` (`the volume has not scanned tilt 9 (8.0°); it has 1=0.5°
+…`) stands when there is no such volume, and when a complete volume lacks the
+tilt, as when AVSET ends a volume before its top tilts. `require` judges the
+served tilt's sweep. With `at`, only the newest volume steps back this way: a
+past volume without the tilt is the `404`. `tilt=1` is the request
+without one, with the same cache entry and ETag.
+
 **Site identifiers** are interchangeable and case-insensitive (`ATX`, `KATX`,
 `katx`).
 

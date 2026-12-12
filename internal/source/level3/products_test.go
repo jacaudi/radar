@@ -109,3 +109,61 @@ func TestDecodeRefusesAFileOfAnotherProduct(t *testing.T) {
 		wantCode(t, err, scan.DecodeFailed)
 	}
 }
+
+// Each catalog product has its tilts as rows of the tilt catalogue (issue #47):
+// velocity's three lowest, the dual-pol products' six.
+func TestCatalogProductsHaveTheirTiltKeys(t *testing.T) {
+	s := New(nil)
+	for product, want := range map[string][]string{
+		"velocity":                  {"N0G", "NAG", "N1G"},
+		"correlation_coefficient":   {"N0C", "NAC", "N1C", "NBC", "N2C", "N3C"},
+		"differential_reflectivity": {"N0X", "NAX", "N1X", "NBX", "N2X", "N3X"},
+	} {
+		if got := s.Tilts(product); !slices.Equal(got, want) {
+			t.Errorf("Tilts(%q) = %v, want %v", product, got, want)
+		}
+	}
+}
+
+// correlation_coefficient at tilt 3 is N1C: the pipeline lists the key, the
+// ref serves it and keeps the product's name as requested, and the decoded
+// scan is tilt 3 in correlation coefficient's units.
+func TestCorrelationCoefficientTiltThreeIsN1C(t *testing.T) {
+	s, b := newTestSource()
+	b.put(key("N1C", today(0, 5)), fixture(t, "hgx_n0c.nids"))
+	b.put(key("N0C", today(0, 6)), nil)
+	ref, err := s.Latest(t.Context(), tlx, s.Tilts("correlation_coefficient")[2])
+	if err != nil || ref == nil {
+		t.Fatalf("Latest = %v, %v", ref, err)
+	}
+	if ref.Product != "N1C" || ref.RequestedProduct != "correlation_coefficient" || ref.Identity != key("N1C", today(0, 5)) {
+		t.Fatalf("ref %s / %s %s, want N1C / correlation_coefficient", ref.Product, ref.RequestedProduct, ref.Identity)
+	}
+	raw, err := s.Download(t.Context(), *ref)
+	if err != nil {
+		t.Fatal(err)
+	}
+	d, err := s.Decode(t.Context(), raw, *ref)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lo, hi := math.Inf(1), math.Inf(-1)
+	for _, v := range d.REF {
+		if !math.IsNaN(float64(v)) {
+			lo, hi = min(lo, float64(v)), max(hi, float64(v))
+		}
+	}
+	if d.Tilt != 3 || d.Product != "N1C" || d.RequestedProduct != "correlation_coefficient" || lo < 0.2 || hi > 1.06 {
+		t.Errorf("tilt %d product %s/%s range %v..%v", d.Tilt, d.Product, d.RequestedProduct, lo, hi)
+	}
+}
+
+// A reflectivity tilt stays its own product in both fields (issue #47).
+func TestReflectivityTiltIsItsOwnProduct(t *testing.T) {
+	s, b := newTestSource()
+	b.put(key("N1B", today(0, 5)), nil)
+	ref, err := s.Latest(t.Context(), tlx, "N1B")
+	if err != nil || ref == nil || ref.Product != "N1B" || ref.RequestedProduct != "N1B" {
+		t.Fatalf("ref %+v, %v; want N1B in both", ref, err)
+	}
+}

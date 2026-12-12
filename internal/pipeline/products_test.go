@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/jacaudi/radar/internal/scan"
+	"github.com/jacaudi/radar/internal/source/level3"
 )
 
 // withVelocity adds the catalogue's velocity product to the l2 fake source.
@@ -155,4 +156,52 @@ func TestCompleteVolumeWithoutTheFieldIsNoRecentScan(t *testing.T) {
 	pt.l2.set(func(f *fakeFetcher) { f.complete = true })
 	_, err := pt.p.Serve(t.Context(), req(func(r *Request) { r.Product = "velocity" }))
 	wantCode(t, err, scan.NoRecentScan)
+}
+
+// withLevel3Catalogue gives the l3 fake source the real Level III product list
+// and tilt catalogue.
+func withLevel3Catalogue(pt *parts) {
+	l3src := level3.New(nil)
+	src := pt.p.sources["l3"]
+	src.Products, src.Tilts = l3src.Products(), l3src.Tilts
+	pt.p.sources["l3"] = src
+	var keys []string
+	for _, p := range l3src.Products() {
+		keys = append(keys, l3src.Tilts(p)...)
+	}
+	pt.l3.set(func(f *fakeFetcher) { f.products = keys })
+}
+
+// product=correlation_coefficient&tilt=3 on Level III lists and serves N1C,
+// the product's tilt-3 key, at tilt 3 (issues #47, #48).
+func TestLevel3ProductTiltServesItsKey(t *testing.T) {
+	pt := newParts(t)
+	withLevel3Catalogue(pt)
+	got := mustServe(t, pt.p, l3Req(withTilt(3), func(r *Request) { r.Product = "correlation_coefficient" }))
+	if r := pt.l3.lastDownloaded(); r.Product != "N1C" || r.Tilt != 3 {
+		t.Errorf("served %s at tilt %d, want N1C at tilt 3", r.Product, r.Tilt)
+	}
+	if got.Metadata.Tilt != 3 {
+		t.Errorf("metadata tilt %d, want 3", got.Metadata.Tilt)
+	}
+	// Velocity has three Level III tilts.
+	_, err := pt.p.Serve(t.Context(), l3Req(withTilt(4), func(r *Request) { r.Product = "velocity" }))
+	if se := wantCode(t, err, scan.Unsupported); !strings.Contains(se.Detail, "tilt must be 1 to 3 for l3 product velocity (N0G NAG N1G)") {
+		t.Errorf("detail %q", se.Detail)
+	}
+	// min_dbz is refused for the product, whatever the tilt.
+	floor := 20.0
+	_, err = pt.p.Serve(t.Context(), l3Req(withTilt(3), func(r *Request) { r.Format, r.Product, r.MinDBZ = "geojson", "correlation_coefficient", &floor }))
+	wantCode(t, err, scan.Unsupported)
+}
+
+// Level II velocity at a higher tilt whose Doppler cut the newest volume has
+// not reached is served from the volume before it, as tilt 1 is.
+func TestLevel2VelocityTiltNotScannedServesTheVolumeBefore(t *testing.T) {
+	pt := fieldless(t)
+	pt.l2.set(failTiltOn("vol-1", notScanned()))
+	got := mustServe(t, pt.p, req(withTilt(3), func(r *Request) { r.Product = "velocity" }))
+	if r := pt.l2.lastDownloaded(); r.Identity != "v1" || r.Tilt != 3 || got.Metadata.Tilt != 3 {
+		t.Errorf("served %s at tilt %d (metadata %d), want v1 at 3", r.Identity, r.Tilt, got.Metadata.Tilt)
+	}
 }

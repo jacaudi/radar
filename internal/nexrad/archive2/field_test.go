@@ -144,3 +144,25 @@ func TestSelectFieldSweepPrefersTheSurveillanceCutForDualPol(t *testing.T) {
 		t.Errorf("ZDR with no surveillance cut carrying it: sweep %d, %v; want 1", i, err)
 	}
 }
+
+// Above the lowest tilt the field chooser works per tilt: KIND's VCP 212 has
+// a surveillance and a Doppler cut at 0.88° too (sweeps 2 and 3), so tilt 2
+// velocity is sweep 3 and tilt 2 differential reflectivity sweep 2.
+func TestDecodeTiltFieldAtTiltTwo(t *testing.T) {
+	raw := readFixture(t, "l2_storm.bin")
+	for _, tc := range []struct {
+		field Field
+		sweep int
+	}{{FieldVEL, 3}, {FieldZDR, 2}, {FieldRHO, 2}} {
+		got, err := DecodeTiltField(t.Context(), raw, 2, tc.field)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got.SweepIndex != tc.sweep || got.Tilt != 2 || math.Abs(got.FixedAngle-0.87890625) > 1e-6 {
+			t.Errorf("%v: sweep %d tilt %d at %v°, want sweep %d tilt 2 at 0.879°", tc.field, got.SweepIndex, got.Tilt, got.FixedAngle, tc.sweep)
+		}
+		if statsOf(got.Radials, tc.field).valid == 0 {
+			t.Errorf("%v: no valid gates", tc.field)
+		}
+	}
+}

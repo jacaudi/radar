@@ -135,3 +135,20 @@ func TestNewestInNamesTheRequestedProduct(t *testing.T) {
 		t.Errorf("ref names %q / %q, want velocity", ref.Product, ref.RequestedProduct)
 	}
 }
+
+// tilt reaches the product's cut: velocity at tilt 2 is the 0.88° Doppler cut.
+func TestDecodeVelocityAtTiltTwo(t *testing.T) {
+	raw, err := os.ReadFile(filepath.Join(fixturesDir, "l2_storm.bin"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ref := testRef()
+	ref.Product, ref.RequestedProduct, ref.Tilt = "velocity", "velocity", 2
+	d, err := newSource(&fakeBucket{fakeLister: newRing().finish(false)}).Decode(t.Context(), raw, ref)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, n := rangeOf(d.REF); d.Tilt != 2 || math.Abs(d.ElevationDeg-0.87890625) > 1e-6 || n == 0 {
+		t.Errorf("tilt %d at %v° with %d values, want tilt 2 at 0.879°", d.Tilt, d.ElevationDeg, n)
+	}
+}

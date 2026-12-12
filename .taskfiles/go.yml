@@ -58,7 +58,19 @@ tasks:
       # on the command: a task-level env: block loses to a value exported in the
       # caller's shell (measured), so an exported CGO_ENABLED=0 would reach go
       # test and fail it with "-race requires cgo".
-      - CGO_ENABLED=1 go test -race {{.GO_PKGS}}
+      #
+      # -timeout is per test binary (package). go test's 10m default is too
+      # close: under -race on CI's 4-vCPU runners, nexrad/archive2,
+      # render/geojson and render/png run concurrently and take 382-573 s
+      # each on a normal runner, and runner speed varies about 1.5-1.9x
+      # (2026-12-12: packages no PR touched, such as geo and source/level2,
+      # ran 50-90% slower on some runs, and all three timed out at 600 s).
+      # Their wall time is set by contention for the cores, so trimming one
+      # package's tests (PR #63: archive2 270.6 s -> 171.2 s alone) does not
+      # take all three well under 10 minutes on a slow runner. 20m covers the
+      # slowest runner seen with room to spare; a package that hangs still
+      # fails, within the job's limit.
+      - CGO_ENABLED=1 go test -race -timeout 20m {{.GO_PKGS}}
 
   test-integration:
     desc: Run the integration tests against the service at RADAR_BASE_URL

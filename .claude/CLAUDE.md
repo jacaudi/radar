@@ -107,7 +107,7 @@ task viewer        # animated map of N consecutive scans (FRAMES=20), served loc
 task perf          # stage timings of the four source × format pairs (RUNS=10)
 task perf:check    # Go benchmarks vs the committed baseline (testdata/perf/baseline-<arch>.txt)
 task go:ci         # fmt:check, tidy:check, lint, vuln, test
-task go:test       # CGO_ENABLED=1 go test -race $GO_PKGS
+task go:test       # CGO_ENABLED=1 go test -race -timeout 20m $GO_PKGS
 task go:test-integration  # tests tagged `integration`; needs RADAR_BASE_URL, RADAR_SITE
 task go:lint | go:fmt | go:fmt:check | go:tidy:check | go:vuln | go:sync
 ```
@@ -147,7 +147,9 @@ packaged artifact works against real data.
 
 ### 1. Go suite — TDD, with the race detector
 
-`task go:test` runs `CGO_ENABLED=1 go test -race` over `GO_PKGS`: 573 `Test`
+`task go:test` runs `CGO_ENABLED=1 go test -race -timeout 20m` over `GO_PKGS`
+(the 10m default is too close for the three heavy packages on a slow CI
+runner; `.taskfiles/go.yml` gives the measurements): 573 `Test`
 functions, 1 example and 8 benchmarks (counted by `^func Test|Example|Benchmark`
 in `*_test.go`). Write the failing test first.
 

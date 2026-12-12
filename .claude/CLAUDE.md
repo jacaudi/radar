@@ -107,7 +107,7 @@ task viewer        # animated map of N consecutive scans (FRAMES=20), served loc
 task perf          # stage timings of the four source × format pairs (RUNS=10)
 task perf:check    # Go benchmarks vs the committed baseline (testdata/perf/baseline-<arch>.txt)
 task go:ci         # fmt:check, tidy:check, lint, vuln, test
-task go:test       # CGO_ENABLED=1 go test -race $GO_PKGS
+task go:test       # CGO_ENABLED=1 go test -race -timeout 20m $GO_PKGS
 task go:test-integration  # tests tagged `integration`; needs RADAR_BASE_URL, RADAR_SITE
 task go:lint | go:fmt | go:fmt:check | go:tidy:check | go:vuln | go:sync
 ```
@@ -147,10 +147,30 @@ packaged artifact works against real data.
 
 ### 1. Go suite — TDD, with the race detector
 
-`task go:test` runs `CGO_ENABLED=1 go test -race` over `GO_PKGS`: 573 `Test`
+`task go:test` runs `CGO_ENABLED=1 go test -race -timeout 20m` over `GO_PKGS`
+(the 10m default is too close for the three heavy packages on a slow CI
+runner; `.taskfiles/go.yml` gives the measurements): 573 `Test`
 functions, 1 example and 8 benchmarks (counted by `^func Test|Example|Benchmark`
 in `*_test.go`). Write the failing test first.
 
+- **Test-only speed-ups — the code under test is the same** (docs/testing.md):
+  `internal/render/png` `smallOptions(tb)` renders at 400×440 (the default's
+  aspect, 0.16 of the pixels; a render costs its area under -race), or at
+  1000×1100 with `task test TEST_FULL_SIZE=true` / `task ci TEST_FULL_SIZE=true`
+  (sets `RADAR_TEST_FULL_SIZE=1`, read only in `smallOptions`; plain `task
+  test`, `task ci` and CI keep 400×440; only the image size switches, not the
+  shared renders and decodes below);
+  `internal/render/geojson` `defaultRender(tb, id)` shares one default render
+  per reference scan; `internal/nexrad/archive2` `decoded(tb, name)` shares
+  one decode per fixture and `smallHostileArchive` is an 8-message hostile
+  record for tests that set their own budgets. Use the small size or a shared
+  value only where the assertion holds at any size and the test never writes
+  to it. Anything sized in pixels keeps its real size: goldens, label layout
+  and crowding, pixel positions, colour bar and footer, the track limit's
+  map-area scaling. New size-independent render tests use `smallOptions(tb)` /
+  `defaultRender`. `go test` runs with `-timeout 20m` (`.taskfiles/go.yml`):
+  the three heavy -race packages share CI's 4 vCPUs at 382-573 s each and
+  runner speed varies 1.5-1.9x, so the 10m default fails on slow runners.
 - **Golden PNGs**: `internal/render/png/layers_test.go` `TestGolden` compares
   three renders (`katx`, `tlx-n0b`, `l2-storm`) against
   `internal/render/png/testdata/golden/*.png`. After an intended rendering
@@ -265,8 +285,9 @@ detail.
   production never fetches shapefiles.
 - **No Python in the build.** Nothing in `task ci`, `task smoke` or the image
   needs it. The one script left, `internal/nexrad/archive2/testdata/gen_hostile.py`,
-  regenerates a committed fixture; run it with `uvx python`, never `python`,
-  `pip` or `pipx` directly.
+  regenerates the committed hostile records (`hostile_record.bz2`, and
+  `hostile_record_small.bz2` with `gen_hostile.py OUT 8`); run it with
+  `uvx python`, never `python`, `pip` or `pipx` directly.
 
 ## Comments that cite Python
 

@@ -64,8 +64,9 @@ func TestSweepsAreInVCPOrderNotSortedByElevation(t *testing.T) {
 func TestNoVelocityVolumeHasNoSurveillanceCut(t *testing.T) {
 	// Real volume with its velocity stripped: no sweep is a surveillance cut,
 	// so the last candidate with reflectivity wins (sweep 7), where the
-	// velocity rule gave sweep 6.
-	v := katx(t)
+	// velocity rule gave sweep 6. It changes the volume, so it decodes its
+	// own rather than the shared one.
+	v := decodeFixture(t, readFixture(t, "KATX_test.ar2v.gz"))
 	for i := range v.Sweeps {
 		for j := range v.Sweeps[i].Radials {
 			v.Sweeps[i].Radials[j].VEL = nil
@@ -173,7 +174,7 @@ func TestDecodeLowestEqualsFullDecode(t *testing.T) {
 	for _, name := range []string{"KATX_test.ar2v.gz", "l2_storm.bin", "l2_progress.bin", "smoke_l2.bin"} {
 		t.Run(name, func(t *testing.T) {
 			raw := readFixture(t, name)
-			full := decodeFixture(t, raw)
+			full := decoded(t, name)
 			idx, err := selectSweep(full)
 			if err != nil {
 				t.Fatal(err)

@@ -57,6 +57,10 @@ type Request struct {
 	// when the caller did not say, which is auto. It needs a storm-track
 	// overlay.
 	TrackLimit *scan.TrackLimit
+	// ProbMin is the lowest ProbSevere an object of the ProbSevere overlay
+	// needs to be drawn; nil when the caller did not say, which is auto. It
+	// needs the ProbSevere overlay (issue #50).
+	ProbMin *scan.ProbMin
 }
 
 // Response is a served payload with the envelope that travels with it.
@@ -650,6 +654,9 @@ func cacheKey(ref scan.Ref, format string, opts scan.RenderOptions, minDBZ float
 	// Auto, the default, adds nothing, so every other key stays as it was.
 	if k := opts.TrackLimit.Key(); k != "" {
 		fields = append(fields, "l"+k)
+	}
+	if k := opts.ProbMin.Key(); k != "" {
+		fields = append(fields, "p"+k)
 	}
 	return strings.Join(fields, "|")
 }

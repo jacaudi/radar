@@ -15,6 +15,12 @@ vars:
   GO_PKGS: "./radarclient/... ./internal/... ./cmd/..."
   # The same set as directories, for the formatter. Widened alongside GO_PKGS.
   GO_FMT_PATHS: "radarclient internal cmd"
+  # TEST_FULL_SIZE=true runs the render tests that use a reduced image size
+  # (the png package's smallOptions) at their real size, 1000x1100: `task test
+  # TEST_FULL_SIZE=true` or `task ci TEST_FULL_SIZE=true` (owner, 2026-12-13).
+  # The default, and CI, keep the reduced size. It switches the image size
+  # only; docs/testing.md has the rest.
+  TEST_FULL_SIZE: '{{.TEST_FULL_SIZE | default "false"}}'
 
 tasks:
   ci:
@@ -70,7 +76,7 @@ tasks:
       # take all three well under 10 minutes on a slow runner. 20m covers the
       # slowest runner seen with room to spare; a package that hangs still
       # fails, within the job's limit.
-      - CGO_ENABLED=1 go test -race -timeout 20m {{.GO_PKGS}}
+      - CGO_ENABLED=1 RADAR_TEST_FULL_SIZE={{if eq .TEST_FULL_SIZE "true"}}1{{else}}0{{end}} go test -race -timeout 20m {{.GO_PKGS}}
 
   test-integration:
     desc: Run the integration tests against the service at RADAR_BASE_URL

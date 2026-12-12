@@ -391,7 +391,7 @@ func TestPeaksAreKeyedOnTheICAONotTheCode(t *testing.T) {
 		t.Fatalf("fixture site %q / %q", d.Site.Code, d.Site.ICAO)
 	}
 	r := mustRenderer(t, fullStyle())
-	opts := smallOptions()
+	opts := smallOptions(t)
 	_, rep := renderReport(t, r, d, nil, opts)
 	if _, n := count(rep, kindPeak); n != 4 {
 		t.Errorf("KATX draws %d peak markers, want 4", n)

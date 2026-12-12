@@ -120,12 +120,13 @@ func TestStormTracksAreDrawnAlongTheTrack(t *testing.T) {
 func TestNoStormTracksDrawNothing(t *testing.T) {
 	d := loadScan(t, "tlx-n0b")
 	r := mustRenderer(t, fullStyle())
-	want, _, err := r.Render(t.Context(), d, maskFor(t, d), smallOptions())
+	small := smallOptions(t)
+	want, _, err := r.Render(t.Context(), d, maskFor(t, d), small)
 	if err != nil {
 		t.Fatal(err)
 	}
 	opts := withTracks(&scan.StormTracks{})
-	opts.Width, opts.Height = smallOptions().Width, smallOptions().Height
+	opts.Width, opts.Height = small.Width, small.Height
 	got, _, err := r.Render(t.Context(), d, maskFor(t, d), opts)
 	if err != nil {
 		t.Fatal(err)

@@ -127,3 +127,18 @@ func TestStormTracksLoadRejectsGarbage(t *testing.T) {
 	_, err := s.StormTracks().Load(t.Context(), scan.Ref{Site: tlx, Locator: []string{"TLX_NST_x"}}, &scan.Overlays{})
 	wantCode(t, err, scan.DecodeFailed)
 }
+
+// TestStormTracksLoadAVolumeWithNoCells: drawn, with zero cells.
+func TestStormTracksLoadAVolumeWithNoCells(t *testing.T) {
+	s, b := newTestSource()
+	k := "ATX_NST_2026_12_12_03_49_33"
+	b.put(k, fixture(t, "nst_atx_empty.nids"))
+	var dst scan.Overlays
+	st, err := s.StormTracks().Load(t.Context(), scan.Ref{Locator: []string{k}}, &dst)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !st.Drawn || *st.Cells != 0 || dst.StormTracks == nil || len(dst.StormTracks.Cells) != 0 {
+		t.Errorf("status %+v, overlay %+v", st, dst.StormTracks)
+	}
+}

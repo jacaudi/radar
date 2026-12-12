@@ -250,3 +250,13 @@ func FuzzDecodeNST(f *testing.F) {
 		}
 	})
 }
+
+// TestDecodeNSTWithNoCells: a volume without storm cells has no symbology
+// block at all (its offset is 0, ATX 2026-12-12 03:49:33); that is an NST of
+// no cells, not a malformed one.
+func TestDecodeNSTWithNoCells(t *testing.T) {
+	p := decodeNST(t, "nst_atx_empty.nids")
+	if len(p.Cells) != 0 || !p.VolumeTime.Equal(time.Date(2026, 12, 12, 3, 49, 33, 0, time.UTC)) {
+		t.Errorf("decoded %d cells at %v", len(p.Cells), p.VolumeTime)
+	}
+}

@@ -66,14 +66,19 @@ func DecodeNST(ctx context.Context, raw []byte) (*NST, error) {
 	if code != codeNST {
 		return nil, failf("unsupported product")
 	}
-	body, err := symbologyBytes(msg)
-	if err != nil {
-		return nil, err
-	}
 	p := &NST{
 		Lat:        float64(i32(pdb[2:])) * 0.001,
 		Lon:        float64(i32(pdb[6:])) * 0.001,
 		VolumeTime: scanTime(i16(pdb[22:]), i32(pdb[24:])),
+	}
+	// A volume without storm cells has no symbology block: its offset
+	// (halfwords 55-56) is 0, and the text blocks follow the PDB.
+	if i32(pdb[90:]) == 0 {
+		return p, nil
+	}
+	body, err := symbologyBytes(msg)
+	if err != nil {
+		return nil, err
 	}
 	w := &nstWalker{ctx: ctx, p: p}
 	if err := w.block(body); err != nil {

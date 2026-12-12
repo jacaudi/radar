@@ -43,6 +43,9 @@ type Metadata struct {
 	DataAgeSeconds   float64   `json:"data_age_seconds"`
 	Complete         bool      `json:"complete"`
 	ServiceVersion   string    `json:"service_version"`
+	// Overlays is each overlay the request asked for, in name order; absent
+	// when it asked for none (issue #49).
+	Overlays []OverlayStatus `json:"overlays,omitempty"`
 }
 
 // NewMetadata builds the envelope for a decoded scan. bbox is copied; nil

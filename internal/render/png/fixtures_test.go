@@ -120,6 +120,20 @@ func maskFor(tb testing.TB, d *scan.DecodedScan) []bool {
 	return m
 }
 
+// smallOptions are the default render options at 400×440, the default's
+// aspect ratio, so the map covers the same ground at 0.4 of the pixels. A
+// render costs its pixel area under -race (2.6 s at 1000×1100, 0.8 s here).
+// It is for tests whose assertions do not depend on the image size: what
+// they check holds at any size, and the code under test is the same. A test
+// of anything sized in pixels (goldens, label layout, pixel positions, the
+// furniture, the track limit's map-area scaling) renders at its real size.
+// docs/testing.md has the rule.
+func smallOptions() scan.RenderOptions {
+	opts := scan.DefaultRenderOptions()
+	opts.Width, opts.Height = 400, 440
+	return opts
+}
+
 func defaultStyle() config.Style {
 	return config.Style{
 		DPI: 100, BorderPX: 15, VMin: 5, VMax: 75, CMap: "NWSRef",

@@ -153,6 +153,20 @@ runner; `.taskfiles/go.yml` gives the measurements): 573 `Test`
 functions, 1 example and 8 benchmarks (counted by `^func Test|Example|Benchmark`
 in `*_test.go`). Write the failing test first.
 
+- **Test-only speed-ups — the code under test is the same** (docs/testing.md):
+  `internal/render/png` `smallOptions()` renders at 400×440 (the default's
+  aspect, 0.16 of the pixels; a render costs its area under -race);
+  `internal/render/geojson` `defaultRender(tb, id)` shares one default render
+  per reference scan; `internal/nexrad/archive2` `decoded(tb, name)` shares
+  one decode per fixture and `smallHostileArchive` is an 8-message hostile
+  record for tests that set their own budgets. Use the small size or a shared
+  value only where the assertion holds at any size and the test never writes
+  to it. Anything sized in pixels keeps its real size: goldens, label layout
+  and crowding, pixel positions, colour bar and footer, the track limit's
+  map-area scaling. New size-independent render tests use `smallOptions()` /
+  `defaultRender`. `go test` runs with `-timeout 20m` (`.taskfiles/go.yml`):
+  the three heavy -race packages share CI's 4 vCPUs at 382-573 s each and
+  runner speed varies 1.5-1.9x, so the 10m default fails on slow runners.
 - **Golden PNGs**: `internal/render/png/layers_test.go` `TestGolden` compares
   three renders (`katx`, `tlx-n0b`, `l2-storm`) against
   `internal/render/png/testdata/golden/*.png`. After an intended rendering

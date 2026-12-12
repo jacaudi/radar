@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strconv"
 
+	"github.com/jacaudi/radar/internal/catalog"
 	"github.com/jacaudi/radar/internal/render"
 	"github.com/jacaudi/radar/internal/scan"
 )
@@ -22,8 +23,10 @@ const (
 	ctxEvery = 512
 )
 
-// Renderer draws reflectivity isobands as a GeoJSON FeatureCollection
-// (geojson.py). It is immutable after New and safe for concurrent use.
+// Renderer draws isobands of the served product as a GeoJSON
+// FeatureCollection (geojson.py): reflectivity on the configured dBZ levels,
+// a catalog product on its own levels and colours. It is
+// immutable after New and safe for concurrent use.
 type Renderer struct {
 	levels     []float64
 	decimate   int
@@ -128,17 +131,24 @@ func (r *Renderer) Render(ctx context.Context, d *scan.DecodedScan, excluded []b
 	if bbox == nil {
 		return emptyResult(d)
 	}
+	levels, props := r.levels, r.appendProperties
+	if spec, ok := catalog.Lookup(d.RequestedProduct); ok {
+		levels = spec.Levels
+		props = func(buf []byte, lower, upper float64) []byte { return appendProductProperties(buf, spec, lower, upper) }
+	}
+	// A catalogue product's mask comes without floors, so the floor rule in
+	// contourInput, the only reader of the dBZ levels there, leaves it as is.
 	g := r.contourInput(d, excluded, opts)
 	if !g.hasValid {
 		// Decimation, not clear air, emptied the contouring set: still not a
 		// failure, and the bbox stays nil as the rest of the empty contract.
 		return emptyResult(d)
 	}
-	bands, err := Isobands(ctx, g.vals, g.nr, g.ng, g.ex, r.levels, g.wrap)
+	bands, err := Isobands(ctx, g.vals, g.nr, g.ng, g.ex, levels, g.wrap)
 	if err != nil {
 		return nil, nil, fmt.Errorf("geojson: contour: %w", err)
 	}
-	payload, err := r.collection(ctx, d, g, bands, bbox)
+	payload, err := r.collection(ctx, d, g, bands, bbox, props)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -241,8 +251,9 @@ func emptyCollection(d *scan.DecodedScan) ([]byte, error) {
 }
 
 // collection writes the FeatureCollection, one MultiPolygon feature per band,
-// in ascending band order, then the metadata member.
-func (r *Renderer) collection(ctx context.Context, d *scan.DecodedScan, g contourGrid, bands []Band, bbox []float64) ([]byte, error) {
+// in ascending band order, each with the properties props writes, then the
+// metadata member.
+func (r *Renderer) collection(ctx context.Context, d *scan.DecodedScan, g contourGrid, bands []Band, bbox []float64, props func(buf []byte, lower, upper float64) []byte) ([]byte, error) {
 	m := newVertexMapper(d, r.decimate, g.nr, g.wrap)
 	buf := make([]byte, 0, 1<<20)
 	buf = append(buf, `{"type":"FeatureCollection","features":[`...)
@@ -287,7 +298,7 @@ func (r *Renderer) collection(ctx context.Context, d *scan.DecodedScan, g contou
 			continue
 		}
 		buf = append(buf, `]},"properties":`...)
-		buf = r.appendProperties(buf, b.Lower, b.Upper)
+		buf = props(buf, b.Lower, b.Upper)
 		buf = append(buf, '}')
 		written++
 	}
@@ -336,5 +347,28 @@ func (r *Renderer) appendProperties(buf []byte, lower, upper float64) []byte {
 	buf = strconv.AppendInt(buf, int64(math.RoundToEven(lower)), 10)
 	buf = append(buf, `,"dbz_max":`...)
 	buf = strconv.AppendInt(buf, int64(math.RoundToEven(upper)), 10)
+	return append(buf, '}')
+}
+
+// appendProductProperties writes a band's properties for a product of the
+// catalogue: the same styling members as reflectivity's, then the band's
+// bounds in the product's unit (value_min, value_max) and the unit. The fill
+// is the product's colour at the band's midpoint; the outer bands, which
+// reach past the scale, take its end colours.
+func appendProductProperties(buf []byte, spec catalog.Spec, lower, upper float64) []byte {
+	c := spec.Color((lower + upper) / 2)
+	fill := fmt.Sprintf("#%02x%02x%02x", c.R, c.G, c.B)
+	buf = append(buf, `{"stroke":"`...)
+	buf = append(buf, fill...)
+	buf = append(buf, `","stroke-width":1,"stroke-opacity":1,"fill":"`...)
+	buf = append(buf, fill...)
+	buf = append(buf, `","fill-opacity":0.9,"title":`...)
+	buf = strconv.AppendQuote(buf, fmt.Sprintf("%s to %s %s", strconv.FormatFloat(lower, 'f', -1, 64), strconv.FormatFloat(upper, 'f', -1, 64), spec.Unit))
+	buf = append(buf, `,"value_min":`...)
+	buf = strconv.AppendFloat(buf, lower, 'f', -1, 64)
+	buf = append(buf, `,"value_max":`...)
+	buf = strconv.AppendFloat(buf, upper, 'f', -1, 64)
+	buf = append(buf, `,"unit":`...)
+	buf = strconv.AppendQuote(buf, spec.Unit)
 	return append(buf, '}')
 }

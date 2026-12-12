@@ -91,7 +91,7 @@ any case). An unknown site returns `ErrUnknownSite` with no network request.
 | Option | Applies to | Meaning |
 |---|---|---|
 | `WithSource(SourceL2 or SourceL3)` | both | Level II or Level III data. Unset uses the service default, `l2`. |
-| `WithProduct(string)` | both | `base_reflectivity` for Level II; `N0B` or `N0Q` for Level III. An empty string is ignored. |
+| `WithProduct(string)` | both | One of the `Product…` constants: `ProductBaseReflectivity` (Level II default); `ProductN0B` (Level III default) or `ProductN0Q`; on both sources `ProductVelocity` (kt), `ProductCorrelationCoefficient` (unitless) and `ProductDifferentialReflectivity` (dB). A product the source does not serve is `ErrUnsupported`. An empty string is ignored. See [Radar products](schema/products.md). |
 | `WithEncoding(EncodingRaw or EncodingBase64)` | both | How the service wraps the answer; see below. |
 | `WithRequire(RequireSweep or RequireVolume)` | both | Serve only a full image: `RequireSweep` a 360° sweep, `RequireVolume` a complete volume. An empty string is ignored. An older service ignores the parameter and may still serve a partial. |
 | `WithAt(time.Time)` | both | Serve the newest scan whose volume started at or before the time, within 20 minutes; else `ErrNoRecentScan`, also with `WithRequire` when no volume in the window meets it. Sent in UTC, whole seconds. More than a minute ahead of the service's clock is `ErrUnsupported`. The zero time is ignored. An older service ignores the parameter and serves the newest scan. |
@@ -99,7 +99,7 @@ any case). An unknown site returns `ErrUnknownSite` with no network request.
 | `WithWidth(int)`, `WithHeight(int)` | PNG | Pixels, 200 to 4000. Service defaults 1000 and 1100. |
 | `WithRangeKM(float64)` | PNG | Plotted range, 10 to 460 km. Service default 150. |
 | `WithCenter(lat, lon)` | PNG | Re-centres the map; both values are always sent together. |
-| `WithMinDBZ(float64)` | GeoJSON | Isoband floor, -32 to 95. Omit it to use the service's `GEOJSON_MIN_DBZ`. |
+| `WithMinDBZ(float64)` | GeoJSON | Isoband floor, -32 to 95. Omit it to use the service's `GEOJSON_MIN_DBZ`. Reflectivity products only: with any other product it is `ErrUnsupported`. |
 
 A PNG-only option passed to `GeoJSON`, or `WithMinDBZ` passed to `PNG`, is a
 compile error rather than a 400 from the service. The client does not repeat
@@ -127,7 +127,7 @@ fmt.Println(m.Site, m.ICAO, m.Source, m.Product, m.ScanTime, m.DataAgeSeconds)
 |---|---|---|
 | `Site`, `ICAO` | `string` | The three-letter and four-letter site codes. |
 | `Source` | `Source` | Compares with `SourceL2` and `SourceL3`. |
-| `Product`, `RequestedProduct` | `string` | What was served and what was asked for. For Level III they are always equal: a request for `N0B` never falls back to `N0Q`, and `N0Q` is served only when asked for by name. A Level III tilt above 1 is its own product: `WithTilt(3)` reads `N1B` in both. |
+| `Product`, `RequestedProduct` | `string` | What was served and what was asked for. Level III serves `ProductVelocity`, `ProductCorrelationCoefficient` and `ProductDifferentialReflectivity` from NWS products (`N0G`, `N0C`, `N0X` at tilt 1; `N1C` for `ProductCorrelationCoefficient` with `WithTilt(3)`), and then `Product` names that key while `RequestedProduct` keeps the product's name. Otherwise they are equal: a request for `N0B` never falls back to `N0Q`, and `N0Q` is served only when asked for by name. A Level III reflectivity tilt above 1 is its own product: `WithTilt(3)` reads `N1B` in both. |
 | `Format` | `string` | `png` or `geojson`. |
 | `ScanTime` | `time.Time` | The scan time, in UTC. |
 | `ElevationDeg` | `float64` | The served sweep's elevation angle. |

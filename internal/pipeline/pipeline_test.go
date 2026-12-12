@@ -44,6 +44,7 @@ type fakeFetcher struct {
 	none        bool
 	fallback    string
 	rays        int
+	value       float32 // every decoded gate's value
 	downloadErr error
 	lastRef     scan.Ref
 	onLatest    func()
@@ -69,7 +70,7 @@ type fakeFetcher struct {
 func newFetcher(source string, products ...string) *fakeFetcher {
 	return &fakeFetcher{
 		source: source, products: products, identity: "vol-1",
-		locator: []string{"k"}, complete: true, rays: 1,
+		locator: []string{"k"}, complete: true, rays: 1, value: 40,
 	}
 }
 
@@ -169,11 +170,11 @@ func (f *fakeFetcher) Download(_ context.Context, ref scan.Ref) ([]byte, error) 
 }
 
 // Decode returns the smallest sweep ClipToRange can work on: rays rays, gates
-// at 50, 150 and 250 km, every gate a finite 40 dBZ.
+// at 50, 150 and 250 km, every gate a finite value (40 dBZ unless set).
 func (f *fakeFetcher) Decode(_ context.Context, _ []byte, ref scan.Ref) (*scan.DecodedScan, error) {
 	f.decode.Add(1)
 	f.mu.Lock()
-	rays, raysFor, decodeErrFor := f.rays, f.raysFor, f.decodeErrFor
+	rays, raysFor, decodeErrFor, value := f.rays, f.raysFor, f.decodeErrFor, f.value
 	f.mu.Unlock()
 	if raysFor != nil {
 		rays = raysFor(ref)
@@ -196,7 +197,7 @@ func (f *fakeFetcher) Decode(_ context.Context, _ []byte, ref scan.Ref) (*scan.D
 		d.Elevation = append(d.Elevation, 0.48)
 	}
 	for i := range d.REF {
-		d.REF[i] = 40
+		d.REF[i] = value
 	}
 	return d, nil
 }

@@ -119,10 +119,36 @@ func WithSource(s Source) SharedOption {
 	return SharedOption{setShared: func(q url.Values) { q.Set("source", string(s)) }}
 }
 
-// WithProduct names the product to serve. The vocabulary is source-specific
-// and matched case-sensitively: {"base_reflectivity"} for Level II
-// (level2.py:36), {"N0B","N0Q"} for Level III (level3.py:33) — which is why
-// this is an untyped string and not an enum.
+// The products the service serves, for WithProduct. The names are matched
+// case-sensitively. Each source has its own default and reflectivity names;
+// the others are the same words on both sources.
+const (
+	// ProductBaseReflectivity is Level II base reflectivity, its default.
+	ProductBaseReflectivity = "base_reflectivity"
+	// ProductN0B is Level III super-resolution base reflectivity (NWS product
+	// N0B, code 153), its default.
+	ProductN0B = "N0B"
+	// ProductN0Q is Level III base reflectivity at 1 km gates (N0Q, code 94).
+	ProductN0Q = "N0Q"
+	// ProductVelocity is base radial velocity in knots: on Level II from the
+	// lowest Doppler cut, as recorded (not dealiased); on Level III the NWS
+	// N0G product (code 154), dealiased by the radar's processor.
+	ProductVelocity = "velocity"
+	// ProductCorrelationCoefficient is the correlation coefficient
+	// (unitless; Level III N0C, code 161).
+	ProductCorrelationCoefficient = "correlation_coefficient"
+	// ProductDifferentialReflectivity is differential reflectivity in dB
+	// (Level III N0X, code 159).
+	ProductDifferentialReflectivity = "differential_reflectivity"
+)
+
+// WithProduct names the product to serve, one of the Product constants. The
+// vocabulary is source-specific and matched case-sensitively: Level II serves
+// base_reflectivity, Level III N0B and N0Q, and both serve velocity,
+// correlation_coefficient and differential_reflectivity. It is an untyped
+// string, not an enum, so a product the service adds later needs no client
+// release. A product the source does not serve is 400 unsupported, whose
+// detail lists the valid ones.
 //
 // The empty string is a no-op: the service already treats an empty product
 // as unset (service.py:119).
@@ -245,6 +271,8 @@ func WithCenter(lat, lon float64) PNGOnlyOption {
 // parameter, and the service then folds ITS OWN configured default into the
 // cache key — that is the tri-state this mechanism preserves. An explicit
 // WithMinDBZ(0) is sent as min_dbz=0 and is distinguishable from omission.
+// It applies to the reflectivity products only; with any other product the
+// service answers 400 unsupported (ErrUnsupported).
 func WithMinDBZ(dbz float64) GeoJSONOnlyOption {
 	return GeoJSONOnlyOption{setGeoJSON: func(q url.Values) { q.Set("min_dbz", formatFloat(dbz)) }}
 }

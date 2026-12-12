@@ -2,8 +2,8 @@
 
 A NEXRAD weather-radar rendering service. One HTTP endpoint,
 `GET /v1/scan/{site}`, returns the newest scan for a US radar site as a PNG
-map or as GeoJSON reflectivity isobands, from either Level II or Level III
-data.
+map or as GeoJSON isobands, from either Level II or Level III data:
+reflectivity, velocity, correlation coefficient or differential reflectivity.
 
 It replaces two Python sidecars that grew independently, in `jacaudi/dras` and
 `jacaudi/stormglass`. It is a renderer, not a data archive: results live only
@@ -29,6 +29,9 @@ every error uses one JSON envelope.
 
 - **Sources and formats** — Level II (`l2`) or Level III (`l3`) data as `png`
   or `geojson`, chosen per request.
+- **Products** — base reflectivity, velocity, correlation coefficient and
+  differential reflectivity, each with its own colour scale
+  ([details](docs/schema/products.md)).
 - **Every WSR-88D site** — all 163, by three-letter code or ICAO identifier.
 - **Holds up under load** — a bounded queue turns overload into `queue_full`,
   a bounded cache serves repeats, and concurrent misses share one render.

@@ -216,3 +216,28 @@ populated slot), captured 2026-11-29 by the reference tooling's
 `capture_listing.py` (at `v0.1.0`) in about 18 minutes: 163 sites, 64,888
 populated slots, 985,320 bytes (not trimmed). Format: the script's docstring,
 and the reader in `internal/source/level2/listing_test.go`.
+
+## hgx_n0g.nids, hgx_n0c.nids, hgx_n0x.nids
+
+NEXRAD Level III products of one volume scan, site HGX (Houston/Galveston,
+TX), elevation 0.5°, for issue #48: super-resolution base velocity (N0G,
+product code 154), correlation coefficient (N0C, code 161) and differential
+reflectivity (N0X, code 159). Fetched unmodified from the public bucket:
+
+    source: s3://unidata-nexrad-level3/HGX_N0G_2026_12_12_03_43_25
+            s3://unidata-nexrad-level3/HGX_N0C_2026_12_12_03_43_25
+            s3://unidata-nexrad-level3/HGX_N0X_2026_12_12_03_43_25
+    fetched: 2026-12-12T03:44:52Z to 03:44:53Z
+
+    sha256: de6db2d8631040929a9511cbefbb987f214672f0bc7177829b499eb1a4e98e45  hgx_n0g.nids
+            737d69bf816a1bd981741c8950d90c12b6be9617b6adb55b71719ef210b652c0  hgx_n0c.nids
+            0f12afbd0ae8ef45ac92368155193a1ddbf4f76358c86b15d04e8868c9a65caa  hgx_n0x.nids
+
+The decoder tests compare them with Py-ART 2.x `read_nexrad_level3` (run with
+`uvx --with arm-pyart`, 2026-12-12): shape, gate spacing, elevation, and the
+count, extremes and sum of the unmasked gates. The Level II product tests read
+`l2_storm.bin` and compare with Py-ART's `read_nexrad_archive` of it: velocity
+from sweep 1 (the Doppler cut), and differential reflectivity and correlation
+coefficient from sweep 0 (the surveillance cut).
+
+NOAA public-domain data.

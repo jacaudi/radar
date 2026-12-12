@@ -44,11 +44,14 @@ type Ref struct {
 }
 
 // DecodedScan is one sweep plus the metadata the response envelope needs.
-// REF is rays×gates row-major with NaN for no data. RHO is non-nil exactly when
+// REF is rays×gates row-major with NaN for no data: the served product's
+// values, dBZ for reflectivity, or a catalogue product's own unit
+// (internal/catalog) when RequestedProduct names one. RHO is non-nil exactly when
 // the selected sweep carries a RHO moment in any of its radials (rays×gates,
 // NaN where a radial has none or a gate lies beyond its RHO gates) and nil
 // when no radial of the selected sweep has RHO, as for every Level III
-// product. The rule is per selected sweep, not per volume: the decoder stops
+// product, and for every Level II product but reflectivity (only the
+// reflectivity clutter mask reads it). The rule is per selected sweep, not per volume: the decoder stops
 // after the lowest cuts (ledger Task 12 ruling).
 type DecodedScan struct {
 	Site             Site

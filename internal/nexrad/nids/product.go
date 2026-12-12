@@ -7,6 +7,7 @@ import (
 	"encoding/binary"
 	"fmt"
 	"io"
+	"math"
 	"time"
 
 	"github.com/jacaudi/radar/internal/scan"
@@ -25,15 +26,25 @@ const (
 	// block; the cap bounds bzip2 output and any length read from the input.
 	maxMessageBytes = 8 << 20
 
-	codeN0B = 153
-	codeN0Q = 94
-
-	// Table III: the nominal gate spacing in metres.
+	// Table III: the nominal gate spacing in metres; every code Decode reads but 94
+	// is a 0.13 nmi (250 m) product.
 	spacingN0B = 250.0
 	spacingN0Q = 1000.0
 )
 
-// Product is one decoded Level III base-reflectivity product.
+// The message codes Decode reads (ICD 2620001 table III), named by the NWS
+// key of their lowest tilt.
+const (
+	CodeN0B = 153 // super-resolution base reflectivity, dBZ
+	CodeN0Q = 94  // base reflectivity, dBZ
+	CodeN0G = 154 // super-resolution base velocity, m/s
+	CodeN0X = 159 // differential reflectivity, dB
+	CodeN0C = 161 // correlation coefficient, unitless
+)
+
+// Product is one decoded Level III product: base reflectivity (153, 94),
+// super-resolution base velocity (154), differential reflectivity (159) or
+// correlation coefficient (161).
 type Product struct {
 	Code         int
 	Lat, Lon     float64
@@ -42,12 +53,13 @@ type Product struct {
 	VCP          int
 	Radials      []Radial
 	FirstGateM   float64 // first-bin index times GateSpacingM
-	GateSpacingM float64 // ICD nominal: 250 m (153) or 1000 m (94)
+	GateSpacingM float64 // ICD nominal: 1000 m for 94, else 250 m
 	NGates       int
 }
 
-// Radial is one radial. Start and Delta are degrees; Values holds dBZ, NaN for
-// below-threshold and missing gates.
+// Radial is one radial. Start and Delta are degrees; Values holds the
+// product's physical value (dBZ, m/s, dB or unitless), NaN for below-threshold,
+// range-folded and missing gates.
 type Radial struct {
 	Start, Delta float64
 	Values       []float32
@@ -70,7 +82,7 @@ func failf(detail string, args ...any) *scan.Error {
 }
 
 // Decode parses a whole Level III file (WMO text header included) of product
-// 153 or 94. It never panics on malformed input and bounds every allocation by
+// 153, 94, 154, 159 or 161. It never panics on malformed input and bounds every allocation by
 // the input size and maxMessageBytes. It checks ctx once per radial.
 func Decode(ctx context.Context, raw []byte) (*Product, error) {
 	start := bytes.Index(raw[:min(len(raw), wmoSearchLimit)], []byte("SDUS"))
@@ -88,7 +100,7 @@ func Decode(ctx context.Context, raw []byte) (*Product, error) {
 	pdb := msg[msgHeaderLen:headersLen]
 	msgCode := i16(msg)
 	prodCode := i16(pdb[12:])
-	if msgCode != prodCode || (msgCode != codeN0B && msgCode != codeN0Q) {
+	if msgCode != prodCode || !supported(msgCode) {
 		return nil, failf("unsupported product")
 	}
 	length := int64(binary.BigEndian.Uint32(msg[8:]))
@@ -111,13 +123,13 @@ func Decode(ctx context.Context, raw []byte) (*Product, error) {
 		Elevation: float64(i16(pdb[40:])) * 0.1,
 	}
 	p.GateSpacingM = spacingN0B
-	if msgCode == codeN0Q {
+	if msgCode == CodeN0Q {
 		p.GateSpacingM = spacingN0Q
 	}
-	// Halfwords 31-32 (pdb[42:46]): minimum dBZ and increment, both x10.
-	minTenths := i16(pdb[42:])
-	incTenths := i16(pdb[44:])
-	table := dbzTable(minTenths, incTenths)
+	table, err := thresholdTable(msgCode, pdb[42:50])
+	if err != nil {
+		return nil, err
+	}
 
 	if err := readRadials(ctx, p, body, &table); err != nil {
 		return nil, err
@@ -150,7 +162,56 @@ func symbologyBytes(msg []byte) ([]byte, error) {
 	return out, nil
 }
 
-// dbzTable maps a data level to dBZ as Py-ART does: (code-2)*inc + min in
+// supported reports whether Decode reads product code c.
+func supported(c int) bool {
+	switch c {
+	case CodeN0B, CodeN0Q, CodeN0G, CodeN0X, CodeN0C:
+		return true
+	}
+	return false
+}
+
+// thresholdTable maps each data level of product code to its physical value
+// from the threshold halfwords 31-34 (hw, pdb[42:50]), as ICD 2620001
+// section 3 defines them:
+//
+//   - 153, 94 and 154: halfword 31 is the minimum value and 32 the increment,
+//     both x10 (dBZ for 153 and 94, m/s for 154);
+//   - 159 and 161: halfwords 31-32 are the Scale and 33-34 the Offset, IEEE
+//     754 floats, and a level N is (N - Offset) / Scale.
+//
+// Levels 0 (below threshold) and 1 (range folded, or missing) are NaN for all.
+// A Scale of zero or one that is not finite, and an Offset that is not
+// finite, are refused: they would make every level infinite or NaN.
+func thresholdTable(code int, hw []byte) ([256]float32, error) {
+	if code != CodeN0X && code != CodeN0C {
+		return dbzTable(i16(hw), i16(hw[2:])), nil
+	}
+	scale := math.Float32frombits(binary.BigEndian.Uint32(hw))
+	offset := math.Float32frombits(binary.BigEndian.Uint32(hw[4:]))
+	if scale == 0 || !finite(scale) || !finite(offset) {
+		return [256]float32{}, failf("unusable scale %v or offset %v", scale, offset)
+	}
+	return scaleTable(scale, offset), nil
+}
+
+func finite(v float32) bool { return !math.IsNaN(float64(v)) && !math.IsInf(float64(v), 0) }
+
+// scaleTable maps a data level N to (N - offset) / scale in float32, as
+// Py-ART does with the float32 Scale and Offset; levels 0 and 1 are NaN.
+func scaleTable(scale, offset float32) [256]float32 {
+	var t [256]float32
+	for c := range t {
+		if c < 2 {
+			t[c] = nan32()
+			continue
+		}
+		t[c] = (float32(c) - offset) / scale
+	}
+	return t
+}
+
+// dbzTable maps a data level to its value (dBZ, or m/s for 154) as Py-ART does: (code-2)*inc + min in
 // float64, narrowed to float32. Levels 0 (below threshold) and 1 (missing)
 // are NaN. The explicit conversions stop the compiler fusing the multiply-add.
 func dbzTable(minTenths, incTenths int) [256]float32 {

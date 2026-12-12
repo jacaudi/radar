@@ -130,12 +130,13 @@ docker run --rm -e CACHE_MAX_BYTES= radar:dev; echo "exit=$?"    # exit=1 (set b
 | `RENDER_WORKERS` | `min(4, CPUs)`, at least 1 | concurrent renders; no upper limit when set |
 | `RENDER_QUEUE_DEPTH` | `2 × RENDER_WORKERS` | waiting renders admitted beyond the workers |
 | `RENDER_QUEUE_TIMEOUT` | `10` | seconds a request waits for a worker, 0.1–40 |
-| `GEOJSON_MIN_DBZ` | `20` | GeoJSON capture floor; `?min_dbz=` overrides it per request (GeoJSON only), range -32..95 |
-| `GEOJSON_DBZ_LEVELS` | `20,80,5` | contour start, stop (exclusive), step |
+| `GEOJSON_MIN_DBZ` | `20` | GeoJSON capture floor; `?min_dbz=` overrides it per request (GeoJSON and reflectivity only), range -32..95 |
+| `GEOJSON_DBZ_LEVELS` | `20,80,5` | reflectivity contour start, stop (exclusive), step; other products have fixed levels |
 | `GEOJSON_DECIMATE` | `1` | GeoJSON gate decimation |
 
 PNG styling, all optional: `RENDER_DPI` (100), `RENDER_BORDER_PX` (15),
-`RENDER_VMIN` (5), `RENDER_VMAX` (75), `RENDER_CMAP` (`NWSRef`),
+`RENDER_VMIN` (5), `RENDER_VMAX` (75), `RENDER_CMAP` (`NWSRef`) (these three
+and the clutter settings apply to reflectivity only),
 `RENDER_CLUTTER_FILTER` (true), `RENDER_CLUTTER_MIN_DBZ` (15),
 `RENDER_CLUTTER_MIN_RHOHV` (0.85), `RENDER_DESPECKLE_SIZE` (10),
 `RENDER_CITIES_MAX_SCALERANK` (8), and the booleans `RENDER_SHOW_LAKES`,
@@ -280,6 +281,24 @@ tilt, as when AVSET ends a volume before its top tilts. `require` judges the
 served tilt's sweep. With `at`, only the newest volume steps back this way: a
 past volume without the tilt is the `404`. `tilt=1` is the request
 without one, with the same cache entry and ETag.
+
+**Other products.** `product` selects what is drawn. Both sources serve
+`velocity` (kt), `correlation_coefficient` and `differential_reflectivity`
+(dB) besides their reflectivity defaults:
+
+```bash
+curl -s -o katx-vel.png "http://localhost:8080/v1/scan/KATX?product=velocity"
+curl -s -o katx-cc.geojson "http://localhost:8080/v1/scan/KATX?source=l3&product=correlation_coefficient&format=geojson"
+```
+
+Each product has its own colour scale, unit and GeoJSON bands. Only
+reflectivity is floored and clutter-filtered, so `min_dbz` with another product
+is `400 unsupported`. Level II velocity is not dealiased; Level III's is.
+`tilt` works with them too: Level III serves `velocity` at tilts 1–3
+(`N0G`, `NAG`, `N1G`) and the dual-pol products at tilts 1–6, so
+`?source=l3&product=correlation_coefficient&tilt=3` serves `N1C`.
+[Radar products](schema/products.md) lists the products, their scales and
+the sources of the scale points.
 
 **Site identifiers** are interchangeable and case-insensitive (`ATX`, `KATX`,
 `katx`).

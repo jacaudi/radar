@@ -33,6 +33,7 @@ type Radial struct {
 	Azimuth, Elevation float64
 	Time               time.Time
 	REF, VEL, RHO      *Moment
+	ZDR                *Moment
 }
 
 // Moment is one moment's gates for a radial, already scaled to physical units.

@@ -155,7 +155,7 @@ func (r *radial) addBlock(b []byte, bud *budget) error {
 		r.lat = float64(math.Float32frombits(binary.BigEndian.Uint32(b[8:12])))
 		r.lon = float64(math.Float32frombits(binary.BigEndian.Uint32(b[12:16])))
 		r.hasLocation = true
-	case "REF", "VEL", "RHO":
+	case "REF", "VEL", "RHO", "ZDR":
 		m, err := parseMoment(b, bud)
 		if err != nil {
 			return fmt.Errorf("%s block: %w", name, err)
@@ -165,6 +165,8 @@ func (r *radial) addBlock(b []byte, bud *budget) error {
 			r.REF = m
 		case "VEL":
 			r.VEL = m
+		case "ZDR":
+			r.ZDR = m
 		default:
 			r.RHO = m
 		}

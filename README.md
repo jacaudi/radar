@@ -72,7 +72,8 @@ curl -s --max-time 120 -o katx.png \
 Open `katx.png`: it is a radar map of the Seattle area. The interactive API
 docs are at <http://localhost:8080/docs>. Add `at=2026-11-30T16:20:00Z` for the
 scan at a past time: the newest volume that started at or before it, within 20
-minutes ([details](docs/running-the-container.md#4-exercise-it-with-curl)).
+minutes ([details](docs/running-the-container.md#4-exercise-it-with-curl)). Add
+`tilt=2` for the next elevation angle up; `tilt=1`, the lowest, is the default.
 
 ### Call It from Go
 
@@ -90,6 +91,10 @@ if errors.Is(err, radarclient.ErrQueueFull) {
 }
 // scan.Data is the PNG, scan.Metadata the parsed X-Radar-Metadata.
 ```
+
+`radarclient.WithTilt(2)` asks for the next elevation angle up; the served
+tilt and angle come back as `Metadata.Tilt` and `Metadata.ElevationDeg`
+([client guide](docs/radarclient.md)).
 
 ## How It Works
 

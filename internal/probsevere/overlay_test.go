@@ -19,6 +19,7 @@ type fakeBucket struct {
 	mu      sync.Mutex
 	objects map[string][]byte
 	gets    map[string]int
+	sizes   map[string]int64 // listed sizes that differ from the body's
 	lists   []string
 	listErr error
 	getErr  error
@@ -26,7 +27,7 @@ type fakeBucket struct {
 }
 
 func newBucket() *fakeBucket {
-	return &fakeBucket{objects: map[string][]byte{}, gets: map[string]int{}}
+	return &fakeBucket{objects: map[string][]byte{}, gets: map[string]int{}, sizes: map[string]int64{}}
 }
 
 func (b *fakeBucket) List(_ context.Context, prefix, _ string) ([]s3.Object, []string, error) {
@@ -39,16 +40,24 @@ func (b *fakeBucket) List(_ context.Context, prefix, _ string) ([]s3.Object, []s
 	var out []s3.Object
 	for k := range b.objects {
 		if strings.HasPrefix(k, prefix) {
-			out = append(out, s3.Object{Key: k, LastModified: time.Unix(0, 0)})
+			size := int64(len(b.objects[k]))
+			if n, ok := b.sizes[k]; ok {
+				size = n
+			}
+			out = append(out, s3.Object{Key: k, LastModified: time.Unix(0, 0), Size: size})
 		}
 	}
 	slices.SortFunc(out, func(a, c s3.Object) int { return strings.Compare(a.Key, c.Key) })
 	return out, nil, nil
 }
 
-func (b *fakeBucket) Get(_ context.Context, key string) ([]byte, error) {
+func (b *fakeBucket) Get(ctx context.Context, key string) ([]byte, error) {
 	if b.gate != nil {
-		<-b.gate
+		select {
+		case <-b.gate:
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
 	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -278,8 +287,7 @@ func TestLoadErrors(t *testing.T) {
 	b.getErr = nil
 	b.objects[k] = []byte(`{"type":`)
 	_, err := o.Load(t.Context(), ref(k, base), []string{scan.OverlayProbSevere}, &dst)
-	var se *scan.Error
-	if !errors.As(err, &se) || se.Code != scan.DecodeFailed {
+	if se, ok := errors.AsType[*scan.Error](err); !ok || se.Code != scan.DecodeFailed {
 		t.Fatalf("err = %v, want decode_failed", err)
 	}
 	b.put(base)
@@ -290,4 +298,53 @@ func TestLoadErrors(t *testing.T) {
 
 func ref(k string, t time.Time) scan.Ref {
 	return scan.Ref{Source: sourceName, Site: ilx, Identity: k, ScanTime: t, Locator: []string{k}}
+}
+
+// TestLoadSurvivesTheFirstCallersCancel: the shared download does not run
+// under the first caller's context, so its deadline cannot fail another
+// site's request that shares the file.
+func TestLoadSurvivesTheFirstCallersCancel(t *testing.T) {
+	b := newBucket()
+	k := b.put(base)
+	b.gate = make(chan struct{})
+	o := newOverlay(b)
+	first, cancel := context.WithCancel(t.Context())
+	firstDone := make(chan error, 1)
+	go func() {
+		var dst scan.Overlays
+		_, err := o.Load(first, ref(k, base), []string{scan.OverlayProbSevere}, &dst)
+		firstDone <- err
+	}()
+	time.Sleep(20 * time.Millisecond) // the first caller owns the flight
+	secondDone := make(chan *scan.ProbSevere, 1)
+	go func() {
+		var dst scan.Overlays
+		if _, err := o.Load(t.Context(), ref(k, base), []string{scan.OverlayProbSevere}, &dst); err != nil {
+			t.Error(err)
+		}
+		secondDone <- dst.ProbSevere
+	}()
+	time.Sleep(20 * time.Millisecond)
+	cancel()
+	time.Sleep(20 * time.Millisecond)
+	close(b.gate)
+	if ps := <-secondDone; ps == nil {
+		t.Error("the second caller got no file")
+	}
+	<-firstDone
+}
+
+// TestMatchRefusesAnOversizedFile: a listed object larger than the decoder
+// accepts is decode_failed at match time, before any of it is downloaded.
+func TestMatchRefusesAnOversizedFile(t *testing.T) {
+	b := newBucket()
+	k := b.put(base)
+	b.sizes[k] = maxFileBytes + 1
+	_, err := newOverlay(b).Match(t.Context(), refAt(base))
+	if se, ok := errors.AsType[*scan.Error](err); !ok || se.Code != scan.DecodeFailed {
+		t.Fatalf("err = %v, want decode_failed", err)
+	}
+	if b.getsOf(k) != 0 {
+		t.Error("the oversized file was downloaded")
+	}
 }

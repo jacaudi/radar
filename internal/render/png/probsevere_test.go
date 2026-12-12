@@ -193,3 +193,29 @@ func TestProbSevereWithStormTracks(t *testing.T) {
 		t.Errorf("storm labels %v", got)
 	}
 }
+
+// TestProbSevereThresholdIsInclusive: an object at exactly the threshold is
+// drawn, one percent under it is not; auto's threshold is 30.
+func TestProbSevereThresholdIsInclusive(t *testing.T) {
+	d := loadScan(t, "l2-storm")
+	r := mustRenderer(t, fullStyle())
+	objects := func() *scan.ProbSevere {
+		return &scan.ProbSevere{Objects: []scan.ProbSevereObject{
+			{ID: "a", Ring: square(d, 200, 60, 8), Severe: 30},
+			{ID: "b", Ring: square(d, 90, 40, 6), Severe: 29},
+		}}
+	}
+	for _, c := range []struct {
+		min    scan.ProbMin
+		labels []string
+	}{
+		{scan.ProbMin{}, []string{"30"}},
+		{scan.ProbMin{Set: true, N: 29}, []string{"29", "30"}},
+		{scan.ProbMin{Set: true, N: 31}, nil},
+	} {
+		_, rep := renderReport(t, r, d, maskFor(t, d), withProbSevere(objects(), c.min))
+		if got := labelTexts(rep, kindProbSevere); !slices.Equal(got, c.labels) {
+			t.Errorf("%+v: labels %v, want %v", c.min, got, c.labels)
+		}
+	}
+}

@@ -45,13 +45,27 @@ The NOAA Open Data Dissemination bucket `noaa-mrms-pds`
 The file drawn is the newest whose time is at or before the scan's start and
 at most 8 minutes earlier. The scan's start is a Level II volume's start or a
 Level III cut's time, the `ScanTime` of the ref that the match memo is keyed
-on. A file's time is its key's, which is its `validTime`.
+on. A file's time for matching is its key's. That is its `validTime`, except
+on a few archive days (2021-06-10, 2022-06-15) whose keys are cut to the
+minute while `validTime` is 38–39 s later. The metadata's `valid_time` is the
+file's own, so there it can come out up to a minute after `scan_time`.
 
-- **Why 8 minutes.** Files are timed every 115–129 s. Over 936 files on
-  2026-12-11/12, they reached the bucket a median 105 s after their time,
-  p95 156 s and at worst 376 s. Four cycles cover the worst delay plus one
-  missed file. Storms move about 10 km in 8 minutes, so an older file would be
-  visibly displaced.
+- **Why 8 minutes.** Files are timed every 115–129 s.
+  - **Quiet night.** Over 936 files on 2026-12-11/12, they reached the bucket a
+    median 105 s after their time, p95 156 s and at worst 376 s. Four cycles
+    cover the worst delay plus one missed file.
+  - **Busy day.** The feed falls behind. At 22Z on 2026-06-25 the median lag
+    was 277 s and the worst 1144 s, and 11 of 30 files arrived more than 8
+    minutes late. There were two such episodes that evening (21:00–21:43 and
+    22:06–22:39 UTC). A file's `productionTime` shows the lag is in production,
+    not in the upload.
+  - **What follows.** Replaying that evening, a live request finds no file in
+    the window 16–24% of the time, in stretches of 14–22 minutes. It is then
+    served with `"drawn":false`. Because the match is listed again after
+    `DISCOVERY_TTL_SECONDS`, the overlay returns once a file arrives.
+  - **Why not wider.** Storms move about 10 km in 8 minutes, so an older file
+    would be visibly displaced. Whether to widen the window for such delays is
+    open (see the PR).
 - **Listing.** The window is listed one hour prefix at a time
   (`…/MRMS_PROBSEVERE_YYYYMMDD_HH`, at most 30 keys), never a day's 720 keys.
   A window across midnight lists both days.
@@ -59,6 +73,8 @@ on. A file's time is its key's, which is its `validTime`.
   `"drawn":false`.
 - **Fetching** (accepted call). Each file is downloaded and decoded once
   however many sites and requests ask for it together (single flight per key).
+  The shared download runs under its own 30 s deadline, not the first caller's,
+  so one request's deadline cannot fail another's.
   The 3 newest decoded files are kept. An older file, as for an `at=` scan, is
   decoded for its request but never evicts them.
 
@@ -80,8 +96,15 @@ The file format is CIMSS's
   - An ID is 1–32 letters, digits, `_` or `-`.
   - `validTime` is `YYYYMMDD_HHMMSS UTC`.
   - The product is 1–64 printable ASCII characters.
-  - A body over 32 MB is refused. CIMSS gives 20 kB to 2 MB; the largest
-    file seen, at 2026-06-25 22:00, was 1.2 MB.
+  - An object over 32 MB is refused when it is matched, before it is
+    downloaded, using the size from the listing; `Decode` checks it again.
+    CIMSS gives 20 kB to 2 MB; the largest file seen, at 2026-06-25 22:00, was
+    1.2 MB.
+  - An outline is wound counterclockwise, as RFC 7946 §3.1.6 has exterior
+    rings and as the isobands are. CIMSS writes every outline clockwise (all
+    2,993 objects of 16 files, 2020–2026), so the decoder reverses them; the
+    first point stays.
+  - A file without a `features` member is malformed, not a file of no storms.
 
   Anything else is `decode_failed`. `FuzzDecodeProbSevere` fuzzes the decoder.
 

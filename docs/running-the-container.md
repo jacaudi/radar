@@ -375,8 +375,11 @@ curl -s -D - -o ilx.png \
 
 - **Which file.** The newest file timed at or before the scan's start (a Level
   II volume's start, a Level III cut's time), at most 8 minutes earlier. Files
-  are timed every two minutes and reach the bucket a median 105 s later, so a
-  live scan normally gets a file two to four minutes older than its start.
+  are timed every two minutes. On a quiet day they reach the bucket a median
+  105 s later, so a live scan gets a file two to four minutes older than its
+  start. On a busy day the feed can fall behind by 5 to 20 minutes (2026-06-25
+  evening), and a live scan is then served with `"drawn":false` until a file
+  in the window arrives.
   Each file is downloaded once for every site and request, and the three
   newest stay decoded.
 - **The PNG** outlines each object in the colour of its ProbSevere, the

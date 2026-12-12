@@ -52,6 +52,12 @@ func DecodeTilt(ctx context.Context, raw []byte, tilt int) (*Selected, error) {
 }
 
 func decodeTilt(ctx context.Context, raw []byte, b *budget, opts decodeOptions, tilt int) (*Selected, error) {
+	return decodeTiltWith(ctx, raw, b, opts, tilt, selectTilt)
+}
+
+// decodeTiltWith decodes up to the end of the tilt's cuts and returns the
+// sweep pick chooses among them.
+func decodeTiltWith(ctx context.Context, raw []byte, b *budget, opts decodeOptions, tilt int, pick func(*Volume, int) (int, error)) (*Selected, error) {
 	v, err := loadVolume(ctx, raw, b, opts, tilt)
 	if err != nil {
 		if ctxErr := ctx.Err(); ctxErr != nil {
@@ -62,7 +68,7 @@ func decodeTilt(ctx context.Context, raw []byte, b *budget, opts decodeOptions, 
 	if v.VCP == 0 { // 0 is not a valid VCP: refuse rather than report one
 		return nil, &scan.Error{Code: scan.DecodeFailed, Detail: "volume header carries no VCP"}
 	}
-	i, err := selectTilt(v, tilt)
+	i, err := pick(v, tilt)
 	if err != nil {
 		return nil, err
 	}

@@ -22,16 +22,18 @@ func TestSweepGatesBoundsPaddedRectangle(t *testing.T) {
 		for i := range rays {
 			rays[i].REF = &archive2.Moment{Gates: 1832}
 		}
-		got, err := sweepGates(rays)
+		got, err := sweepGates(rays, refOf)
 		if err != nil || got != 1832 {
 			t.Errorf("sweepGates = %d, %v; want 1832, nil", got, err)
 		}
 	})
 	t.Run("rectangle_over_the_cap_is_decode_failed", func(t *testing.T) {
-		_, err := sweepGates(sparseSweep(maxSweepCells/65535+2, 65535))
+		_, err := sweepGates(sparseSweep(maxSweepCells/65535+2, 65535), refOf)
 		var se *scan.Error
 		if !errors.As(err, &se) || se.Code != scan.DecodeFailed {
 			t.Errorf("err = %v, want a decode_failed scan.Error", err)
 		}
 	})
 }
+
+func refOf(r archive2.Radial) *archive2.Moment { return r.REF }

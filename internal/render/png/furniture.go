@@ -11,6 +11,7 @@ import (
 	"github.com/fogleman/gg"
 	"golang.org/x/image/font"
 
+	"github.com/jacaudi/radar/internal/catalog"
 	"github.com/jacaudi/radar/internal/config"
 	"github.com/jacaudi/radar/internal/geo"
 	"github.com/jacaudi/radar/internal/render"
@@ -89,6 +90,10 @@ func scanLines(d *scan.DecodedScan, serviceVersion string) []string {
 	if d.Tilt > 0 {
 		elevation += fmt.Sprintf(" (tilt %d)", d.Tilt)
 	}
+	title := "base reflectivity"
+	if spec, ok := catalog.Lookup(d.RequestedProduct); ok {
+		title = spec.Title
+	}
 	// "v" belongs before a version number only: not before "development", and
 	// not before a git tag that already carries its own.
 	version := serviceVersion
@@ -96,8 +101,8 @@ func scanLines(d *scan.DecodedScan, serviceVersion string) []string {
 		version = "v" + serviceVersion
 	}
 	return []string{
-		fmt.Sprintf("%s  •  %s base reflectivity  •  %s  •  radar %s", site, elevation, when, version),
-		fmt.Sprintf("%s  •  %s base reflectivity  •  %s", site, elevation, when),
+		fmt.Sprintf("%s  •  %s %s  •  %s  •  radar %s", site, elevation, title, when, version),
+		fmt.Sprintf("%s  •  %s %s  •  %s", site, elevation, title, when),
 		fmt.Sprintf("%s  •  %s  •  %s", site, elevation, when),
 		fmt.Sprintf("%s  •  %s", site, when),
 		fmt.Sprintf("%s  %s", site, d.ScanTime.UTC().Format("15:04 UTC")),
@@ -126,7 +131,11 @@ func (r *Renderer) drawFurniture(dc *gg.Context, img *image.RGBA, l layout, d *s
 	strokeRect(dc, float64(l.ax.Min.X), float64(l.ax.Min.Y), float64(l.ax.Max.X), float64(l.ax.Max.Y), lineW)
 
 	if r.style.ShowColorbar {
-		r.drawColorbar(dc, img, l, px, lineW)
+		if spec, ok := catalog.Lookup(d.RequestedProduct); ok {
+			r.drawProductBar(dc, img, l, px, lineW, spec)
+		} else {
+			r.drawColorbar(dc, img, l, px, lineW)
+		}
 	}
 
 	face := newFace(r.fonts.regular, footerPt, dpi)

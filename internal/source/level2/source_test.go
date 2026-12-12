@@ -58,7 +58,7 @@ func newTestSource(r *ring) (*Source, *fakeBucket) {
 
 func TestSourceIdentity(t *testing.T) {
 	s := newSource(&fakeBucket{fakeLister: newRing().finish(false)})
-	if s.Name() != "l2" || s.DefaultProduct() != "base_reflectivity" || !slices.Equal(s.Products(), []string{"base_reflectivity"}) {
+	if s.Name() != "l2" || s.DefaultProduct() != "base_reflectivity" || s.Products()[0] != "base_reflectivity" {
 		t.Errorf("Name %q, Products %v, DefaultProduct %q", s.Name(), s.Products(), s.DefaultProduct())
 	}
 }

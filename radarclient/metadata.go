@@ -14,9 +14,11 @@ import (
 // and Tilt is then 0.
 //
 // Product and RequestedProduct can differ and a caller must not assume
-// otherwise: Level III serves N0Q when N0B is absent (level3.py:74-76), and
-// the envelope then carries product "N0Q" with requested_product "N0B".
-// RequestedProduct echoes what was asked; Product is what was served.
+// otherwise: a Level III request for ProductVelocity is served from the NWS
+// product N0G, and the envelope then carries product "N0G" with
+// requested_product "velocity". RequestedProduct echoes what was asked;
+// Product is what was served. (There is no fallback between products: a
+// request for N0B is never served N0Q.)
 //
 // BBox describes the DATA, not the rendered view: WithCenter and WithRangeKM
 // change a PNG's framing and do not change BBox. It is null on a PNG when no

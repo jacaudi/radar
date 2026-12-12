@@ -16,6 +16,7 @@ import (
 	"golang.org/x/sync/singleflight"
 
 	"github.com/jacaudi/radar/internal/cache"
+	"github.com/jacaudi/radar/internal/catalog"
 	"github.com/jacaudi/radar/internal/clutter"
 	"github.com/jacaudi/radar/internal/config"
 	"github.com/jacaudi/radar/internal/metrics"
@@ -176,7 +177,10 @@ func (p *Pipeline) Serve(ctx context.Context, r Request) (Response, error) {
 	// query string with only a length bound, and nothing downstream may grow
 	// with distinct rejected strings.
 	if !slices.Contains(src.Products, product) {
-		return Response{}, &scan.Error{Code: scan.Unsupported, Detail: fmt.Sprintf("product %q is not served by source %q", product, srcName)}
+		return Response{}, &scan.Error{Code: scan.Unsupported, Detail: fmt.Sprintf("product %q is not served by source %q; valid products are %v", product, srcName, src.Products)}
+	}
+	if r.MinDBZ != nil && inCatalogue(product) {
+		return Response{}, &scan.Error{Code: scan.Unsupported, Detail: fmt.Sprintf("[min_dbz] is not supported for product %q", product)}
 	}
 	// The tilt is resolved before anything is keyed on it: tilt 1 is the
 	// request without one, and a catalogued tilt is served as its own key.
@@ -238,9 +242,10 @@ func resolveTilt(src Source, srcName, product string, tilt int) (int, string, er
 }
 
 // serveNewest serves the newest ref with no require. When ref is a volume
-// still being written that has not reached the requested tilt, it serves the
-// newest complete volume before it inside w instead, and the not-scanned 404
-// stands when there is none (issue #47).
+// still being written that has not reached the requested tilt, or the cut its
+// product is drawn from (Level II velocity at the start of every volume), it
+// serves the newest complete volume before it inside w instead, and the
+// not-scanned 404 stands when there is none (issues #47, #48).
 func (p *Pipeline) serveNewest(ctx context.Context, r Request, srcName string, src Source, rend Renderer, site sites.Site, product string, ref scan.Ref, opts scan.RenderOptions, floor float64, format string, w window) (Response, error) {
 	resp, err := p.serveRef(ctx, r, src, rend, ref, opts, floor, format)
 	if err == nil || !tiltNotReached(ref, err) {
@@ -275,9 +280,10 @@ func unscannedKey(ref scan.Ref) string {
 // unscanned is the remembered not-scanned error of ref's snapshot at its
 // tilt, or nil. Remembering it spares every later request for that snapshot
 // a download and a decode in a queue slot; a new chunk is a new snapshot,
-// tried again (issue #47).
+// tried again (issue #47). Tilt 1 is remembered too: a product's cut can be
+// missing there (issue #48).
 func (p *Pipeline) unscanned(ref scan.Ref) error {
-	if ref.Tilt == 0 || ref.Complete {
+	if ref.Complete {
 		return nil
 	}
 	p.mu.Lock()
@@ -423,19 +429,11 @@ func (p *Pipeline) renderWork(ctx context.Context, src Source, rend Renderer, re
 	// Between decode and render, so every format sees the same gates and the
 	// bbox keeps describing one data extent per scan.
 	render.ClipToRange(d, p.cfg.RangeLimitKM)
-	// The PNG's floor is the deployment-wide display cut; the GeoJSON floor is
-	// a data floor, per request.
-	minDBZ := p.cfg.Style.ClutterMinDBZ
-	if rend.AcceptsMinDBZ() {
-		minDBZ = floor
-	}
-	excluded, err := clutter.Mask(ctx, d, minDBZ, p.cfg.Style.ClutterMinRhoHV, p.cfg.Style.DespeckleSize, p.cfg.Style.ClutterFilter)
+	excluded, floors, err := p.mask(ctx, d, rend, ref, floor)
 	if err != nil {
 		return cache.Entry{}, err
 	}
-	// The renderer is told the floors the mask was built with, so the GeoJSON
-	// one can tell a gate excluded only by the dBZ floor from the rest.
-	opts.Floors = &scan.MaskFloors{MinDBZ: minDBZ, MinRHO: p.cfg.Style.ClutterMinRhoHV}
+	opts.Floors = floors
 	payload, bbox, err := rend.Render(ctx, d, excluded, opts)
 	if err != nil {
 		return cache.Entry{}, err
@@ -453,6 +451,36 @@ func (p *Pipeline) renderWork(ctx context.Context, src Source, rend Renderer, re
 		p.recordFull(ref)
 	}
 	return e, nil
+}
+
+// mask builds the excluded mask of d and returns the floors it was built
+// with. A reflectivity product gets the clutter filter: the PNG's floor is
+// the deployment-wide display cut, the GeoJSON floor a data floor, per
+// request. The renderer is told those floors, so the GeoJSON one can tell a
+// gate excluded only by the dBZ floor from the rest. Any other product is
+// masked only where it has no data: a dBZ floor or an RHO cut means nothing
+// for velocity, and would hide the low correlation coefficient of debris
+// (issue #48). Its floors are nil.
+func (p *Pipeline) mask(ctx context.Context, d *scan.DecodedScan, rend Renderer, ref scan.Ref, floor float64) ([]bool, *scan.MaskFloors, error) {
+	if inCatalogue(ref.RequestedProduct) {
+		excluded, err := clutter.Mask(ctx, d, 0, 0, 0, false)
+		return excluded, nil, err
+	}
+	minDBZ := p.cfg.Style.ClutterMinDBZ
+	if rend.AcceptsMinDBZ() {
+		minDBZ = floor
+	}
+	excluded, err := clutter.Mask(ctx, d, minDBZ, p.cfg.Style.ClutterMinRhoHV, p.cfg.Style.DespeckleSize, p.cfg.Style.ClutterFilter)
+	if err != nil {
+		return nil, nil, err
+	}
+	return excluded, &scan.MaskFloors{MinDBZ: minDBZ, MinRHO: p.cfg.Style.ClutterMinRhoHV}, nil
+}
+
+// inCatalogue reports whether name is a product beyond reflectivity.
+func inCatalogue(name string) bool {
+	_, ok := catalog.Lookup(name)
+	return ok
 }
 
 // RenderIdle is the pre-render entry (design §6.9, §6.11): it renders ref with

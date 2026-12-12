@@ -214,6 +214,9 @@ func FuzzDecode(f *testing.F) {
 	f.Add(readFixture(f, "n0q_2022.nids"))
 	f.Add(readFixture(f, "smoke_l3.nids")[:4000])
 	f.Add(uncompressed(f, readFixture(f, "n0q_2022.nids")))
+	for _, name := range []string{"hgx_n0g.nids", "hgx_n0c.nids", "hgx_n0x.nids"} {
+		f.Add(readFixture(f, name)[:4000])
+	}
 	f.Fuzz(func(t *testing.T, b []byte) {
 		_, _ = Decode(t.Context(), b)
 	})

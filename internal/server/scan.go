@@ -43,7 +43,7 @@ func pngOnlyParams() []string {
 type scanInput struct {
 	Site      string  `path:"site" doc:"A radar site: 3-letter code or ICAO identifier, any case, surrounding space ignored"`
 	Source    string  `query:"source" default:"l2" doc:"Data source: l2 (Level II) or l3 (Level III)"`
-	Product   string  `query:"product" maxLength:"32" doc:"Product; the source's default when omitted"`
+	Product   string  `query:"product" maxLength:"32" doc:"Product; the source's default when omitted. Level II: base_reflectivity (default), velocity, correlation_coefficient, differential_reflectivity. Level III: N0B (default), N0Q, velocity, correlation_coefficient, differential_reflectivity. velocity is in knots, differential_reflectivity in dB, correlation_coefficient unitless. Any other value returns 400 listing the valid ones."`
 	Format    string  `query:"format" default:"png" doc:"Output format: png or geojson"`
 	Encoding  string  `query:"encoding" default:"raw" doc:"raw returns the payload under its own media type; base64 wraps payload and metadata in JSON"`
 	Width     int     `query:"width" default:"1000" minimum:"200" maximum:"4000" doc:"PNG width in pixels"`
@@ -52,7 +52,7 @@ type scanInput struct {
 	CenterLat float64 `query:"center_lat" minimum:"-90" maximum:"90" doc:"PNG view centre latitude; any point on Earth, but views outside the basemap coverage boxes render without basemap layers"`
 	CenterLon float64 `query:"center_lon" minimum:"-180" maximum:"180" doc:"PNG view centre longitude; see center_lat"`
 	View      string  `query:"view" maxLength:"32" doc:"A named PNG view, such as metro"`
-	MinDBZ    float64 `query:"min_dbz" minimum:"-32" maximum:"95" doc:"GeoJSON reflectivity floor in dBZ"`
+	MinDBZ    float64 `query:"min_dbz" minimum:"-32" maximum:"95" doc:"GeoJSON reflectivity floor in dBZ; reflectivity products only (400 with any other product)"`
 	Require   string  `query:"require" doc:"Serve only a full image: sweep (the newest image whose sweep spans 360°) or volume (the newest complete volume). Any other value, the empty value included, returns 400."`
 	At        string  `query:"at" doc:"Serve the newest scan whose volume started at or before this RFC 3339 time (within 20 minutes), e.g. 2026-11-30T16:20:00Z; encode + as %2B. Any other value, the empty value included, returns 400."`
 	Tilt      string  `query:"tilt" doc:"The tilt to serve: 1 is the lowest elevation angle (the default), 2 the next, and so on, counting distinct angles, so a repeated or split cut is one tilt. Level III reflectivity has tilts 1 to 6 (N0B, NAB, N1B, NBB, N2B, N3B: 0.5° to 3.1° in current VCPs); a Level II volume has its VCP's. Any value that is not a whole number of 1 or more, the empty value included, returns 400; a tilt the scan does not have returns 404 listing the tilts it has."`

@@ -4,11 +4,13 @@ import (
 	"context"
 	"fmt"
 	"image"
+	"image/color"
 	"math"
 	"runtime"
 
 	"golang.org/x/sync/errgroup"
 
+	"github.com/jacaudi/radar/internal/catalog"
 	"github.com/jacaudi/radar/internal/config"
 	"github.com/jacaudi/radar/internal/geo"
 	"github.com/jacaudi/radar/internal/render"
@@ -99,8 +101,12 @@ func paintRadar(ctx context.Context, dst *image.RGBA, v view, d *scan.DecodedSca
 	}
 	lo, hi := edges[0], edges[len(edges)-1]
 
+	colorOf := func(v float64) color.RGBA { return render.ColorFor(v, style.VMin, style.VMax) }
+	if spec, ok := catalog.Lookup(d.RequestedProduct); ok {
+		colorOf = spec.Color
+	}
 	p := painter{
-		dst: dst, v: v, d: d, excluded: excluded, style: style,
+		dst: dst, v: v, d: d, excluded: excluded, colorOf: colorOf,
 		table: table, edges: edges, elevation: elevation, lo: lo, hi: hi,
 	}
 	// Rows are independent and each writes its own part of dst, so they
@@ -129,7 +135,7 @@ type painter struct {
 	v         view
 	d         *scan.DecodedScan
 	excluded  []bool
-	style     config.Style
+	colorOf   func(float64) color.RGBA // the product's colour scale
 	table     []int16
 	edges     []float64
 	elevation []float64
@@ -163,7 +169,7 @@ func (p *painter) row(j int) {
 		if math.IsNaN(val) || math.IsInf(val, 0) || (len(p.excluded) > idx && p.excluded[idx]) {
 			continue
 		}
-		c := render.ColorFor(val, p.style.VMin, p.style.VMax)
+		c := p.colorOf(val)
 		o := out[i*4 : i*4+4 : i*4+4]
 		o[0], o[1], o[2], o[3] = c.R, c.G, c.B, 255
 	}

@@ -9,6 +9,7 @@ import (
 
 	"golang.org/x/sync/errgroup"
 
+	"github.com/jacaudi/radar/internal/catalog"
 	"github.com/jacaudi/radar/internal/nexrad/archive2"
 	"github.com/jacaudi/radar/internal/s3"
 	"github.com/jacaudi/radar/internal/scan"
@@ -60,17 +61,58 @@ func newSource(b bucket, opts ...Option) *Source {
 // Name is the source's identifier in refs and metadata.
 func (*Source) Name() string { return sourceName }
 
-// Products lists the products the source serves.
-func (*Source) Products() []string { return []string{productL2} }
+// fields maps each product beyond reflectivity to the moment it is drawn
+// from, in the order Products reports them (issue #48).
+//
+//nolint:gochecknoglobals // an immutable product table; a pure var expression (go-standards §5.4)
+var fields = []struct {
+	name  string
+	field archive2.Field
+}{
+	{catalog.Velocity, archive2.FieldVEL},
+	{catalog.CorrelationCoefficient, archive2.FieldRHO},
+	{catalog.DifferentialReflectivity, archive2.FieldZDR},
+}
+
+// Products lists the products the source serves: base reflectivity, then the
+// catalogue's products, all drawn from the same volumes.
+func (*Source) Products() []string {
+	out := make([]string, 0, 1+len(fields))
+	out = append(out, productL2)
+	for _, f := range fields {
+		out = append(out, f.name)
+	}
+	return out
+}
 
 // DefaultProduct is the product served when a request names none.
 func (*Source) DefaultProduct() string { return productL2 }
 
+// fieldFor returns the moment a product is drawn from; ok is false for base
+// reflectivity and for a product the source does not serve.
+func fieldFor(name string) (archive2.Field, bool) {
+	for _, f := range fields {
+		if f.name == name {
+			return f.field, true
+		}
+	}
+	return 0, false
+}
+
 func checkProduct(product string) error {
-	if product != productL2 {
+	if _, ok := fieldFor(product); !ok && product != productL2 {
 		return &scan.Error{Code: scan.Unsupported, Detail: fmt.Sprintf("product %q is not a Level II product", product)}
 	}
 	return nil
+}
+
+// name sets the product of a discovered ref: discovery finds volumes, which
+// carry every product, so a ref names the one it was asked for. A nil ref is
+// left alone.
+func name(ref *scan.Ref, product string) {
+	if ref != nil {
+		ref.Product, ref.RequestedProduct = product, product
+	}
 }
 
 // Latest returns the newest volume of site, or nil when it has none.
@@ -78,7 +120,9 @@ func (s *Source) Latest(ctx context.Context, site sites.Site, product string) (*
 	if err := checkProduct(product); err != nil {
 		return nil, err
 	}
-	return Latest(ctx, s.b, site, s.now())
+	ref, err := Latest(ctx, s.b, site, s.now())
+	name(ref, product)
+	return ref, err
 }
 
 // History returns the n newest volumes of site, oldest first.
@@ -89,7 +133,11 @@ func (s *Source) History(ctx context.Context, site sites.Site, product string, n
 	if n < 1 {
 		return nil, &scan.Error{Code: scan.Unsupported, Detail: fmt.Sprintf("limit must be >= 1, got %d", n)}
 	}
-	return History(ctx, s.b, site, n, s.now())
+	refs, err := History(ctx, s.b, site, n, s.now())
+	for i := range refs {
+		name(&refs[i], product)
+	}
+	return refs, err
 }
 
 // Download fetches the volume of ref. An archive ref is one object of the
@@ -124,17 +172,37 @@ func (s *Source) Download(ctx context.Context, ref scan.Ref) ([]byte, error) {
 // REF is rays×gates, NaN-padded; RHO is set when the selected sweep carries it.
 // An archive ref is complete when the file ends its volume. The sweep is at
 // ref.Tilt, the lowest when it is 0 (archive2.DecodeTilt).
+//
+// A product other than base reflectivity is drawn from its own moment, in its
+// cut of that tilt (archive2.DecodeTiltField): REF then holds that moment in
+// the catalogue's unit (velocity in knots), and RHO is nil, since only the
+// reflectivity clutter mask reads it.
 func (s *Source) Decode(ctx context.Context, raw []byte, ref scan.Ref) (*scan.DecodedScan, error) {
-	sel, err := archive2.DecodeTilt(ctx, raw, max(ref.Tilt, 1))
+	field, other := fieldFor(ref.RequestedProduct)
+	var (
+		sel *archive2.Selected
+		err error
+	)
+	pick := func(r archive2.Radial) *archive2.Moment { return r.REF }
+	if other {
+		sel, err = archive2.DecodeTiltField(ctx, raw, max(ref.Tilt, 1), field)
+		pick = field.Of
+	} else {
+		sel, err = archive2.DecodeTilt(ctx, raw, max(ref.Tilt, 1))
+	}
 	if err != nil {
 		return nil, err
 	}
 	rays := sel.Radials
-	first := firstWith(rays, func(r archive2.Radial) *archive2.Moment { return r.REF })
+	first := firstWith(rays, pick)
 	if first == nil {
-		return nil, &scan.Error{Code: scan.DecodeFailed, Detail: "Level II sweep has no reflectivity"}
+		what := "reflectivity"
+		if other {
+			what = field.String()
+		}
+		return nil, &scan.Error{Code: scan.DecodeFailed, Detail: "Level II sweep has no " + what}
 	}
-	gates, err := sweepGates(rays)
+	gates, err := sweepGates(rays, pick)
 	if err != nil {
 		return nil, err
 	}
@@ -156,12 +224,17 @@ func (s *Source) Decode(ctx context.Context, raw []byte, ref scan.Ref) (*scan.De
 		FirstGateM:       first.FirstGateM,
 		GateSpacingM:     first.GateSpacingM,
 		NGates:           gates,
-		REF:              flatten(rays, gates, func(r archive2.Radial) *archive2.Moment { return r.REF }),
+		REF:              flatten(rays, gates, pick),
 	}
 	for i, r := range rays {
 		out.Azimuth[i], out.Elevation[i] = r.Azimuth, r.Elevation
 	}
-	if firstWith(rays, func(r archive2.Radial) *archive2.Moment { return r.RHO }) != nil {
+	if spec, ok := catalog.Lookup(ref.RequestedProduct); ok {
+		for i, v := range out.REF {
+			out.REF[i] = spec.FromSource(v)
+		}
+	}
+	if !other && firstWith(rays, func(r archive2.Radial) *archive2.Moment { return r.RHO }) != nil {
 		out.RHO = flatten(rays, gates, func(r archive2.Radial) *archive2.Moment { return r.RHO })
 	}
 	if ref.Archive {
@@ -180,14 +253,15 @@ func (s *Source) Decode(ctx context.Context, raw []byte, ref scan.Ref) (*scan.De
 // about 720×1832, 1.3 M cells; the cap leaves an order of magnitude above it.
 const maxSweepCells = 16 << 20
 
-// sweepGates is the widest REF gate count in the sweep, and refuses a sweep
-// whose padded rectangle exceeds maxSweepCells, so the allocation is bounded
-// by the rectangle and not only by the gates the radials carry.
-func sweepGates(rays []archive2.Radial) (int, error) {
+// sweepGates is the widest gate count of the picked moment in the sweep, and
+// refuses a sweep whose padded rectangle exceeds maxSweepCells, so the
+// allocation is bounded by the rectangle and not only by the gates the
+// radials carry.
+func sweepGates(rays []archive2.Radial, pick func(archive2.Radial) *archive2.Moment) (int, error) {
 	gates := 0
 	for _, r := range rays {
-		if r.REF != nil {
-			gates = max(gates, r.REF.Gates)
+		if m := pick(r); m != nil {
+			gates = max(gates, m.Gates)
 		}
 	}
 	if gates > 0 && len(rays) > maxSweepCells/gates {

@@ -52,6 +52,10 @@ Every `200` and `304` carries a weak entity tag: `W/"<32 hex digits>"`, with
   size, range, centre and dBZ floor;
 - the tilt, when a tilt other than 1 was asked for (`tilt=1` shares the tag of
   the request without one);
+- the `overlay` names requested, sorted and without repeats, and the object
+  each one matched, such as the NST file of `storm_tracks` (or none): the tag
+  changes when the NST for the scan is published, and `overlay=a,b`,
+  `overlay=b,a` and `overlay=a,a,b` share one;
 - the `require` value it was served under;
 - the service version, so a release that draws the same scan differently gets
   a new tag;
@@ -155,7 +159,8 @@ A cache keys on the URL as a string, so one image should have one URL:
   `height=1100`, `range_km=150`, `tilt=1`;
 - no unknown parameters. The service ignores them, but each one is a separate
   cache entry in front of it;
-- `at` in UTC, RFC 3339 with `Z` and whole seconds.
+- `at` in UTC, RFC 3339 with `Z` and whole seconds;
+- `overlay` names sorted and listed once.
 
 The pinned URL of a scan is `at=<scan_time>`, with `scan_time` taken from
 `X-Radar-Metadata`. It resolves to the same scan, because `at` serves the

@@ -300,6 +300,40 @@ is `400 unsupported`. Level II velocity is not dealiased; Level III's is.
 [Radar products](schema/products.md) lists the products, their scales and
 the sources of the scale points.
 
+**Storm tracks.** `overlay=storm_tracks` draws the radar's own storm-cell
+tracks (Level III NST, product 58) over the scan, from either source and in
+either format:
+
+```bash
+curl -s -D - -o lsx.png \
+  "http://localhost:8080/v1/scan/KLSX?source=l3&at=2025-05-16T19:52:00Z&overlay=storm_tracks"
+```
+
+- **Which tracks.** The newest NST whose volume started at or before the scan,
+  at most 20 minutes earlier. An NST is published about six minutes after its
+  volume starts, so the newest scan usually gets the previous volume's tracks,
+  5 to 10 minutes older than the echoes; an `at=` scan gets its own volume's.
+- **The PNG** draws each cell's past track as a solid line with a dot per past
+  volume, its current position as an open circle with the storm ID beside it,
+  and its forecast as a dashed line with a cross at each of the 15, 30, 45 and
+  60 minute positions the radar forecast (a new cell has neither track).
+  Storm IDs are placed before city names and never overlap a label or marker.
+- **The GeoJSON** adds Point and LineString features after the isobands, in
+  the same `features` array, each with `"layer":"storm_tracks"`, `storm_id` and
+  `kind` (`current`, `past_track`, `past`, `forecast_track`, `forecast`); the
+  current and forecast points carry `minutes` (0, 15, 30, …). Filter on `layer`
+  to style them apart. The isobands are unchanged.
+- **The metadata** reports each requested overlay: `"overlays":[{"name":
+  "storm_tracks","drawn":true,"volume_time":"2025-05-16T19:49:43Z","cells":36}]`,
+  or `"drawn":false` when the radar published no NST in those 20 minutes. A
+  volume without storms is drawn with `"cells":0`.
+
+The value is a comma-separated list of names; an empty value, an empty name or
+an unknown one is `400 unsupported` (`overlay must be a comma-separated list of
+[storm_tracks]`). Without `overlay` every response is byte for byte what it
+was. A corrupt NST is `502 decode_failed`, as a corrupt scan is; the image is
+not served without the tracks it was asked for.
+
 **Site identifiers** are interchangeable and case-insensitive (`ATX`, `KATX`,
 `katx`).
 

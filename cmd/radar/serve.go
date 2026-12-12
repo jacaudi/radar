@@ -20,6 +20,7 @@ import (
 	"github.com/jacaudi/radar/internal/metrics"
 	"github.com/jacaudi/radar/internal/pipeline"
 	"github.com/jacaudi/radar/internal/prewarm"
+	"github.com/jacaudi/radar/internal/probsevere"
 	"github.com/jacaudi/radar/internal/queue"
 	"github.com/jacaudi/radar/internal/readiness"
 	"github.com/jacaudi/radar/internal/render/geojson"
@@ -215,6 +216,7 @@ func build(ctx context.Context, cfg config.Config, logger *slog.Logger) (servePa
 	clientL3 := s3.New(cfg.S3BucketL3, cfg.AWSRegion)
 	l2 := level2.New(clientL2, level2.WithArchive(s3.New(cfg.S3BucketL2Archive, cfg.AWSRegion)))
 	l3 := level3.New(clientL3)
+	clientMRMS := s3.New(cfg.S3BucketMRMS, cfg.AWSRegion)
 	sources := map[string]pipeline.Source{
 		scan.SourceL2: {Products: l2.Products(), DefaultProduct: l2.DefaultProduct(), Fetcher: l2},
 		scan.SourceL3: {Products: l3.Products(), DefaultProduct: l3.DefaultProduct(), Fetcher: l3, Tilts: l3.Tilts},
@@ -224,7 +226,8 @@ func build(ctx context.Context, cfg config.Config, logger *slog.Logger) (servePa
 		pipeline.WithFallbackHook(func(source, site, reason string) {
 			logger.WarnContext(ctx, "discovery fell back to the full search", "source", source, "site", site, "reason", reason)
 		}),
-		pipeline.WithOverlay(l3.StormTracks(), scan.OverlayStormTracks, scan.OverlayStormTrackHistory))
+		pipeline.WithOverlay(l3.StormTracks(), scan.OverlayStormTracks, scan.OverlayStormTrackHistory),
+		pipeline.WithOverlay(probsevere.New(clientMRMS), scan.OverlayProbSevere))
 
 	required := func(source string) bool { return slices.Contains(cfg.ReadyRequireSources, source) }
 	monitor := readiness.New(cfg, version, renderQueue, []readiness.Check{
@@ -234,6 +237,8 @@ func build(ctx context.Context, cfg config.Config, logger *slog.Logger) (servePa
 		readiness.SmokeDecodeL2(required(scan.SourceL2)),
 		readiness.S3("s3_l2", clientL2, required(scan.SourceL2)),
 		readiness.S3("s3_l3", clientL3, required(scan.SourceL3)),
+		// Only the ProbSevere overlay reads it: reported, never required.
+		readiness.S3("s3_mrms", clientMRMS, false),
 	},
 		readiness.WithReadyHook(func() { logger.InfoContext(ctx, "readiness bootstrap complete") }),
 		readiness.WithFailureHook(func(name string, err error) {

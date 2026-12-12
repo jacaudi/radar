@@ -75,6 +75,7 @@ type Config struct {
 	S3BucketL2           string
 	S3BucketL3           string
 	S3BucketL2Archive    string
+	S3BucketMRMS         string // the MRMS bucket the ProbSevere overlay reads (issue #50)
 	AWSRegion            string
 	DiscoveryTTL         time.Duration
 	MaxPayloadBytes      int
@@ -137,6 +138,7 @@ func defaults() Config {
 		S3BucketL2:           "unidata-nexrad-level2-chunks",
 		S3BucketL3:           "unidata-nexrad-level3",
 		S3BucketL2Archive:    "unidata-nexrad-level2",
+		S3BucketMRMS:         "noaa-mrms-pds",
 		AWSRegion:            "us-east-1",
 		DiscoveryTTL:         30 * time.Second,
 		MaxPayloadBytes:      64 * 1024 * 1024,
@@ -251,6 +253,7 @@ func entries(c *Config, port, admin *int) []entry {
 		stringEntry("S3_BUCKET_L2", &c.S3BucketL2),
 		stringEntry("S3_BUCKET_L3", &c.S3BucketL3),
 		stringEntry("S3_BUCKET_L2_ARCHIVE", &c.S3BucketL2Archive),
+		stringEntry("S3_BUCKET_MRMS", &c.S3BucketMRMS),
 		stringEntry("AWS_REGION", &c.AWSRegion),
 		wholeSecondsEntry("DISCOVERY_TTL_SECONDS", &c.DiscoveryTTL),
 		intEntry("MAX_PAYLOAD_BYTES", &c.MaxPayloadBytes),

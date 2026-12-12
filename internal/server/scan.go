@@ -57,7 +57,8 @@ type scanInput struct {
 	At         string  `query:"at" doc:"Serve the newest scan whose volume started at or before this RFC 3339 time (within 20 minutes), e.g. 2026-11-30T16:20:00Z; encode + as %2B. Any other value, the empty value included, returns 400."`
 	Tilt       string  `query:"tilt" doc:"The tilt to serve: 1 is the lowest elevation angle (the default), 2 the next, and so on, counting distinct angles, so a repeated or split cut is one tilt. Level III reflectivity has tilts 1 to 6 (N0B, NAB, N1B, NBB, N2B, N3B: 0.5° to 3.1° in current VCPs); a Level II volume has its VCP's. Any value that is not a whole number of 1 or more, the empty value included, returns 400; a tilt the scan does not have returns 404 listing the tilts it has."`
 	TrackLimit string  `query:"track_limit" doc:"How many storm cells a storm-track overlay draws. auto (the default): on a PNG the strongest by maximum reflectivity, at most 12 at the default size (scaled by map area, at least 3), none within 50 px of a stronger one, only cells on the map; in GeoJSON every cell. all: every cell. 1 to 50: the n strongest. Needs overlay=storm_tracks or storm_track_history; any other value, the empty value included, returns 400."`
-	Overlay    string  `query:"overlay" doc:"Draw overlays over the scan: a comma-separated list of names. The storm-cell tracks of the radar's Level III NST, the newest whose volume started at or before the scan and at most 20 minutes earlier: storm_tracks draws each cell's current position, storm ID and forecast track; storm_track_history its current position, storm ID and past track; both draw everything. The metadata's overlays member says, per name, whether it was drawn and from which volume. Any other value, the empty value included, returns 400."`
+	ProbMin    string  `query:"prob_min" doc:"The lowest ProbSevere, in percent, a prob_severe object needs to be drawn. auto (the default): 30 on a PNG; in GeoJSON every object. 0 to 100: that threshold in both formats. Needs overlay=prob_severe; any other value, the empty value included, returns 400."`
+	Overlay    string  `query:"overlay" doc:"Draw overlays over the scan: a comma-separated list of names. storm_tracks and storm_track_history draw the storm-cell tracks of the radar's Level III NST, the newest whose volume started at or before the scan and at most 20 minutes earlier: storm_tracks each cell's current position, storm ID and forecast track; storm_track_history its current position, storm ID and past track; both everything. prob_severe draws the NOAA/CIMSS ProbSevere storm objects (contiguous US only) of the newest MRMS file timed at or before the scan and at most 8 minutes earlier: each object's outline coloured by its probability of any severe hazard in the next hour, labelled with it; GeoJSON adds every object's ProbSevere, ProbHail, ProbWind and ProbTor. The metadata's overlays member says, per name, whether it was drawn and from which volume or file. Any other value, the empty value included, returns 400."`
 	// IfNoneMatch is here for the OpenAPI document; Resolve reads every field
 	// line of it into ifNoneMatch.
 	IfNoneMatch string `header:"If-None-Match" doc:"Entity tags from earlier responses (weak comparison). A listed tag that matches answers 304 Not Modified without rendering; * answers 304 only when the request would get a 200."`
@@ -199,6 +200,20 @@ func (in *scanInput) trackLimit() (*scan.TrackLimit, error) {
 		return nil, newAPIError(scan.Unsupported, fmt.Sprintf("track_limit must be auto, all or a whole number from 1 to %d", scan.MaxTrackLimit))
 	}
 	return &l, nil
+}
+
+// probMin is the parsed prob_min parameter; unset is nil. Like track_limit
+// it is checked here; the pipeline checks that the ProbSevere overlay was
+// asked for.
+func (in *scanInput) probMin() (*scan.ProbMin, error) {
+	if !in.present["prob_min"] {
+		return nil, nil
+	}
+	m, ok := scan.ParseProbMin(in.raw["prob_min"])
+	if !ok {
+		return nil, newAPIError(scan.Unsupported, "prob_min must be auto or a whole number from 0 to 100")
+	}
+	return &m, nil
 }
 
 // overlays is the overlay parameter split at its commas; unset is nil. The
@@ -414,6 +429,10 @@ func (s *service) scan(ctx context.Context, in *scanInput) (*scanOutput, error) 
 	if err != nil {
 		return nil, err
 	}
+	probMin, err := in.probMin()
+	if err != nil {
+		return nil, err
+	}
 
 	rp := newRepresentation(format, enc, in.acceptEncoding)
 	// Fresh sees explicit tags only: * matches whatever the request would
@@ -441,6 +460,7 @@ func (s *service) scan(ctx context.Context, in *scanInput) (*scanOutput, error) 
 		Fresh:             fresh,
 		Overlays:          in.overlays(),
 		TrackLimit:        limit,
+		ProbMin:           probMin,
 	})
 	if err != nil {
 		return nil, s.fail(ctx, source, format, err)

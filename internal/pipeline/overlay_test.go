@@ -292,3 +292,49 @@ func TestAtWithoutTheTracksIsNotFinal(t *testing.T) {
 		}
 	}
 }
+
+// TestOverlayWorksWithEveryProductAndTilt: the overlay is drawn over a
+// velocity scan and over a Level III upper tilt as over the lowest
+// reflectivity, matched against the scan actually served, and each pairing
+// is its own payload.
+func TestOverlayWorksWithEveryProductAndTilt(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		mod  func(*Request)
+	}{
+		{"velocity", func(r *Request) { r.Product = "velocity" }},
+		{"velocity_geojson", func(r *Request) { r.Product, r.Format = "velocity", "geojson" }},
+		{"l3_tilt_2", func(r *Request) { r.Source, r.Tilt = "l3", 2 }},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			pt, ov := newOverlayParts(t)
+			withVelocity(pt)
+			ov.set(func(o *fakeOverlay) { o.match = nst(when) })
+			plain := mustServe(t, pt.p, req(c.mod))
+			with := mustServe(t, pt.p, req(c.mod, withOverlays(scan.OverlayStormTracks)))
+			rend := pt.png
+			if with.Metadata.Format == "geojson" {
+				rend = pt.gj
+			}
+			if o, _, _ := rend.seen(); o.Overlays.StormTracks == nil {
+				t.Error("the renderer got no storm tracks")
+			}
+			if got := with.Metadata.Overlays; len(got) != 1 || !got[0].Drawn {
+				t.Errorf("metadata overlays = %+v", got)
+			}
+			if with.Metadata.Product != plain.Metadata.Product || with.Metadata.Tilt != plain.Metadata.Tilt {
+				t.Errorf("the overlay changed what was served: %s tilt %d, without it %s tilt %d",
+					with.Metadata.Product, with.Metadata.Tilt, plain.Metadata.Product, plain.Metadata.Tilt)
+			}
+			if with.CacheHit || with.Validator == plain.Validator {
+				t.Error("the overlay request shared the plain request's payload")
+			}
+			ov.mu.Lock()
+			asked := ov.scanned[len(ov.scanned)-1]
+			ov.mu.Unlock()
+			if asked.Product != with.Metadata.Product {
+				t.Errorf("matched against %s, served %s", asked.Product, with.Metadata.Product)
+			}
+		})
+	}
+}

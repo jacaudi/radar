@@ -46,10 +46,12 @@ internal/
   pipeline/             request → discover → cache → admit → download → decode →
                         mask → render. No HTTP, imports no renderer.
   prewarm/              the pre-render poller (PREWARM_TARGETS).
+  probsevere/           the prob_severe overlay: NOAA/CIMSS ProbSevere from the
+                        MRMS bucket (noaa-mrms-pds), decoder and fetch-once cache.
   queue/                semaphore admission for renders (queue_full, wait timeout).
   readiness/            the /ready monitor: checks run off the request path.
   render/               shared colour tables and range clip; png/ and geojson/ renderers.
-  s3/                   anonymous stdlib S3 client for the NOAA buckets.
+  s3/                   anonymous stdlib S3 client for the NOAA buckets (NEXRAD and MRMS).
   scan/                 source-agnostic types and the closed set of error codes.
   sites/                the 163 NEXRAD sites: sites.json, embedded next to it;
                         Lookup, NearestSite, IsValidSite, NormalizeSite.
@@ -87,9 +89,12 @@ those maps.
   named. Each overlay owns one member of `scan.Overlays`, which the pipeline
   puts in `RenderOptions.Overlays` and each renderer draws.
   `level3.StormTracks` (`storm_tracks`, `storm_track_history`, issue #49) is
-  the first; a second is a new implementation, a new member, a draw file per
-  renderer and one registration
-  (docs/designs/2026-12-12-storm-track-overlay-design.md §6).
+  the first, `probsevere.Overlay` (`prob_severe`, issue #50) the second; each
+  is a new implementation, a new member, a draw file per renderer and one
+  registration (docs/designs/2026-12-12-storm-track-overlay-design.md §6,
+  docs/designs/2026-12-12-prob-severe-overlay-design.md §6). An overlay's
+  query option (`track_limit`, `prob_min`) is checked in
+  `pipeline.overlayRequest` and carried in `RenderOptions`.
 
 ## Commands
 
@@ -147,7 +152,7 @@ packaged artifact works against real data.
 
 ### 1. Go suite — TDD, with the race detector
 
-`task go:test` runs `CGO_ENABLED=1 go test -race` over `GO_PKGS`: 573 `Test`
+`task go:test` runs `CGO_ENABLED=1 go test -race` over `GO_PKGS`: 950 `Test`
 functions, 1 example and 8 benchmarks (counted by `^func Test|Example|Benchmark`
 in `*_test.go`). Write the failing test first.
 
@@ -156,11 +161,12 @@ in `*_test.go`). Write the failing test first.
   `internal/render/png/testdata/golden/*.png`. After an intended rendering
   change, regenerate with `RADAR_UPDATE_GOLDEN=1 go test ./internal/render/png/ -run TestGolden`
   and **look at the PNGs** before committing them.
-- **Fuzz targets** (9, run as seed corpora by `go test`; fuzz with
+- **Fuzz targets** (10, run as seed corpora by `go test`; fuzz with
   `go test -fuzz=FuzzName ./pkg`): `FuzzDecodeMetadata` (radarclient),
   `FuzzShpDbf` (basemap/gen), `FuzzLoadLayer` (basemap), `FuzzListXML` (s3),
   `FuzzParsers` (config), `FuzzDecode` + `FuzzParseMessages` (nexrad/archive2),
-  `FuzzDecode` + `FuzzDecodeNST` (nexrad/nids).
+  `FuzzDecode` + `FuzzDecodeNST` (nexrad/nids), `FuzzDecodeProbSevere`
+  (probsevere).
 - `radarclient/vet_test.go` shells out to `go vet` against packages under
   `radarclient/testdata/` that must not compile.
 - **Integration** (`//go:build integration`, `radarclient/client_integration_test.go`)

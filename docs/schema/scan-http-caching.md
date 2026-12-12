@@ -61,6 +61,10 @@ Every `200` and `304` carries a weak entity tag: `W/"<32 hex digits>"`, with
   `overlay=b,a` and `overlay=a,a,b` share one;
 - `track_limit`, when it is not `auto` (`track_limit=auto` shares the tag of
   the request without one);
+- `prob_min`, when it is not `auto` (`prob_min=auto` shares the tag of the
+  request without one). The ProbSevere file matched is part of the overlay
+  names' entry above, so the tag changes when a newer file for the scan
+  reaches the bucket;
 - the `require` value it was served under;
 - the service version, so a release that draws the same scan differently gets
   a new tag;
@@ -166,7 +170,7 @@ A cache keys on the URL as a string, so one image should have one URL:
   cache entry in front of it;
 - `at` in UTC, RFC 3339 with `Z` and whole seconds;
 - `overlay` names sorted and listed once;
-- `track_limit=auto` left out: it is the default.
+- `track_limit=auto` and `prob_min=auto` left out: they are the defaults.
 
 The pinned URL of a scan is `at=<scan_time>`, with `scan_time` taken from
 `X-Radar-Metadata`. It resolves to the same scan, because `at` serves the

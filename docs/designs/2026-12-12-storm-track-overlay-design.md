@@ -182,4 +182,4 @@ AZ/RAN within ±1° and ±1 nmi.
 
 - Hail index (NHI) and mesocyclone (NMD) markers. The same seam would take
   them.
-- ProbSevere, which is #50.
+- ProbSevere, which is #50 ([its design](2026-12-12-prob-severe-overlay-design.md)).

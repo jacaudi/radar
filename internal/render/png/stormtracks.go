@@ -62,21 +62,25 @@ func (a *annotator) stormTracks(st *scan.StormTracks) []spot {
 	ringR := (stormRingPt/2 + stormEdgePt/2) * ppt
 	for _, c := range st.Cells {
 		for _, pt := range c.Past {
-			if x, y, ok := a.v.project(pt[0], pt[1]); ok {
-				dc.SetRGB(0, 0, 0)
-				dc.DrawCircle(x, y, pastDotPt/2*ppt)
-				dc.Fill()
+			x, y, ok := a.v.project(pt[0], pt[1])
+			if !ok {
+				continue
 			}
+			dc.SetRGB(0, 0, 0)
+			dc.DrawCircle(x, y, pastDotPt/2*ppt)
+			dc.Fill()
 		}
 		for _, pt := range c.Forecast {
-			if x, y, ok := a.v.project(pt[0], pt[1]); ok {
-				h := forecastPt / 2 * ppt
-				dc.SetRGB(0, 0, 0)
-				dc.SetLineWidth(stormEdgePt * ppt)
-				dc.DrawLine(x-h, y, x+h, y)
-				dc.DrawLine(x, y-h, x, y+h)
-				dc.Stroke()
+			x, y, ok := a.v.project(pt[0], pt[1])
+			if !ok {
+				continue
 			}
+			h := forecastPt / 2 * ppt
+			dc.SetRGB(0, 0, 0)
+			dc.SetLineWidth(stormEdgePt * ppt)
+			dc.DrawLine(x-h, y, x+h, y)
+			dc.DrawLine(x, y-h, x, y+h)
+			dc.Stroke()
 		}
 		x, y, ok := a.v.project(c.Current[0], c.Current[1])
 		if !ok {

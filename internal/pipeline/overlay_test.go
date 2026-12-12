@@ -125,7 +125,8 @@ func TestOverlayIsUnsupportedWhenNoneIsConfigured(t *testing.T) {
 	wantCode(t, err, scan.Unsupported)
 }
 
-// TestDrawnOverlayReachesTheRendererAndTheMetadata.
+// TestDrawnOverlayReachesTheRendererAndTheMetadata: the loaded tracks are
+// drawn, the metadata reports them, and the match was for the served scan.
 func TestDrawnOverlayReachesTheRendererAndTheMetadata(t *testing.T) {
 	pt, ov := newOverlayParts(t)
 	vt := when.Add(-6 * time.Minute)

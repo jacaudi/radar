@@ -31,7 +31,7 @@ func tabularRows(t *testing.T, raw []byte) map[string][]azRan {
 	q := 8 + headersLen // block header, then the paired product's headers
 	pages := i16(b[q+2:])
 	q += 4
-	row := regexp.MustCompile(`^\s+([A-Z][0-9])\s+(\d+/\s*\d+)\s+(?:NEW|\d+/\s*\d+)\s+(.*)$`)
+	row := regexp.MustCompile(`^\s+([A-Z]\d)\s+(\d+/\s*\d+)\s+(?:NEW|\d+/\s*\d+)\s+(.*)$`)
 	pair := regexp.MustCompile(`(\d+)/\s*(\d+)`)
 	errCol := regexp.MustCompile(`\d+\.\d+/\s*\d+\.\d+\s*$`)
 	out := map[string][]azRan{}

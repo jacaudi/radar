@@ -132,7 +132,8 @@ func (w *nstWalker) block(b []byte) error {
 // circle; anything unknown) are skipped by their length.
 func (w *nstWalker) packets(b []byte, parent int) error {
 	for len(b) > 0 {
-		if w.walked++; w.walked%ctxEveryPackets == 0 {
+		w.walked++
+		if w.walked%ctxEveryPackets == 0 {
 			if err := w.ctx.Err(); err != nil {
 				return err
 			}

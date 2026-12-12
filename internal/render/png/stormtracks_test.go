@@ -42,9 +42,9 @@ func withTracks(st *scan.StormTracks) scan.RenderOptions {
 
 func labelTexts(rep *report, kind string) []string {
 	var out []string
-	for _, lb := range rep.labels {
-		if lb.kind == kind {
-			out = append(out, lb.text)
+	for i := range rep.labels {
+		if rep.labels[i].kind == kind {
+			out = append(out, rep.labels[i].text)
 		}
 	}
 	slices.Sort(out)

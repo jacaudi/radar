@@ -242,7 +242,7 @@ func emptyCollection(d *scan.DecodedScan, opts scan.RenderOptions) ([]byte, erro
 	if err != nil {
 		return nil, err
 	}
-	b := append([]byte(`{"type":"FeatureCollection","features":[`), appendOverlays(nil, false, opts)...)
+	b := append([]byte(`{"type":"FeatureCollection","features":[`), appendOverlays(nil, false, d, opts)...)
 	b = append(b, `],"metadata":`...)
 	b = append(b, md...)
 	return append(b, '}'), nil
@@ -300,7 +300,7 @@ func (r *Renderer) collection(ctx context.Context, d *scan.DecodedScan, g contou
 		buf = append(buf, '}')
 		written++
 	}
-	buf = appendOverlays(buf, written > 0, opts)
+	buf = appendOverlays(buf, written > 0, d, opts)
 	md, err := marshalMetadata(d, bbox)
 	if err != nil {
 		return nil, err

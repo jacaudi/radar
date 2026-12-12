@@ -107,6 +107,9 @@ type RenderOptions struct {
 	Overlays Overlays
 	// TrackLimit is how many storm cells the storm-track overlay draws.
 	TrackLimit TrackLimit
+	// ProbMin is the lowest ProbSevere an object of the ProbSevere overlay
+	// needs to be drawn (issue #50).
+	ProbMin ProbMin
 }
 
 // DefaultRenderOptions returns the render defaults carried over from DRAS.

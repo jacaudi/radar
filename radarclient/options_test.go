@@ -314,3 +314,26 @@ func TestWithTrackLimit(t *testing.T) {
 		t.Errorf("an empty limit was sent: %v", q)
 	}
 }
+
+func TestWithProbMin(t *testing.T) {
+	for _, c := range []struct {
+		m    ProbMin
+		want string
+	}{{ProbMinAuto, "auto"}, {ProbMinPercent(0), "0"}, {ProbMinPercent(50), "50"}} {
+		q := url.Values{}
+		WithProbMin(c.m).applyPNG(q)
+		if got := q.Get("prob_min"); got != c.want {
+			t.Errorf("q[prob_min] = %q, want %q", got, c.want)
+		}
+	}
+	q := url.Values{}
+	WithProbMin("").applyGeoJSON(q)
+	if _, ok := q["prob_min"]; ok {
+		t.Errorf("an empty threshold was sent: %v", q)
+	}
+	q = url.Values{}
+	WithOverlays(OverlayProbSevere, OverlayStormTracks).applyPNG(q)
+	if got := q.Get("overlay"); got != "prob_severe,storm_tracks" {
+		t.Errorf("q[overlay] = %q", got)
+	}
+}

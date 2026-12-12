@@ -289,13 +289,25 @@ func TestBuildWiresTheLevel3TiltCatalogue(t *testing.T) {
 }
 
 // TestBuildWiresTheStormTrackOverlay: the service names storm_tracks and
-// storm_track_history as the overlays a request may ask for (issue #49). An unknown name is refused
+// storm_track_history among the overlays a request may ask for (issue #49). An unknown name is refused
 // before any discovery, so no network is needed.
 func TestBuildWiresTheStormTrackOverlay(t *testing.T) {
 	p := buildFrom(t, nil)
 	rec := httptest.NewRecorder()
 	p.API.ServeHTTP(rec, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/v1/scan/KTLX?overlay=bogus", http.NoBody))
-	if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "[storm_track_history storm_tracks]") {
-		t.Errorf("status %d, body %s; want 400 listing [storm_track_history storm_tracks]", rec.Code, rec.Body.String())
+	if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "[prob_severe storm_track_history storm_tracks]") {
+		t.Errorf("status %d, body %s; want 400 listing [prob_severe storm_track_history storm_tracks]", rec.Code, rec.Body.String())
+	}
+}
+
+// TestBuildWiresTheProbSevereOverlay: prob_severe is an overlay a request
+// may ask for, and prob_min is accepted only with it (issue #50); both are
+// refused before any discovery, so no network is needed.
+func TestBuildWiresTheProbSevereOverlay(t *testing.T) {
+	p := buildFrom(t, nil)
+	rec := httptest.NewRecorder()
+	p.API.ServeHTTP(rec, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/v1/scan/KTLX?overlay=storm_tracks&prob_min=30", http.NoBody))
+	if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "[prob_min] needs overlay=prob_severe") {
+		t.Errorf("status %d, body %s", rec.Code, rec.Body.String())
 	}
 }

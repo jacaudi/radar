@@ -251,11 +251,22 @@ const (
 	OverlayStormTrackHistory Overlay = "storm_track_history"
 )
 
+// OverlayProbSevere draws the NOAA/CIMSS ProbSevere storm objects of the
+// MRMS feed (contiguous US only): the newest file timed at or before the
+// scan, at most 20 minutes earlier. On the PNG each object is outlined in a
+// colour of its probability of any severe hazard in the next hour (grey,
+// violet, blue, pale, pink, magenta as it rises) and labelled with it; by
+// default only objects at 30% or more are drawn (WithProbMin). In GeoJSON
+// each object is a Polygon feature with "layer":"prob_severe", its id and
+// prob_severe, prob_hail, prob_wind and prob_tor in percent.
+const OverlayProbSevere Overlay = "prob_severe"
+
 // WithOverlays asks the service to draw overlays over the scan. Unset draws
-// none. The tracks drawn are the newest whose volume started at or before the
-// scan, at most 20 minutes earlier, so the newest scan usually gets the
-// previous volume's; Metadata.Overlays says whether each was drawn and from
-// which volume.
+// none. The storm tracks drawn are the newest whose volume started at or
+// before the scan, at most 20 minutes earlier, so the newest scan usually
+// gets the previous volume's; the ProbSevere file is the newest timed at or
+// before the scan, at most 20 minutes earlier. Metadata.Overlays says whether
+// each was drawn and from which volume or file.
 //
 // The client does not validate the names: the service answers 400
 // unsupported for a name it does not know, which surfaces as ErrUnsupported.
@@ -310,6 +321,35 @@ func WithTrackLimit(l TrackLimit) SharedOption {
 			return
 		}
 		q.Set("track_limit", string(l))
+	}}
+}
+
+// ProbMin is the lowest ProbSevere, in percent, an object of
+// OverlayProbSevere needs to be drawn.
+type ProbMin string
+
+// ProbMinAuto is the service's default: 30% on a PNG; in GeoJSON every
+// object.
+const ProbMinAuto ProbMin = "auto"
+
+// ProbMinPercent draws objects at n% or more, in both formats; the service
+// accepts 0 to 100.
+func ProbMinPercent(n int) ProbMin { return ProbMin(strconv.Itoa(n)) }
+
+// WithProbMin sets the lowest ProbSevere an object of OverlayProbSevere needs
+// to be drawn. The service answers 400 unsupported, surfacing as
+// ErrUnsupported, for a value outside auto and 0 to 100, and when
+// OverlayProbSevere is not asked for. Metadata.Overlays reports how many
+// Objects met the view and how many were Shown. A service older than this
+// release ignores the parameter.
+//
+// The empty string is a no-op, as with WithRequire: prob_min= is never sent.
+func WithProbMin(m ProbMin) SharedOption {
+	return SharedOption{setShared: func(q url.Values) {
+		if m == "" {
+			return
+		}
+		q.Set("prob_min", string(m))
 	}}
 }
 

@@ -317,3 +317,14 @@ func TestTrackLimitAllAndN(t *testing.T) {
 		t.Errorf("3: drew %v, shown %d", got, shown)
 	}
 }
+
+// TestTrackLimitTieKeepsTheListOrder: of two cells as strong, the one the
+// product lists first is kept.
+func TestTrackLimitTieKeepsTheListOrder(t *testing.T) {
+	d := loadScan(t, "l2-storm")
+	cells := gridCells(d, 2)
+	cells[0].MaxDBZ, cells[1].MaxDBZ = 55, 55
+	if got, _ := renderLimited(t, d, cells, scan.TrackLimit{N: 1}, 1000, 1100); !slices.Equal(got, []string{"A0"}) {
+		t.Errorf("kept %v, want [A0]", got)
+	}
+}

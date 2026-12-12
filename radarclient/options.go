@@ -298,7 +298,9 @@ func TrackLimitN(n int) TrackLimit { return TrackLimit(strconv.Itoa(n)) }
 // WithTrackLimit sets how many storm cells WithOverlays' storm tracks draw.
 // The service answers 400 unsupported, surfacing as ErrUnsupported, for a
 // value outside auto, all and 1 to 50, and when no storm-track overlay is
-// asked for. Metadata.Overlays reports Cells and how many were Shown.
+// asked for. Metadata.Overlays reports Cells and how many were Shown. A
+// service older than this release ignores the parameter and draws every
+// cell.
 //
 // The empty string is a no-op, as with WithRequire: track_limit= is never
 // sent.

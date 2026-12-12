@@ -249,6 +249,19 @@ func overlaysDrawn(r Request, resp Response) bool {
 	return true
 }
 
+// settledStatuses copies out what the statuses point at in the render's overlays
+// (StormTracks.Shown, which the renderer sets), once the render is done, so
+// the cached metadata holds values, not pointers into the render's input.
+func settledStatuses(sts []scan.OverlayStatus) []scan.OverlayStatus {
+	for i, s := range sts {
+		if s.Shown != nil {
+			n := *s.Shown
+			sts[i].Shown = &n
+		}
+	}
+	return sts
+}
+
 // loadOverlays loads every matched overlay into opts and returns the
 // metadata's statuses, in name order; nil when none was requested. Each
 // requested name of an overlay that matched nothing is reported as not

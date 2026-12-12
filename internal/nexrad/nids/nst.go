@@ -57,8 +57,9 @@ type NSTCell struct {
 type NSTPoint struct{ I, J int }
 
 // DecodeNST parses a whole Level III file (WMO text header included) of
-// product 58. It reads the symbology block only: the text blocks can leave
-// cells out (issue #49). It never panics on malformed input, allocates no
+// product 58. Cells and their positions come from the symbology block only,
+// because the tabular block can leave cells out (issue #49); block 2, which
+// lists every cell, gives each one's maximum reflectivity. It never panics on malformed input, allocates no
 // more than the input holds, and checks ctx every ctxEveryPackets packets.
 func DecodeNST(ctx context.Context, raw []byte) (*NST, error) {
 	if err := ctx.Err(); err != nil {
@@ -89,7 +90,7 @@ func DecodeNST(ctx context.Context, raw []byte) (*NST, error) {
 	if err := w.block(body); err != nil {
 		return nil, err
 	}
-	if err := readMaxDBZ(msg, pdb, p); err != nil {
+	if err := readMaxDBZ(body, pdb, p); err != nil {
 		return nil, err
 	}
 	return p, nil
@@ -109,19 +110,22 @@ const (
 
 // readMaxDBZ sets each cell's MaxDBZ from block 2's DBZM HGT lines: a STORM
 // ID line names a page's cells, and the DBZM HGT line under it gives each
-// one's maximum reflectivity and its height. A product without block 2
+// one's maximum reflectivity and its height. tail is the message after the
+// PDB, bzip2-expanded when it was compressed, so the block's offset counts
+// from the message start less the headers. A product without block 2
 // (halfwords 57-58 zero) leaves them 0. Lengths that run past what holds
-// them are decode_failed; a value that is not a number is left 0, as the
-// text is only a ranking aid.
-func readMaxDBZ(msg, pdb []byte, p *NST) error {
+// them are decode_failed, as anywhere in the product; a value that is not a
+// number is left 0.
+func readMaxDBZ(tail, pdb []byte, p *NST) error {
 	off := i32(pdb[94:]) * 2
 	if off == 0 || len(p.Cells) == 0 {
 		return nil
 	}
-	if off < headersLen || off > int64(len(msg))-graphicHeaderLen {
-		return failf("graphic block offset %d outside the message", off)
+	off -= headersLen
+	if off < 0 || off > int64(len(tail))-graphicHeaderLen {
+		return failf("graphic block offset %d outside the message", off+headersLen)
 	}
-	b := msg[off:]
+	b := tail[off:]
 	if i16(b) != -1 || i16(b[2:]) != graphicBlockID {
 		return failf("bad graphic block header")
 	}

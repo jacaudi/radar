@@ -30,8 +30,8 @@ type StormTracks struct {
 	Forecast   bool
 	History    bool
 	// Shown is how many cells the renderer drew, set by the renderer under
-	// RenderOptions.TrackLimit; the statuses StormTracksStatus made point at
-	// it, so the metadata reports what was drawn.
+	// RenderOptions.TrackLimit. The statuses StormTracksStatus made point at
+	// it until the render is done; the pipeline then copies the value out.
 	Shown int
 }
 
@@ -65,8 +65,7 @@ type OverlayStatus struct {
 
 // StormTracksStatus is the status of the drawn storm-track overlay name: the
 // volume its tracks are from, how many cells it has and how many were drawn
-// (zero included). shown is read when the metadata is encoded, after the
-// render: StormTracks.Shown.
+// (zero included). shown is StormTracks.Shown, read once the render is done.
 func StormTracksStatus(name string, volume time.Time, cells int, shown *int) OverlayStatus {
 	vt := Timestamp(volume)
 	return OverlayStatus{Name: name, Drawn: true, VolumeTime: &vt, Cells: &cells, Shown: shown}
@@ -74,7 +73,8 @@ func StormTracksStatus(name string, volume time.Time, cells int, shown *int) Ove
 
 // TrackLimit is how many storm cells a storm-track overlay draws: the zero
 // value is auto (the strongest few, spaced apart on a PNG; every cell in
-// GeoJSON), All every cell, N the N strongest (owner, issue #49).
+// GeoJSON), All every cell, N the N strongest (owner, issue #49). At most one
+// of All and N is set; ParseTrackLimit never builds both.
 type TrackLimit struct {
 	All bool
 	N   int

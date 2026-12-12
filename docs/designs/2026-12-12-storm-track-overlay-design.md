@@ -102,12 +102,16 @@ an NST with no symbology block. It is drawn with `"cells":0`.
   alone still kept 18. `track_limit` needs a storm-track overlay; `auto`
   adds nothing to the cache key, while `all` and `n` join it. Each status
   gains `shown`, how many of its `cells` were drawn. The renderer sets
-  `StormTracks.Shown`, and the status points at it.
+  `StormTracks.Shown`; the pipeline copies it into the status once the render
+  is done, so the cached metadata holds the value. A malformed block 2 fails
+  the overlay as `decode_failed`, as any malformed part of the product does,
+  rather than quietly drawing an unranked set.
 
 ## 5. Decoding
 
-`nids.DecodeNST` reads the symbology block only, because block 3 can leave
-cells out (LSX 2025-05-16 lists 34 of 36). It reads:
+`nids.DecodeNST` takes the cells and their positions from the symbology
+block only, because block 3 can leave cells out (LSX 2025-05-16 lists 34 of
+36). It reads:
 
 - each packet 15 as a cell: its ID, and its I,J position as the current
   position;

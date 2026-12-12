@@ -444,3 +444,19 @@ func TestTrackLimitJoinsTheCacheKeyOnlyWhenNotAuto(t *testing.T) {
 		t.Error("all or n shared a payload")
 	}
 }
+
+// TestShownSurvivesTheCache: a cache hit reports the cells the render drew,
+// copied out of the render's overlay, not read from it later.
+func TestShownSurvivesTheCache(t *testing.T) {
+	pt, ov := newOverlayParts(t)
+	ov.set(func(o *fakeOverlay) { o.match = nst(when) })
+	var drawn *scan.StormTracks
+	pt.png.onDraw = func(o scan.RenderOptions) { drawn = o.Overlays.StormTracks; drawn.Shown = 2 }
+	r := req(withOverlays(scan.OverlayStormTracks))
+	mustServe(t, pt.p, r)
+	drawn.Shown = 99 // the render's overlay changing afterwards changes nothing
+	hit := mustServe(t, pt.p, r)
+	if st := hit.Metadata.Overlays[0]; !hit.CacheHit || st.Shown == nil || *st.Shown != 2 {
+		t.Errorf("hit %v, status %+v; want a hit reporting shown 2", hit.CacheHit, st)
+	}
+}

@@ -465,7 +465,7 @@ func (p *Pipeline) renderWork(ctx context.Context, src Source, rend Renderer, re
 		return cache.Entry{}, &scan.Error{Code: scan.Internal, Detail: "rendered payload exceeds the configured limit"}
 	}
 	md := scan.NewMetadata(d, rend.Name(), bbox, p.dataAge(ref), p.version)
-	md.Overlays = statuses
+	md.Overlays = settledStatuses(statuses)
 	e := cache.Entry{Payload: payload, Metadata: md, MediaType: rend.MediaType(), Spans360: d.Spans360()}
 	p.cache.Set(key, e)
 	// An archive ref is a past volume; rung 2 remembers only the live feed

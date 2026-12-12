@@ -60,7 +60,9 @@ type OverlayStatus struct {
 	Drawn      bool
 	VolumeTime time.Time // zero when not drawn
 	Cells      int
-	// Shown is how many of the Cells were drawn under WithTrackLimit.
+	// Shown is how many of the Cells were drawn under WithTrackLimit. A
+	// service older than track_limit sends none, so it is 0 there even for
+	// a drawn overlay.
 	Shown int
 }
 

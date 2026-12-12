@@ -97,14 +97,6 @@ runs:
           | sudo tar xz --strip-components=1 -C /usr/local/bin "golangci-lint-${VERSION}-linux-amd64/golangci-lint"
         golangci-lint --version
 
-    - name: Install govulncheck
-      if: ${{ inputs.lint-tools == 'true' && steps.d.outputs.go == 'true' }}
-      shell: bash
-      env:
-        # renovate: datasource=go depName=golang.org/x/vuln
-        VERSION: v1.8.0
-      run: go install "golang.org/x/vuln/cmd/govulncheck@${VERSION}"
-
     - name: Install hadolint
       if: ${{ inputs.lint-tools == 'true' && steps.d.outputs.docker == 'true' }}
       shell: bash

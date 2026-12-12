@@ -14,15 +14,16 @@ import (
 )
 
 const (
-	// Window is how much older than the scan its ProbSevere file may be
-	// (issue #50, 2026-12-12). Files are timed every 115-129 s. On a quiet
-	// night they reach the bucket a median 105 s later, 376 s at worst
-	// (936 files, 2026-12-11/12), which four cycles cover with one missed
-	// file. On a busy day the feed falls behind: at 22Z on 2026-06-25 the
-	// median was 277 s, the worst 1144 s, and 11 of 30 files came more than
-	// 8 minutes late, so a live scan can go minutes without a file in the
-	// window and is served with "drawn":false until one arrives.
-	Window = 8 * time.Minute
+	// Window is how much older than the scan its ProbSevere file may be:
+	// 20 minutes, as the storm tracks' NST may be (owner, issue #50,
+	// 2026-12-12). Files are timed every 115-129 s. On a quiet night they
+	// reach the bucket a median 105 s later, 376 s at worst (936 files,
+	// 2026-12-11/12), but on a busy day the feed falls behind: at 22Z on
+	// 2026-06-25 the median was 277 s and the worst 1144 s (19 minutes), and
+	// 11 of 30 files came more than 8 minutes late. An 8-minute window would
+	// have left a live scan without the overlay 16-24% of that evening, in
+	// 14-22 minute gaps; 20 minutes covers the worst delay seen.
+	Window = 20 * time.Minute
 	// KeepFiles is how many decoded files are kept, the newest by valid
 	// time: one national file serves every site, and scans of different
 	// sites match files a cycle or two apart.

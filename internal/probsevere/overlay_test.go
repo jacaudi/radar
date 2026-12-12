@@ -125,18 +125,33 @@ func TestMatchNewestAtOrBeforeTheScan(t *testing.T) {
 	}
 }
 
-// TestMatchWindow: a file more than Window older than the scan, or none at
-// all, matches nothing; that is no error.
+// TestMatchWindow: the window is 20 minutes, as the storm tracks' is (owner,
+// 2026-12-12): a file 20 minutes and 1 second older than the scan, or none at
+// all, matches nothing, which is no error; one exactly 20 minutes older does.
 func TestMatchWindow(t *testing.T) {
+	if Window != 20*time.Minute {
+		t.Fatalf("Window = %v, want 20m", Window)
+	}
 	b := newBucket()
-	b.put(base.Add(-Window - time.Second))
+	b.put(base.Add(-20*time.Minute - time.Second))
 	o := newOverlay(b)
 	if m, err := o.Match(t.Context(), refAt(base)); m != nil || err != nil {
 		t.Errorf("Match = %+v, %v; want nil, nil", m, err)
 	}
-	edge := b.put(base.Add(-Window))
+	edge := b.put(base.Add(-20 * time.Minute))
 	if m, _ := o.Match(t.Context(), refAt(base)); m == nil || m.Identity != edge {
 		t.Errorf("Match = %+v, want %s", m, edge)
+	}
+}
+
+// TestMatchDuringAFeedDelay: on 2026-06-25 at 22Z files reached the bucket
+// up to 1144 s late, so the newest file listed for a live scan can be 15
+// minutes older than it; the 20-minute window still draws it.
+func TestMatchDuringAFeedDelay(t *testing.T) {
+	b := newBucket()
+	want := b.put(base.Add(-15 * time.Minute))
+	if m, err := newOverlay(b).Match(t.Context(), refAt(base)); err != nil || m == nil || m.Identity != want {
+		t.Errorf("Match = %+v, %v; want %s", m, err, want)
 	}
 }
 

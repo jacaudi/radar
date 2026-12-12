@@ -43,32 +43,36 @@ The NOAA Open Data Dissemination bucket `noaa-mrms-pds`
 ## 3. Which File
 
 The file drawn is the newest whose time is at or before the scan's start and
-at most 8 minutes earlier. The scan's start is a Level II volume's start or a
+at most 20 minutes earlier, the storm tracks' window **(owner, 2026-12-12;
+first 8 minutes)**. The scan's start is a Level II volume's start or a
 Level III cut's time, the `ScanTime` of the ref that the match memo is keyed
 on. A file's time for matching is its key's. That is its `validTime`, except
 on a few archive days (2021-06-10, 2022-06-15) whose keys are cut to the
 minute while `validTime` is 38–39 s later. The metadata's `valid_time` is the
 file's own, so there it can come out up to a minute after `scan_time`.
 
-- **Why 8 minutes.** Files are timed every 115–129 s.
+- **Why 20 minutes (owner, 2026-12-12).** Files are timed every 115–129 s.
   - **Quiet night.** Over 936 files on 2026-12-11/12, they reached the bucket a
-    median 105 s after their time, p95 156 s and at worst 376 s. Four cycles
-    cover the worst delay plus one missed file.
+    median 105 s after their time, p95 156 s and at worst 376 s. An 8-minute
+    window, the first design, covered that.
   - **Busy day.** The feed falls behind. At 22Z on 2026-06-25 the median lag
-    was 277 s and the worst 1144 s, and 11 of 30 files arrived more than 8
-    minutes late. There were two such episodes that evening (21:00–21:43 and
-    22:06–22:39 UTC). A file's `productionTime` shows the lag is in production,
-    not in the upload.
-  - **What follows.** Replaying that evening, a live request finds no file in
-    the window 16–24% of the time, in stretches of 14–22 minutes. It is then
-    served with `"drawn":false`. Because the match is listed again after
-    `DISCOVERY_TTL_SECONDS`, the overlay returns once a file arrives.
-  - **Why not wider.** Storms move about 10 km in 8 minutes, so an older file
-    would be visibly displaced. Whether to widen the window for such delays is
-    open (see the PR).
+    was 277 s and the worst 1144 s (19 minutes), and 11 of 30 files arrived
+    more than 8 minutes late. There were two such episodes that evening
+    (21:00–21:43 and 22:06–22:39 UTC). A file's `productionTime` shows the lag
+    is in production, not in the upload.
+  - **What 8 minutes did.** Replaying that evening, a live request found no
+    file in an 8-minute window 16–24% of the time, in stretches of 14–22
+    minutes, and was served with `"drawn":false`. Severe days are when the
+    overlay matters, so the owner chose 20 minutes, the storm tracks' window,
+    which covers the worst delay seen.
+  - **The cost.** During such a delay the outlines are as old as the file:
+    storms move about 10 km in 8 minutes, so a 19-minute-old file is visibly
+    displaced. The metadata's `valid_time` shows how old it is, and a newer
+    file replaces it within `DISCOVERY_TTL_SECONDS` of reaching the bucket,
+    because the match is listed again and the file's key is in the cache key.
 - **Listing.** The window is listed one hour prefix at a time
-  (`…/MRMS_PROBSEVERE_YYYYMMDD_HH`, at most 30 keys), never a day's 720 keys.
-  A window across midnight lists both days.
+  (`…/MRMS_PROBSEVERE_YYYYMMDD_HH`, at most 30 keys each, two hours at most),
+  never a day's 720 keys. A window across midnight lists both days.
 - **No file in the window** is served without the overlay, as
   `"drawn":false`.
 - **Fetching** (accepted call). Each file is downloaded and decoded once

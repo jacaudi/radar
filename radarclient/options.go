@@ -253,7 +253,7 @@ const (
 
 // OverlayProbSevere draws the NOAA/CIMSS ProbSevere storm objects of the
 // MRMS feed (contiguous US only): the newest file timed at or before the
-// scan, at most 8 minutes earlier. On the PNG each object is outlined in a
+// scan, at most 20 minutes earlier. On the PNG each object is outlined in a
 // colour of its probability of any severe hazard in the next hour (grey,
 // violet, blue, pale, pink, magenta as it rises) and labelled with it; by
 // default only objects at 30% or more are drawn (WithProbMin). In GeoJSON
@@ -265,7 +265,7 @@ const OverlayProbSevere Overlay = "prob_severe"
 // none. The storm tracks drawn are the newest whose volume started at or
 // before the scan, at most 20 minutes earlier, so the newest scan usually
 // gets the previous volume's; the ProbSevere file is the newest timed at or
-// before the scan, at most 8 minutes earlier. Metadata.Overlays says whether
+// before the scan, at most 20 minutes earlier. Metadata.Overlays says whether
 // each was drawn and from which volume or file.
 //
 // The client does not validate the names: the service answers 400

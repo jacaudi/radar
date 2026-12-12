@@ -265,8 +265,9 @@ detail.
   production never fetches shapefiles.
 - **No Python in the build.** Nothing in `task ci`, `task smoke` or the image
   needs it. The one script left, `internal/nexrad/archive2/testdata/gen_hostile.py`,
-  regenerates a committed fixture; run it with `uvx python`, never `python`,
-  `pip` or `pipx` directly.
+  regenerates the committed hostile records (`hostile_record.bz2`, and
+  `hostile_record_small.bz2` with `gen_hostile.py OUT 8`); run it with
+  `uvx python`, never `python`, `pip` or `pipx` directly.
 
 ## Comments that cite Python
 

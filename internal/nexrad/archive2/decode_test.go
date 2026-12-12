@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"slices"
+	"sync"
 	"testing"
 	"time"
 
@@ -121,9 +122,40 @@ func decodeFixture(tb testing.TB, raw []byte) *Volume {
 	return v
 }
 
+// decodedOnce is each fixture's full decode, shared by every test that only
+// reads it: a full decode of KATX or the storm volume takes 5-8 s under
+// -race, and nine tests read one.
+var decodedOnce sync.Map // fixture name → func() (*Volume, error)
+
+// decoded is the shared full decode of the fixture name. Tests must not
+// change it; a test that does decodes its own with decodeFixture.
+func decoded(tb testing.TB, name string) *Volume {
+	tb.Helper()
+	// The decode is shared, so it must not end with the test that ran it.
+	ctx := context.WithoutCancel(tb.Context())
+	f, _ := decodedOnce.LoadOrStore(name, sync.OnceValues(func() (*Volume, error) {
+		raw, err := os.ReadFile(filepath.Join(fixturesDir, name))
+		if err != nil {
+			return nil, err
+		}
+		return Decode(ctx, raw)
+	}))
+	once, ok := f.(func() (*Volume, error))
+	if !ok {
+		tb.Fatalf("decode %s: memo holds %T", name, f)
+	}
+	v, err := once()
+	if err != nil {
+		tb.Fatalf("decode %s: %v", name, err)
+	}
+	return v
+}
+
+// katx is the shared full decode of the KATX fixture: read it, never change
+// it.
 func katx(tb testing.TB) *Volume {
 	tb.Helper()
-	return decodeFixture(tb, readFixture(tb, "KATX_test.ar2v.gz"))
+	return decoded(tb, "KATX_test.ar2v.gz")
 }
 
 func TestDecodeKATXMatchesPyART(t *testing.T) {
@@ -216,7 +248,7 @@ func TestDecodeStormAndProgress(t *testing.T) {
 		{"l2-progress", "l2_progress.bin"},
 	} {
 		t.Run(tc.id, func(t *testing.T) {
-			v := decodeFixture(t, readFixture(t, tc.file))
+			v := decoded(t, tc.file)
 			d := readDecoded(t, tc.id)
 			if v.VCP != d.VCP {
 				t.Errorf("VCP = %d, want %d", v.VCP, d.VCP)
@@ -375,10 +407,25 @@ func firstMessage5(tb testing.TB, buf []byte) int {
 // hostileArchive is a valid volume header followed by n copies of the
 // testdata record: 1000 Message 31s of 60 000 bytes whose REF, VEL and RHO
 // blocks overlap one gate run, so ~39 KB of input inflates to ~60 MB of
-// bytes and 180 M decoded gates. testdata/gen_hostile.py writes it.
+// bytes and 180 M decoded gates, past the default budgets.
+// testdata/gen_hostile.py writes it.
 func hostileArchive(tb testing.TB, n int) []byte {
 	tb.Helper()
-	rec, err := os.ReadFile(filepath.Join("testdata", "hostile_record.bz2"))
+	return hostileArchiveOf(tb, "hostile_record.bz2", n)
+}
+
+// smallHostileArchive is hostileArchive of the 8-message record (~480 KB and
+// 1.44 M gates a record), for tests that set their own small budgets:
+// inflating the full record costs ~14 s under -race, this one a fraction of
+// a second.
+func smallHostileArchive(tb testing.TB, n int) []byte {
+	tb.Helper()
+	return hostileArchiveOf(tb, "hostile_record_small.bz2", n)
+}
+
+func hostileArchiveOf(tb testing.TB, record string, n int) []byte {
+	tb.Helper()
+	rec, err := os.ReadFile(filepath.Join("testdata", record))
 	if err != nil {
 		tb.Fatal(err)
 	}
@@ -424,11 +471,12 @@ func TestBudgetsAreEnforced(t *testing.T) {
 		lim  limits
 		want error
 	}{
-		// Each record inflates to ~60 MB, so the first one trips 50 MiB
-		// before any gates are decoded.
-		"inflated_records": {hostileArchive(t, 3), limits{inflated: 50 << 20, gates: 1 << 30}, errInflatedBudget},
-		// An unlimited inflated budget must still let the record through.
-		"gates":  {hostileArchive(t, 1), limits{inflated: math.MaxInt64, gates: 1 << 20}, errGateBudget},
+		// Each small record inflates to ~480 KB, so the first one trips
+		// 256 KiB before any gates are decoded.
+		"inflated_records": {smallHostileArchive(t, 3), limits{inflated: 256 << 10, gates: 1 << 30}, errInflatedBudget},
+		// An unlimited inflated budget must still let the record through,
+		// and its 1.44 M gates trip 1 Mi.
+		"gates":  {smallHostileArchive(t, 1), limits{inflated: math.MaxInt64, gates: 1 << 20}, errGateBudget},
 		"gunzip": {gzipOf(t, make([]byte, 2<<20)), limits{inflated: 1 << 20, gates: math.MaxInt64}, errInflatedBudget},
 	} {
 		t.Run(name, func(t *testing.T) {

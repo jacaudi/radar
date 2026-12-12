@@ -15,15 +15,21 @@ import (
 
 const (
 	// Window is how much older than the scan its ProbSevere file may be
-	// (issue #50, 2026-12-12). Files are timed every 115-129 s and reach
-	// the bucket a median 105 s later, 376 s at worst over 936 files
-	// (2026-12-11/12): four cycles cover the worst delay and one missed
-	// file.
+	// (issue #50, 2026-12-12). Files are timed every 115-129 s. On a quiet
+	// night they reach the bucket a median 105 s later, 376 s at worst
+	// (936 files, 2026-12-11/12), which four cycles cover with one missed
+	// file. On a busy day the feed falls behind: at 22Z on 2026-06-25 the
+	// median was 277 s, the worst 1144 s, and 11 of 30 files came more than
+	// 8 minutes late, so a live scan can go minutes without a file in the
+	// window and is served with "drawn":false until one arrives.
 	Window = 8 * time.Minute
 	// KeepFiles is how many decoded files are kept, the newest by valid
 	// time: one national file serves every site, and scans of different
 	// sites match files a cycle or two apart.
 	KeepFiles = 3
+	// fetchTimeout bounds one shared download, which no caller's deadline
+	// ends: the discovery deadline, as an S3 listing has.
+	fetchTimeout = 30 * time.Second
 
 	sourceName  = "mrms"
 	productName = "PROBSEVERE"
@@ -97,6 +103,9 @@ func (o *Overlay) Match(ctx context.Context, ref scan.Ref) (*scan.Ref, error) {
 	if best == nil {
 		return nil, nil //nolint:nilnil // nil means no file in the window
 	}
+	if best.Size > maxFileBytes {
+		return nil, malformed("%s is %d bytes, more than %d", best.Key, best.Size, maxFileBytes)
+	}
 	return &scan.Ref{
 		Source: sourceName, Site: ref.Site, Product: productName, RequestedProduct: productName,
 		Identity: best.Key, ScanTime: bestT, UploadedAt: best.LastModified, Complete: true,
@@ -137,7 +146,9 @@ func (o *Overlay) Load(ctx context.Context, m scan.Ref, names []string, dst *sca
 }
 
 // file is the decoded file at key: a kept one, or one download shared by
-// every caller asking for it at once.
+// every caller asking for it at once. The download runs under its own
+// deadline, never the first caller's, so one request's deadline cannot fail
+// another's.
 func (o *Overlay) file(ctx context.Context, key string) (*File, error) {
 	if f := o.cached(key); f != nil {
 		return f, nil
@@ -146,7 +157,11 @@ func (o *Overlay) file(ctx context.Context, key string) (*File, error) {
 		if f := o.cached(key); f != nil {
 			return f, nil
 		}
-		raw, err := o.b.Get(ctx, key)
+		// Every caller waits on this download, so the first one's deadline
+		// must not end it for the others: it gets its own.
+		fctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), fetchTimeout)
+		defer cancel()
+		raw, err := o.b.Get(fctx, key)
 		if err != nil {
 			return nil, err
 		}

@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -97,6 +98,33 @@ func TestDecodeProbAsNumber(t *testing.T) {
 	}
 }
 
+// TestDecodeWindsCounterclockwise: CIMSS writes every outline clockwise (all
+// 2,993 objects of 16 files, 2020-2026); RFC 7946 §3.1.6 has exterior rings
+// counterclockwise, as the isobands are, so the decoder reverses them, keeping
+// the first point. A ring already counterclockwise is kept as it is.
+func TestDecodeWindsCounterclockwise(t *testing.T) {
+	raw := readFixture(t, "probsevere_v3_20260617_220241_ilx.json")
+	f, err := Decode(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, o := range f.Objects {
+		if signedArea(o.Ring) <= 0 {
+			t.Errorf("object %s winds clockwise", o.ID)
+		}
+	}
+	if top := f.Objects[slices.IndexFunc(f.Objects, func(o scan.ProbSevereObject) bool { return o.ID == "502517" })]; top.Ring[0] != [2]float64{-88.77, 40.14} {
+		t.Errorf("first point %v moved", top.Ring[0])
+	}
+	ccw, err := Decode([]byte(doc(feature(`"PROB":"1"`, `"PROB":"1"`, `"PROB":"1"`, `"PROB":"1"`, `"ID":"1"`))))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := [][2]float64{{-90, 40}, {-89.9, 40}, {-89.9, 40.1}, {-90, 40}}; !slices.Equal(ccw.Objects[0].Ring, want) {
+		t.Errorf("a counterclockwise ring became %v", ccw.Objects[0].Ring)
+	}
+}
+
 // TestDecodeEmpty: a file without storm objects is a valid file of none.
 func TestDecodeEmpty(t *testing.T) {
 	f, err := Decode([]byte(doc()))
@@ -110,7 +138,7 @@ func TestDecodeEmpty(t *testing.T) {
 func TestDecodeMalformed(t *testing.T) {
 	good := []string{`"PROB":"10"`, `"PROB":"0"`, `"PROB":"0"`, `"PROB":"0"`, `"ID":"1"`}
 	with := func(i int, v string) string {
-		parts := append([]string(nil), good...)
+		parts := slices.Clone(good)
 		parts[i] = v
 		return doc(feature(parts...))
 	}
@@ -129,6 +157,12 @@ func TestDecodeMalformed(t *testing.T) {
 		"id quote":         with(4, `"ID":"1\""`),
 		"id empty":         with(4, `"ID":""`),
 		"id null":          with(4, `"ID":null`),
+		"id boolean":       with(4, `"ID":true`),
+		"id exponent":      with(4, `"ID":1e5`),
+		"no features":      strings.Replace(doc(), `,"features":[]`, ``, 1),
+		"null features":    strings.Replace(doc(), `"features":[]`, `"features":null`, 1),
+		"short position":   strings.Replace(doc(feature(good...)), `[-89.9,40.1]`, `[-89.9]`, 1),
+		"long position":    strings.Replace(doc(feature(good...)), `[-89.9,40.1]`, `[-89.9,40.1,3]`, 1),
 		"no id":            with(4, `"MLAT":"40"`),
 		"no models":        strings.Replace(doc(feature(good...)), `"models":{`, `"modelz":{`, 1),
 		"not a polygon":    strings.Replace(doc(feature(good...)), `"Polygon"`, `"LineString"`, 1),
@@ -139,8 +173,7 @@ func TestDecodeMalformed(t *testing.T) {
 		"no rings":         strings.Replace(doc(feature(good...)), `[[[-90,40],[-89.9,40],[-89.9,40.1],[-90,40]]]`, `[]`, 1),
 	} {
 		_, err := Decode([]byte(in))
-		var se *scan.Error
-		if !errors.As(err, &se) || se.Code != scan.DecodeFailed {
+		if se, ok := errors.AsType[*scan.Error](err); !ok || se.Code != scan.DecodeFailed {
 			t.Errorf("%s: err = %v, want decode_failed", name, err)
 		}
 	}
@@ -179,8 +212,7 @@ func FuzzDecodeProbSevere(f *testing.F) {
 	f.Fuzz(func(t *testing.T, b []byte) {
 		got, err := Decode(b)
 		if err != nil {
-			var se *scan.Error
-			if !errors.As(err, &se) || se.Code != scan.DecodeFailed {
+			if se, ok := errors.AsType[*scan.Error](err); !ok || se.Code != scan.DecodeFailed {
 				t.Fatalf("error %v is not decode_failed", err)
 			}
 			return
@@ -197,7 +229,7 @@ func FuzzDecodeProbSevere(f *testing.F) {
 					t.Fatalf("decoded probability %d", p)
 				}
 			}
-			if len(o.Ring) < 4 || o.Ring[0] != o.Ring[len(o.Ring)-1] {
+			if len(o.Ring) < 4 || o.Ring[0] != o.Ring[len(o.Ring)-1] || signedArea(o.Ring) < 0 {
 				t.Fatalf("decoded ring %v", o.Ring)
 			}
 		}

@@ -16,7 +16,9 @@ import (
 	"fmt"
 	"math"
 	"regexp"
+	"slices"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/jacaudi/radar/internal/scan"
@@ -50,8 +52,8 @@ type wireFile struct {
 
 type wireFeature struct {
 	Geometry *struct {
-		Type        string         `json:"type"`
-		Coordinates [][][2]float64 `json:"coordinates"`
+		Type        string        `json:"type"`
+		Coordinates [][][]float64 `json:"coordinates"`
 	} `json:"geometry"`
 	Models *struct {
 		Severe *wireModel `json:"probsevere"`
@@ -77,7 +79,8 @@ func malformed(format string, args ...any) error {
 // which v2 and v3 files both carry, as a string ("11", the live files) or a
 // number (11, the format description). Every value is checked: a
 // probability is a whole number from 0 to 100, an outline a closed ring of
-// at least four [lon, lat] points in range, an ID letters, digits, _ or -.
+// at least four [lon, lat] points in range (wound counterclockwise on the way
+// out), an ID letters, digits, _ or -, and the features member is present.
 // Anything else is decode_failed.
 func Decode(data []byte) (*File, error) {
 	if len(data) > maxFileBytes {
@@ -96,6 +99,9 @@ func Decode(data []byte) (*File, error) {
 	}
 	if w.Product == nil || !printable(*w.Product) {
 		return nil, malformed("no product name")
+	}
+	if w.Features == nil {
+		return nil, malformed("no features")
 	}
 	f := &File{ValidTime: vt.UTC(), Product: *w.Product, Objects: make([]scan.ProbSevereObject, 0, len(w.Features))}
 	for i, ft := range w.Features {
@@ -137,22 +143,42 @@ func object(ft wireFeature) (scan.ProbSevereObject, error) {
 }
 
 // outline is a feature's outer ring: a closed ring of at least four
-// [lon, lat] points in range.
+// [lon, lat] points in range, wound counterclockwise as RFC 7946 §3.1.6 has
+// exterior rings. CIMSS writes them clockwise, so most are reversed, which
+// keeps the first point.
 func outline(ft wireFeature) ([][2]float64, error) {
 	g := ft.Geometry
 	if g == nil || g.Type != "Polygon" || len(g.Coordinates) == 0 {
 		return nil, fmt.Errorf("not a polygon")
 	}
-	ring := g.Coordinates[0]
-	if len(ring) < 4 || ring[0] != ring[len(ring)-1] {
+	raw := g.Coordinates[0]
+	if len(raw) < 4 {
 		return nil, fmt.Errorf("outline is not a closed ring of 4 or more points")
 	}
-	for _, p := range ring {
-		if math.Abs(p[0]) > 180 || math.Abs(p[1]) > 90 {
-			return nil, fmt.Errorf("position %v out of range", p)
+	ring := make([][2]float64, len(raw))
+	for i, p := range raw {
+		if len(p) != 2 || math.Abs(p[0]) > 180 || math.Abs(p[1]) > 90 {
+			return nil, fmt.Errorf("position %v is not a [lon, lat] in range", p)
 		}
+		ring[i] = [2]float64{p[0], p[1]}
+	}
+	if ring[0] != ring[len(ring)-1] {
+		return nil, fmt.Errorf("outline is not a closed ring of 4 or more points")
+	}
+	if signedArea(ring) < 0 {
+		slices.Reverse(ring)
 	}
 	return ring, nil
+}
+
+// signedArea is the shoelace sum of a closed ring in lon/lat: positive when
+// it winds counterclockwise.
+func signedArea(ring [][2]float64) float64 {
+	var a float64
+	for i := 1; i < len(ring); i++ {
+		a += ring[i-1][0]*ring[i][1] - ring[i][0]*ring[i-1][1]
+	}
+	return a
 }
 
 // percent reads a PROB value: a whole number from 0 to 100, written as a
@@ -171,7 +197,7 @@ func percent(raw json.RawMessage) (int, error) {
 	return int(v), nil
 }
 
-// id reads an object ID, written as a string or a whole JSON number.
+// id reads an object ID, written as a string or a JSON number of digits.
 func id(raw json.RawMessage) (string, error) {
 	s := string(bytes.TrimSpace(raw))
 	if s == "null" {
@@ -181,6 +207,8 @@ func id(raw json.RawMessage) (string, error) {
 		if err := json.Unmarshal(raw, &s); err != nil {
 			return "", err
 		}
+	} else if strings.Trim(s, "0123456789") != "" {
+		return "", fmt.Errorf("ID %s", raw)
 	}
 	if !validID.MatchString(s) {
 		return "", fmt.Errorf("ID %s", raw)
@@ -194,7 +222,7 @@ func printable(s string) bool {
 	if s == "" || len(s) > maxProductLen {
 		return false
 	}
-	for i := 0; i < len(s); i++ {
+	for i := range len(s) {
 		if s[i] < 0x20 || s[i] > 0x7e {
 			return false
 		}

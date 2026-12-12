@@ -223,7 +223,8 @@ func build(ctx context.Context, cfg config.Config, logger *slog.Logger) (servePa
 	pl := pipeline.New(ctx, cfg, version, sources, renderers, payloads, renderQueue, inst,
 		pipeline.WithFallbackHook(func(source, site, reason string) {
 			logger.WarnContext(ctx, "discovery fell back to the full search", "source", source, "site", site, "reason", reason)
-		}))
+		}),
+		pipeline.WithOverlays(map[string]pipeline.Overlay{scan.OverlayStormTracks: l3.StormTracks()}))
 
 	required := func(source string) bool { return slices.Contains(cfg.ReadyRequireSources, source) }
 	monitor := readiness.New(cfg, version, renderQueue, []readiness.Check{

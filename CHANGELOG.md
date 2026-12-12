@@ -1,5 +1,39 @@
 # Changelog
 
+## [1.2.0](https://github.com/jacaudi/radar/compare/v1.1.0...v1.2.0) (2026-12-12)
+
+
+### Features
+
+* **api:** select the scan tilt with tilt= ([7343f48](https://github.com/jacaudi/radar/commit/7343f48f9c42b755bcc897865dc106bdfe0f3fe4)), closes [#47](https://github.com/jacaudi/radar/issues/47)
+* **api:** serve velocity, correlation coefficient and differential reflectivity ([#60](https://github.com/jacaudi/radar/issues/60)) ([28b38d9](https://github.com/jacaudi/radar/commit/28b38d949d07113d3f977051180d87c2a7c63fcd)), closes [#48](https://github.com/jacaudi/radar/issues/48)
+* **api:** toggleable storm-track overlay (Level III NST, product 58) ([#59](https://github.com/jacaudi/radar/issues/59)) ([632b416](https://github.com/jacaudi/radar/commit/632b41627fa4e9462de3d51d2e8918148d82ab62)), closes [#49](https://github.com/jacaudi/radar/issues/49)
+* **server:** gzip GeoJSON by Accept-Encoding, with Vary and a tag per coding ([9472e00](https://github.com/jacaudi/radar/commit/9472e00fdf9ed2de5d56cf297d519563cb580ab3)), closes [#51](https://github.com/jacaudi/radar/issues/51)
+* **server:** mark every /v1/scan error no-store and pin HEAD to GET ([e74a184](https://github.com/jacaudi/radar/commit/e74a184b639e1a57d5413c03d6503644693103f7)), closes [#51](https://github.com/jacaudi/radar/issues/51)
+* **server:** send a weak ETag on /v1/scan and answer If-None-Match with 304 ([4fcf129](https://github.com/jacaudi/radar/commit/4fcf12944d56d73337cac48bc6ace034739f3ec6)), closes [#51](https://github.com/jacaudi/radar/issues/51)
+* **server:** send Cache-Control on /v1/scan 200s and 304s ([323ddc9](https://github.com/jacaudi/radar/commit/323ddc94eaeaa41ed2f4441253fcb58561cfcb47)), closes [#51](https://github.com/jacaudi/radar/issues/51)
+* **server:** send CORS headers on every /v1/scan response ([9385b1b](https://github.com/jacaudi/radar/commit/9385b1bf520a07b7c928f801e89d82ca5599163e)), closes [#51](https://github.com/jacaudi/radar/issues/51)
+
+
+### Bug Fixes
+
+* **server:** address the review of the /v1/scan cache contract ([92af88b](https://github.com/jacaudi/radar/commit/92af88b7e8f787c5458598201d8ef04aa0eba625)), closes [#51](https://github.com/jacaudi/radar/issues/51)
+* **server:** recompute a cached 304's data age and correct the * wording ([a1d7865](https://github.com/jacaudi/radar/commit/a1d7865d393d5220a318b272df1e397759ff9e1f)), closes [#51](https://github.com/jacaudi/radar/issues/51)
+
+
+### Dependencies
+
+* **renovate:** upgrading astral-sh/setup-uv from v10.4.1 to v10.4.2 ([#41](https://github.com/jacaudi/radar/issues/41)) ([bdbb78e](https://github.com/jacaudi/radar/commit/bdbb78ecfde7181047a0a723ad2e098bc7b85ae8))
+* **renovate:** upgrading go from 1.27.4 to 1.27.5 ([#46](https://github.com/jacaudi/radar/issues/46)) ([2cefd2b](https://github.com/jacaudi/radar/commit/2cefd2b11d983de4028ae430a03e37cd3bd924ba))
+* **renovate:** upgrading playwright from 1.65.2 to 1.66.0 ([#45](https://github.com/jacaudi/radar/issues/45)) ([de1540d](https://github.com/jacaudi/radar/commit/de1540df86ec18ac81169e97f99a127950912776))
+
+
+### Documentation
+
+* document the tilt parameter and WithTilt ([a22c7e5](https://github.com/jacaudi/radar/commit/a22c7e591ed258b3a2b90ae819da4e8b5cea5727)), closes [#47](https://github.com/jacaudi/radar/issues/47)
+* **radarclient:** correct the Level III N0B fallback claim ([6492ec4](https://github.com/jacaudi/radar/commit/6492ec4e3c4d0eed5d7c7af63051ec354bc54f0b)), closes [#53](https://github.com/jacaudi/radar/issues/53)
+* state the /v1/scan cache contract in docs/ and the OpenAPI document ([c887b63](https://github.com/jacaudi/radar/commit/c887b63c5261a3b832a8684906b740bceeffc39b)), closes [#51](https://github.com/jacaudi/radar/issues/51)
+
 ## [1.1.0](https://github.com/jacaudi/radar/compare/v1.0.0...v1.1.0) (2026-12-04)
 
 

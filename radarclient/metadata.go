@@ -51,7 +51,8 @@ type Metadata struct {
 }
 
 // OverlayStatus is one requested overlay: whether it was drawn and, for the
-// storm tracks, the volume they are from and how many cells they hold. An
+// storm tracks, the volume they are from and how many cells they hold; for
+// ProbSevere, the file's time and version and how many objects it drew. An
 // overlay is not drawn when the radar published nothing to draw for the scan,
 // which for the newest scan's storm tracks is common: an NST appears about
 // six minutes after its volume starts.
@@ -60,10 +61,18 @@ type OverlayStatus struct {
 	Drawn      bool
 	VolumeTime time.Time // zero when not drawn
 	Cells      int
-	// Shown is how many of the Cells were drawn under WithTrackLimit. A
-	// service older than track_limit sends none, so it is 0 there even for
-	// a drawn overlay.
+	// Shown is how many of the Cells were drawn under WithTrackLimit, or of
+	// the Objects under WithProbMin. A service older than track_limit sends
+	// none, so it is 0 there even for a drawn overlay.
 	Shown int
+	// ValidTime is the ProbSevere file's time; zero for other overlays and
+	// when not drawn.
+	ValidTime time.Time
+	// Product is the ProbSevere file's version, such as "ProbSevere 3.0".
+	Product string
+	// Objects is how many ProbSevere objects met the view: the PNG's map, or
+	// the scan's extent in GeoJSON.
+	Objects int
 }
 
 // metadataWire is the JSON shape. It exists because scan_time crosses the
@@ -91,6 +100,9 @@ type metadataWire struct {
 		Drawn      bool   `json:"drawn"`
 		VolumeTime string `json:"volume_time"`
 		Cells      int    `json:"cells"`
+		ValidTime  string `json:"valid_time"`
+		Product    string `json:"product"`
+		Objects    int    `json:"objects"`
 		Shown      int    `json:"shown"`
 	} `json:"overlays"`
 }
@@ -117,13 +129,19 @@ func decodeMetadata(raw []byte) (Metadata, error) {
 	}
 	var overlays []OverlayStatus
 	for _, o := range w.Overlays {
-		st := OverlayStatus{Name: Overlay(o.Name), Drawn: o.Drawn, Cells: o.Cells, Shown: o.Shown}
-		if o.VolumeTime != "" {
-			vt, err := time.Parse(time.RFC3339, o.VolumeTime)
-			if err != nil {
-				return Metadata{}, fmt.Errorf("parse overlay volume_time %q: %w", o.VolumeTime, err)
+		st := OverlayStatus{Name: Overlay(o.Name), Drawn: o.Drawn, Cells: o.Cells, Shown: o.Shown, Product: o.Product, Objects: o.Objects}
+		for _, t := range []struct {
+			name, raw string
+			dst       *time.Time
+		}{{"volume_time", o.VolumeTime, &st.VolumeTime}, {"valid_time", o.ValidTime, &st.ValidTime}} {
+			if t.raw == "" {
+				continue
 			}
-			st.VolumeTime = vt.UTC()
+			v, err := time.Parse(time.RFC3339, t.raw)
+			if err != nil {
+				return Metadata{}, fmt.Errorf("parse overlay %s %q: %w", t.name, t.raw, err)
+			}
+			*t.dst = v.UTC()
 		}
 		overlays = append(overlays, st)
 	}

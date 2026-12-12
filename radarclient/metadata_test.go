@@ -140,7 +140,7 @@ func TestDecodeMetadata_UnknownFieldsAreIgnored(t *testing.T) {
 
 func TestDecodeMetadata_Overlays(t *testing.T) {
 	raw := strings.Replace(fullEnvelope, `"service_version": "1.4.0"`,
-		`"service_version": "1.4.0","overlays":[{"name":"storm_tracks","drawn":true,"volume_time":"2026-09-22T16:58:40Z","cells":6,"shown":4},{"name":"other","drawn":false}]`, 1)
+		`"service_version": "1.4.0","overlays":[{"name":"storm_tracks","drawn":true,"volume_time":"2026-09-22T16:58:40Z","cells":6,"shown":4},{"name":"prob_severe","drawn":true,"valid_time":"2026-09-22T16:58:37Z","product":"ProbSevere 3.0","objects":15,"shown":7},{"name":"other","drawn":false}]`, 1)
 	if raw == fullEnvelope {
 		t.Fatal("the fixture's service_version was not found")
 	}
@@ -150,6 +150,7 @@ func TestDecodeMetadata_Overlays(t *testing.T) {
 	}
 	want := []OverlayStatus{
 		{Name: OverlayStormTracks, Drawn: true, VolumeTime: time.Date(2026, 9, 22, 16, 58, 40, 0, time.UTC), Cells: 6, Shown: 4},
+		{Name: OverlayProbSevere, Drawn: true, ValidTime: time.Date(2026, 9, 22, 16, 58, 37, 0, time.UTC), Product: "ProbSevere 3.0", Objects: 15, Shown: 7},
 		{Name: "other"},
 	}
 	if !reflect.DeepEqual(md.Overlays, want) {

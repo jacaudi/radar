@@ -296,3 +296,90 @@ func TestDecodeNSTRejectsBadStormIDs(t *testing.T) {
 		requireNSTFailed(t, c)
 	}
 }
+
+// TestDecodeNSTReadsMaxDBZ: each cell's maximum reflectivity comes from the
+// DBZM HGT line of block 2 (graphic alphanumeric), which lists every cell,
+// the two block 3 leaves out included.
+func TestDecodeNSTReadsMaxDBZ(t *testing.T) {
+	ewx, lsx := decodeNST(t, "nst_ewx.nids"), decodeNST(t, "nst_lsx.nids")
+	for _, c := range []struct {
+		p   *NST
+		id  string
+		dbz int
+	}{
+		{ewx, "O0", 46}, {ewx, "W0", 42}, {ewx, "E1", 39}, {ewx, "D1", 42},
+		{lsx, "D0", 64}, {lsx, "O2", 66}, {lsx, "Z2", 58}, {lsx, "K3", 49}, {lsx, "V1", 41},
+	} {
+		if got := cellByID(t, c.p, c.id).MaxDBZ; got != c.dbz {
+			t.Errorf("%s max dBZ = %d, want %d", c.id, got, c.dbz)
+		}
+	}
+	for _, p := range []*NST{ewx, lsx} {
+		for _, c := range p.Cells {
+			if c.MaxDBZ == 0 {
+				t.Errorf("cell %s has no max dBZ", c.ID)
+			}
+		}
+	}
+}
+
+// graphicBlock is the offset of block 2 in raw, from PDB halfwords 57-58.
+func graphicBlock(t *testing.T, raw []byte) int {
+	t.Helper()
+	m := msgStart(raw)
+	return m + 2*int(binary.BigEndian.Uint32(raw[m+msgHeaderLen+2*(57-10):]))
+}
+
+// TestDecodeNSTHostileGraphicBlock: lengths in block 2 that run past what
+// holds them are decode_failed; a product without block 2 decodes with no
+// max dBZ.
+func TestDecodeNSTHostileGraphicBlock(t *testing.T) {
+	raw := readFixture(t, "nst_ewx.nids")
+	g := graphicBlock(t, raw)
+	if i16(raw[g:]) != -1 || i16(raw[g+2:]) != 2 {
+		t.Fatalf("no graphic block at %d", g)
+	}
+	for _, c := range []struct {
+		at  int
+		val []byte
+	}{
+		{g + 4, []byte{0x7f, 0xff, 0xff, 0xff}}, // block length
+		{g + 8, []byte{0x7f, 0xff}},             // pages
+		{g + 12, []byte{0x7f, 0xff}},            // first page's length
+		{g + 16, []byte{0x7f, 0xff}},            // first packet's length
+		{g, []byte{0, 0}},                       // divider
+	} {
+		bad := bytes.Clone(raw)
+		copy(bad[c.at:], c.val)
+		requireNSTFailed(t, bad)
+	}
+	// Halfwords 57-58 zeroed: no block 2.
+	none := bytes.Clone(raw)
+	copy(none[msgStart(raw)+msgHeaderLen+2*(57-10):], []byte{0, 0, 0, 0})
+	p, err := DecodeNST(t.Context(), none)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range p.Cells {
+		if c.MaxDBZ != 0 {
+			t.Errorf("cell %s max dBZ %d without block 2", c.ID, c.MaxDBZ)
+		}
+	}
+}
+
+// TestPageMaxDBZ: values pair with the STORM ID columns; a short line, a
+// value that is not a number and a DBZM line before any STORM ID line are
+// left out.
+func TestPageMaxDBZ(t *testing.T) {
+	dbz := map[string]int{}
+	pageMaxDBZ([]string{
+		" DBZM HGT   10  1.0",
+		" STORM ID        A0        B0        C0        D0",
+		" AZ/RAN    223/ 54   195/ 79   239/ 73   168/ 21",
+		" DBZM HGT   46  7.0   xx 11.9   39  8.0",
+	}, dbz)
+	want := map[string]int{"A0": 46, "C0": 39}
+	if len(dbz) != len(want) || dbz["A0"] != 46 || dbz["C0"] != 39 {
+		t.Errorf("dbz = %v, want %v", dbz, want)
+	}
+}

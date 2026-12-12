@@ -3,6 +3,8 @@ package nids
 import (
 	"context"
 	"encoding/binary"
+	"strconv"
+	"strings"
 	"time"
 )
 
@@ -35,13 +37,16 @@ type NST struct {
 	Cells      []NSTCell
 }
 
-// NSTCell is one storm cell: its ID, current position, past positions
-// (newest first, up to the adaptation's number of past volumes) and forecast
-// positions (15, 30, 45 and 60 minutes ahead, in order; a step the RPG could
-// not forecast is absent, so there may be fewer than four). A NEW cell has
-// neither track.
+// NSTCell is one storm cell: its ID, its maximum reflectivity, current
+// position, past positions (newest first, up to the adaptation's number of
+// past volumes) and forecast positions (15, 30, 45 and 60 minutes ahead, in
+// order; a step the RPG could not forecast is absent, so there may be fewer
+// than four). A NEW cell has neither track.
 type NSTCell struct {
-	ID       string
+	ID string
+	// MaxDBZ is the cell's maximum reflectivity, dBZ, from block 2's DBZM
+	// HGT line; 0 when block 2 does not list the cell.
+	MaxDBZ   int
 	Current  NSTPoint
 	Past     []NSTPoint
 	Forecast []NSTPoint
@@ -84,7 +89,112 @@ func DecodeNST(ctx context.Context, raw []byte) (*NST, error) {
 	if err := w.block(body); err != nil {
 		return nil, err
 	}
+	if err := readMaxDBZ(msg, pdb, p); err != nil {
+		return nil, err
+	}
 	return p, nil
+}
+
+// Block 2, graphic alphanumeric (ICD 2620001AD figure 3-6 sheet 9): a
+// divider, block ID 2, its length, a page count, then pages of (page
+// number, page length, packets). Product 58's pages are packet 8 text lines
+// (value, I, J, characters), 6 cells to a page, and packet 10 grid lines.
+const (
+	packetText       = 8
+	graphicHeaderLen = 10 // divider, block ID, length, pages
+	pageHeaderLen    = 4  // page number, page length
+	textPacketHeader = 6  // a packet 8's value, I and J, before its characters
+	graphicBlockID   = 2
+)
+
+// readMaxDBZ sets each cell's MaxDBZ from block 2's DBZM HGT lines: a STORM
+// ID line names a page's cells, and the DBZM HGT line under it gives each
+// one's maximum reflectivity and its height. A product without block 2
+// (halfwords 57-58 zero) leaves them 0. Lengths that run past what holds
+// them are decode_failed; a value that is not a number is left 0, as the
+// text is only a ranking aid.
+func readMaxDBZ(msg, pdb []byte, p *NST) error {
+	off := i32(pdb[94:]) * 2
+	if off == 0 || len(p.Cells) == 0 {
+		return nil
+	}
+	if off < headersLen || off > int64(len(msg))-graphicHeaderLen {
+		return failf("graphic block offset %d outside the message", off)
+	}
+	b := msg[off:]
+	if i16(b) != -1 || i16(b[2:]) != graphicBlockID {
+		return failf("bad graphic block header")
+	}
+	blen := i32(b[4:])
+	if blen < graphicHeaderLen || blen > int64(len(b)) {
+		return failf("graphic block length %d outside the message", blen)
+	}
+	b = b[:blen]
+	pages := i16(b[8:])
+	b = b[graphicHeaderLen:]
+	dbz := map[string]int{}
+	for range max(pages, 0) {
+		if len(b) < pageHeaderLen {
+			return failf("truncated graphic page")
+		}
+		n := i16(b[2:])
+		if n < 0 || n > len(b)-pageHeaderLen {
+			return failf("graphic page length %d outside the block", n)
+		}
+		lines, err := pageText(b[pageHeaderLen : pageHeaderLen+n])
+		if err != nil {
+			return err
+		}
+		pageMaxDBZ(lines, dbz)
+		b = b[pageHeaderLen+n:]
+	}
+	for i := range p.Cells {
+		p.Cells[i].MaxDBZ = dbz[p.Cells[i].ID]
+	}
+	return nil
+}
+
+// pageText is the text of a graphic page's packet 8s, in order; other
+// packets are skipped by their length.
+func pageText(b []byte) ([]string, error) {
+	var lines []string
+	for len(b) > 0 {
+		if len(b) < pktHeaderLen {
+			return nil, failf("truncated graphic packet header")
+		}
+		code, n := int(binary.BigEndian.Uint16(b)), int(binary.BigEndian.Uint16(b[2:]))
+		if n > len(b)-pktHeaderLen {
+			return nil, failf("graphic packet %d length %d outside the page", code, n)
+		}
+		if code == packetText && n > textPacketHeader {
+			lines = append(lines, string(b[pktHeaderLen+textPacketHeader:pktHeaderLen+n]))
+		}
+		b = b[pktHeaderLen+n:]
+	}
+	return lines, nil
+}
+
+// pageMaxDBZ adds a page's DBZM values to dbz, keyed by the storm IDs of the
+// STORM ID line above them. The DBZM HGT line holds a (dBZ, height) pair per
+// cell, in the STORM ID line's column order.
+func pageMaxDBZ(lines []string, dbz map[string]int) {
+	var ids []string
+	for _, ln := range lines {
+		f := strings.Fields(ln)
+		switch {
+		case len(f) >= 2 && f[0] == "STORM" && f[1] == "ID":
+			ids = f[2:]
+		case len(f) >= 2 && f[0] == "DBZM" && f[1] == "HGT":
+			for k, id := range ids {
+				if 2+2*k >= len(f) {
+					break
+				}
+				if v, err := strconv.Atoi(f[2+2*k]); err == nil && v > 0 {
+					dbz[id] = v
+				}
+			}
+		}
+	}
 }
 
 // nstWalker walks the symbology block's packets into an NST.

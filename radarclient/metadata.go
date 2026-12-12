@@ -45,6 +45,21 @@ type Metadata struct {
 	DataAgeSeconds   float64
 	Complete         bool
 	ServiceVersion   string
+	// Overlays is each overlay the request asked for with WithOverlays, in
+	// name order; nil when it asked for none.
+	Overlays []OverlayStatus
+}
+
+// OverlayStatus is one requested overlay: whether it was drawn and, for the
+// storm tracks, the volume they are from and how many cells they hold. An
+// overlay is not drawn when the radar published nothing to draw for the scan,
+// which for the newest scan's storm tracks is common: an NST appears about
+// six minutes after its volume starts.
+type OverlayStatus struct {
+	Name       Overlay
+	Drawn      bool
+	VolumeTime time.Time // zero when not drawn
+	Cells      int
 }
 
 // metadataWire is the JSON shape. It exists because scan_time crosses the
@@ -67,6 +82,12 @@ type metadataWire struct {
 	DataAgeSeconds   float64   `json:"data_age_seconds"`
 	Complete         bool      `json:"complete"`
 	ServiceVersion   string    `json:"service_version"`
+	Overlays         []struct {
+		Name       string `json:"name"`
+		Drawn      bool   `json:"drawn"`
+		VolumeTime string `json:"volume_time"`
+		Cells      int    `json:"cells"`
+	} `json:"overlays"`
 }
 
 // decodeMetadata parses one metadata envelope. One decoder, two call sites:
@@ -89,6 +110,18 @@ func decodeMetadata(raw []byte) (Metadata, error) {
 	if err != nil {
 		return Metadata{}, fmt.Errorf("parse scan_time %q: %w", w.ScanTime, err)
 	}
+	var overlays []OverlayStatus
+	for _, o := range w.Overlays {
+		st := OverlayStatus{Name: Overlay(o.Name), Drawn: o.Drawn, Cells: o.Cells}
+		if o.VolumeTime != "" {
+			vt, err := time.Parse(time.RFC3339, o.VolumeTime)
+			if err != nil {
+				return Metadata{}, fmt.Errorf("parse overlay volume_time %q: %w", o.VolumeTime, err)
+			}
+			st.VolumeTime = vt.UTC()
+		}
+		overlays = append(overlays, st)
+	}
 	return Metadata{
 		Site:             w.Site,
 		ICAO:             w.ICAO,
@@ -104,5 +137,6 @@ func decodeMetadata(raw []byte) (Metadata, error) {
 		DataAgeSeconds:   w.DataAgeSeconds,
 		Complete:         w.Complete,
 		ServiceVersion:   w.ServiceVersion,
+		Overlays:         overlays,
 	}, nil
 }

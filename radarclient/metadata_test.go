@@ -3,6 +3,7 @@ package radarclient
 import (
 	"errors"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 )
@@ -134,5 +135,42 @@ func TestDecodeMetadata_UnknownFieldsAreIgnored(t *testing.T) {
 	}
 	if md.Site != "TLX" {
 		t.Errorf("Site = %q, want TLX", md.Site)
+	}
+}
+
+func TestDecodeMetadata_Overlays(t *testing.T) {
+	raw := strings.Replace(fullEnvelope, `"service_version": "1.4.0"`,
+		`"service_version": "1.4.0","overlays":[{"name":"storm_tracks","drawn":true,"volume_time":"2026-09-22T16:58:40Z","cells":6},{"name":"other","drawn":false}]`, 1)
+	if raw == fullEnvelope {
+		t.Fatal("the fixture's service_version was not found")
+	}
+	md, err := decodeMetadata([]byte(raw))
+	if err != nil {
+		t.Fatalf("decodeMetadata: %v", err)
+	}
+	want := []OverlayStatus{
+		{Name: OverlayStormTracks, Drawn: true, VolumeTime: time.Date(2026, 9, 22, 16, 58, 40, 0, time.UTC), Cells: 6},
+		{Name: "other"},
+	}
+	if !reflect.DeepEqual(md.Overlays, want) {
+		t.Errorf("Overlays = %+v, want %+v", md.Overlays, want)
+	}
+}
+
+func TestDecodeMetadata_NoOverlaysIsNil(t *testing.T) {
+	md, err := decodeMetadata([]byte(fullEnvelope))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if md.Overlays != nil {
+		t.Errorf("Overlays = %+v, want nil", md.Overlays)
+	}
+}
+
+func TestDecodeMetadata_BadOverlayVolumeTimeIsAnError(t *testing.T) {
+	raw := strings.Replace(fullEnvelope, `"service_version": "1.4.0"`,
+		`"service_version": "1.4.0","overlays":[{"name":"storm_tracks","drawn":true,"volume_time":"yesterday","cells":1}]`, 1)
+	if _, err := decodeMetadata([]byte(raw)); err == nil {
+		t.Error("a bad volume_time decoded")
 	}
 }

@@ -3,6 +3,7 @@ package radarclient
 import (
 	"net/url"
 	"strconv"
+	"strings"
 	"time"
 )
 
@@ -228,6 +229,42 @@ func WithTilt(n int) SharedOption {
 			return
 		}
 		q.Set("tilt", strconv.Itoa(n))
+	}}
+}
+
+// Overlay names something the service can draw over a scan. Defined here,
+// not imported, because this package must not depend on the service's
+// internal packages.
+type Overlay string
+
+// OverlayStormTracks draws the radar's storm-cell tracks (Level III NST):
+// each cell's past track, current position and forecast positions at 15, 30,
+// 45 and 60 minutes, with its storm ID on the PNG, or as Point and LineString
+// features with "layer":"storm_tracks" after the isobands in GeoJSON.
+const OverlayStormTracks Overlay = "storm_tracks"
+
+// WithOverlays asks the service to draw overlays over the scan. Unset draws
+// none. The tracks drawn are the newest whose volume started at or before the
+// scan, at most 20 minutes earlier, so the newest scan usually gets the
+// previous volume's; Metadata.Overlays says whether each was drawn and from
+// which volume.
+//
+// The client does not validate the names: the service answers 400
+// unsupported for a name it does not know, which surfaces as ErrUnsupported.
+// A service older than this release ignores the parameter and draws nothing,
+// so deploy the service before relying on it.
+//
+// No overlays is a no-op, as with WithRequire: overlay= is never sent.
+func WithOverlays(overlays ...Overlay) SharedOption {
+	return SharedOption{setShared: func(q url.Values) {
+		if len(overlays) == 0 {
+			return
+		}
+		names := make([]string, len(overlays))
+		for i, o := range overlays {
+			names[i] = string(o)
+		}
+		q.Set("overlay", strings.Join(names, ","))
 	}}
 }
 

@@ -192,6 +192,24 @@ func TestIntegration_PNGGeoJSONEncodingsAndAnErrorPath(t *testing.T) {
 		}
 	})
 
+	t.Run("png_with_storm_tracks_reports_the_overlay", func(t *testing.T) {
+		// Whether the radar has storms is up to the weather, so this pins
+		// the contract, not a drawing: one status, and a drawn one names a
+		// volume at most 20 minutes before the scan.
+		scan, err := c.PNG(ctx, site, radarclient.WithSource(radarclient.SourceL2),
+			radarclient.WithOverlays(radarclient.OverlayStormTracks))
+		if err != nil {
+			t.Fatalf("PNG: %v", err)
+		}
+		o := scan.Metadata.Overlays
+		if len(o) != 1 || o[0].Name != radarclient.OverlayStormTracks {
+			t.Fatalf("Overlays = %+v, want one storm_tracks status", o)
+		}
+		if lag := scan.Metadata.ScanTime.Sub(o[0].VolumeTime); o[0].Drawn && (lag < 0 || lag > 20*time.Minute) {
+			t.Errorf("tracks from %v drawn over a scan at %v", o[0].VolumeTime, scan.Metadata.ScanTime)
+		}
+	})
+
 	t.Run("a_real_server-side_error_returns_a_code_from_the_closed_set", func(t *testing.T) {
 		// This must make a ROUND TRIP. GeoJSON(ctx, "ZZZ") would not: the
 		// local allowlist guard short-circuits it with zero requests, and

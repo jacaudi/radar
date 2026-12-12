@@ -250,3 +250,32 @@ func TestOptions_FloatsFormatWithoutTrailingZeros(t *testing.T) {
 		t.Errorf("EncodingBase64.String() = %q, want %q", got, want)
 	}
 }
+
+func TestWithOverlays_WritesACommaSeparatedList(t *testing.T) {
+	// Shared option: it must be accepted, and write, on both sides.
+	opt := WithOverlays(OverlayStormTracks, "probsevere")
+	for side, apply := range map[string]func(url.Values){
+		"png":     func(q url.Values) { PNGOption(opt).applyPNG(q) },
+		"geojson": func(q url.Values) { GeoJSONOption(opt).applyGeoJSON(q) },
+	} {
+		q := url.Values{}
+		apply(q)
+		if got, want := q.Get("overlay"), "storm_tracks,probsevere"; got != want {
+			t.Errorf("%s: q[overlay] = %q, want %q", side, got, want)
+		}
+		if len(q) != 1 {
+			t.Errorf("%s: query has %d keys, want exactly 1: %v", side, len(q), q)
+		}
+	}
+}
+
+func TestWithOverlays_NoneIsANoOp(t *testing.T) {
+	// Same rule as WithRequire: no overlay means unset, so overlay= is never
+	// sent; the service refuses an empty value.
+	q := url.Values{}
+	WithOverlays().applyPNG(q)
+	WithOverlays().applyGeoJSON(q)
+	if _, ok := q["overlay"]; ok {
+		t.Errorf("query = %v, want no overlay key", q)
+	}
+}

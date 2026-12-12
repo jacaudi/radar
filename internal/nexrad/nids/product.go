@@ -85,29 +85,13 @@ func failf(detail string, args ...any) *scan.Error {
 // 153, 94, 154, 159 or 161. It never panics on malformed input and bounds every allocation by
 // the input size and maxMessageBytes. It checks ctx once per radial.
 func Decode(ctx context.Context, raw []byte) (*Product, error) {
-	start := bytes.Index(raw[:min(len(raw), wmoSearchLimit)], []byte("SDUS"))
-	if start < 0 {
-		return nil, failf("not a Level III file")
+	msg, pdb, msgCode, err := frame(raw)
+	if err != nil {
+		return nil, err
 	}
-	if len(raw)-start < textHeaderLen+headersLen {
-		return nil, failf("truncated Level III headers")
-	}
-	msg := raw[start+textHeaderLen:]
-
-	if i16(msg[18:]) != -1 {
-		return nil, failf("bad product description divider")
-	}
-	pdb := msg[msgHeaderLen:headersLen]
-	msgCode := i16(msg)
-	prodCode := i16(pdb[12:])
-	if msgCode != prodCode || !supported(msgCode) {
+	if !supported(msgCode) {
 		return nil, failf("unsupported product")
 	}
-	length := int64(binary.BigEndian.Uint32(msg[8:]))
-	if length < headersLen || length > int64(len(msg)) {
-		return nil, failf("message length %d outside the file", length)
-	}
-	msg = msg[:length]
 
 	body, err := symbologyBytes(msg)
 	if err != nil {
@@ -135,6 +119,35 @@ func Decode(ctx context.Context, raw []byte) (*Product, error) {
 		return nil, err
 	}
 	return p, nil
+}
+
+// frame finds the message in a whole Level III file (WMO text header
+// included) and returns it cut to its stated length, its product description
+// block and its message code. The message and PDB codes must agree; which
+// codes a decoder accepts is its own check.
+func frame(raw []byte) (msg, pdb []byte, code int, err error) {
+	start := bytes.Index(raw[:min(len(raw), wmoSearchLimit)], []byte("SDUS"))
+	if start < 0 {
+		return nil, nil, 0, failf("not a Level III file")
+	}
+	if len(raw)-start < textHeaderLen+headersLen {
+		return nil, nil, 0, failf("truncated Level III headers")
+	}
+	msg = raw[start+textHeaderLen:]
+
+	if i16(msg[18:]) != -1 {
+		return nil, nil, 0, failf("bad product description divider")
+	}
+	pdb = msg[msgHeaderLen:headersLen]
+	code = i16(msg)
+	if code != i16(pdb[12:]) {
+		return nil, nil, 0, failf("unsupported product")
+	}
+	length := int64(binary.BigEndian.Uint32(msg[8:]))
+	if length < headersLen || length > int64(len(msg)) {
+		return nil, nil, 0, failf("message length %d outside the file", length)
+	}
+	return msg[:length], pdb, code, nil
 }
 
 // symbologyBytes returns the symbology block: the message tail, bzip2-expanded

@@ -8,8 +8,9 @@ import (
 
 // appendStormTracks writes st's cells as features after the isobands, in the
 // same features array (owner, issue #49): per cell, its current position,
-// then its past track and past positions (newest first), then its forecast
-// track and forecast positions. Every feature has layer storm_tracks, its
+// then, when st.History is set, its past track and past positions (newest
+// first), then, when st.Forecast is set, its forecast track and forecast
+// positions. Every feature has layer storm_tracks, its
 // storm_id and a kind; the points at known times also carry minutes from the
 // volume (0, then 15, 30, ...). Coordinates are rounded to five decimals, as
 // the isobands' are. more says features were written before. A nil st, or
@@ -58,13 +59,13 @@ func appendStormTracks(buf []byte, more bool, st *scan.StormTracks) []byte {
 	const noMinutes = -1
 	for _, c := range st.Cells {
 		feature("Point", "current", c.ID, 0, point(c.Current))
-		if len(c.Past) > 0 {
+		if st.History && len(c.Past) > 0 {
 			feature("LineString", "past_track", c.ID, noMinutes, line(c.Current, c.Past))
 			for _, p := range c.Past {
 				feature("Point", "past", c.ID, noMinutes, point(p))
 			}
 		}
-		if len(c.Forecast) > 0 {
+		if st.Forecast && len(c.Forecast) > 0 {
 			feature("LineString", "forecast_track", c.ID, noMinutes, line(c.Current, c.Forecast))
 			for i, p := range c.Forecast {
 				feature("Point", "forecast", c.ID, (i+1)*scan.ForecastStepMinutes, point(p))

@@ -2,6 +2,7 @@ package png
 
 import (
 	"bytes"
+	"image"
 	"math"
 	"slices"
 	"testing"
@@ -17,11 +18,13 @@ func offset(d *scan.DecodedScan, az, km float64) [2]float64 {
 	return [2]float64{lon, lat}
 }
 
-// testTracks are three cells around d's radar: A0 with a past track and four
-// forecasts, B0 a NEW cell, and C0 300 km out, off a 150 km map.
+// testTracks are three cells around d's radar, both tracks drawn: A0 with a
+// past track and four forecasts, B0 a NEW cell, and C0 300 km out, off a
+// 150 km map.
 func testTracks(d *scan.DecodedScan) *scan.StormTracks {
 	return &scan.StormTracks{
 		VolumeTime: time.Date(2026, 12, 11, 20, 13, 40, 0, time.UTC),
+		Forecast:   true, History: true,
 		Cells: []scan.StormCell{
 			{
 				ID: "A0", Current: offset(d, 200, 60),
@@ -128,4 +131,104 @@ func TestNoStormTracksDrawNothing(t *testing.T) {
 	if !bytes.Equal(got, want) {
 		t.Error("a volume with no cells changed the PNG")
 	}
+}
+
+// changedNear reports, for each [lon, lat], whether any pixel within 2 px of
+// it differs between plain and drawn.
+func changedNear(l layout, v view, plain, drawn *image.RGBA, pt [2]float64) bool {
+	x, y, _ := v.project(pt[0], pt[1])
+	for dy := -2; dy <= 2; dy++ {
+		for dx := -2; dx <= 2; dx++ {
+			px, py := l.ax.Min.X+int(x)+dx, l.ax.Min.Y+int(y)+dy
+			if plain.RGBAAt(px, py) != drawn.RGBAAt(px, py) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// TestStormTracksDrawOnlyTheNamedTracks: storm_tracks draws the forecast
+// and no past track, storm_track_history the past track and no forecast;
+// both draw the current position (owner, issue #49, 2026-12-12).
+func TestStormTracksDrawOnlyTheNamedTracks(t *testing.T) {
+	d := loadScan(t, "l2-storm")
+	r := mustRenderer(t, bareStyle())
+	plain, _ := renderReport(t, r, d, maskFor(t, d), scan.DefaultRenderOptions())
+	for _, c := range []struct{ forecast, history bool }{{true, false}, {false, true}} {
+		st := testTracks(d)
+		st.Forecast, st.History = c.forecast, c.history
+		opts := withTracks(st)
+		l, err := newLayout(opts, bareStyle())
+		if err != nil {
+			t.Fatal(err)
+		}
+		v := newView(l, opts, d.RadarLat, d.RadarLon)
+		drawn, _ := renderReport(t, r, d, maskFor(t, d), opts)
+		a := st.Cells[0]
+		if !changedNear(l, v, plain, drawn, a.Current) {
+			t.Errorf("forecast %v history %v: no current position", c.forecast, c.history)
+		}
+		for i, pt := range a.Past {
+			if changedNear(l, v, plain, drawn, pt) != c.history {
+				t.Errorf("forecast %v history %v: past position %d drawn %v", c.forecast, c.history, i, !c.history)
+			}
+		}
+		// The last forecast is the one clear of the circle.
+		if changedNear(l, v, plain, drawn, a.Forecast[3]) != c.forecast {
+			t.Errorf("forecast %v history %v: forecast drawn %v", c.forecast, c.history, !c.forecast)
+		}
+	}
+}
+
+// inkAlong is the share of pixels on the straight track from a to b, between
+// 20% and 80% of its length, that are dark ink.
+func inkAlong(l layout, v view, img *image.RGBA, a, b [2]float64) float64 {
+	ax, ay, _ := v.project(a[0], a[1])
+	bx, by, _ := v.project(b[0], b[1])
+	dark, n := 0, 0
+	for k := 20; k <= 80; k++ {
+		f := float64(k) / 100
+		px, py := l.ax.Min.X+int(math.Round(ax+(bx-ax)*f)), l.ax.Min.Y+int(math.Round(ay+(by-ay)*f))
+		c := img.RGBAAt(px, py)
+		if int(c.R)+int(c.G)+int(c.B) < 3*96 {
+			dark++
+		}
+		n++
+	}
+	return float64(dark) / float64(n)
+}
+
+// TestStormTrackLineStyles: the past track is dashed and the forecast track
+// solid (owner, issue #49, 2026-12-12): along a dashed line the ink breaks.
+func TestStormTrackLineStyles(t *testing.T) {
+	d := loadScan(t, "l2-storm")
+	r := mustRenderer(t, bareStyle())
+	// One cell north of the radar: its past track runs 40 km east, its
+	// forecast 40 km west, both over the land fill.
+	cur := offset(d, 0, 100)
+	east, west := geoOffset(cur, 90, 40), geoOffset(cur, 270, 40)
+	st := &scan.StormTracks{Forecast: true, History: true, Cells: []scan.StormCell{
+		{ID: "A0", Current: cur, Past: [][2]float64{east}, Forecast: [][2]float64{west}},
+	}}
+	opts := withTracks(st)
+	l, err := newLayout(opts, bareStyle())
+	if err != nil {
+		t.Fatal(err)
+	}
+	v := newView(l, opts, d.RadarLat, d.RadarLon)
+	img, _ := renderReport(t, r, d, maskFor(t, d), opts)
+	past, forecast := inkAlong(l, v, img, cur, east), inkAlong(l, v, img, cur, west)
+	if forecast < 0.9 {
+		t.Errorf("forecast track is %.0f%% ink, want a solid line", 100*forecast)
+	}
+	if past > 0.8 || past < 0.3 {
+		t.Errorf("past track is %.0f%% ink, want a dashed line", 100*past)
+	}
+}
+
+// geoOffset is the [lon, lat] km from pt along the bearing az°.
+func geoOffset(pt [2]float64, az, km float64) [2]float64 {
+	lat, lon := geo.Direct(pt[1], pt[0], az*math.Pi/180, km*1000)
+	return [2]float64{lon, lat}
 }

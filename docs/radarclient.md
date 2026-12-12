@@ -96,7 +96,7 @@ any case). An unknown site returns `ErrUnknownSite` with no network request.
 | `WithRequire(RequireSweep or RequireVolume)` | both | Serve only a full image: `RequireSweep` a 360° sweep, `RequireVolume` a complete volume. An empty string is ignored. An older service ignores the parameter and may still serve a partial. |
 | `WithAt(time.Time)` | both | Serve the newest scan whose volume started at or before the time, within 20 minutes; else `ErrNoRecentScan`, also with `WithRequire` when no volume in the window meets it. Sent in UTC, whole seconds. More than a minute ahead of the service's clock is `ErrUnsupported`. The zero time is ignored. An older service ignores the parameter and serves the newest scan. |
 | `WithTilt(int)` | both | Serve the n-th distinct elevation angle, 1 the lowest. Level III reflectivity has tilts 1 to 6 (`N0B`, `NAB`, `N1B`, `NBB`, `N2B`, `N3B`), each the product's slot; a Level II volume has its VCP's. Below 1, or past a Level III product's tilts, is `ErrUnsupported`; a tilt the scan does not have is `ErrNoRecentScan`. Zero is ignored. An older service ignores the parameter and serves tilt 1. |
-| `WithOverlays(...Overlay)` | both | Draw overlays over the scan. `OverlayStormTracks` draws the radar's storm-cell tracks: the newest NST whose volume started at or before the scan, at most 20 minutes earlier, so the newest scan usually gets the previous volume's. `Metadata.Overlays` says whether they were drawn. No overlays is ignored. An unknown name is `ErrUnsupported`. An older service ignores the parameter and draws nothing. |
+| `WithOverlays(...Overlay)` | both | Draw overlays over the scan. `OverlayStormTracks` draws the radar's storm cells with their forecast tracks, `OverlayStormTrackHistory` with their past tracks, and both together draw both. The tracks come from the newest NST whose volume started at or before the scan, at most 20 minutes earlier, so the newest scan usually gets the previous volume's. `Metadata.Overlays` says whether they were drawn. No overlays is ignored. An unknown name is `ErrUnsupported`. An older service ignores the parameter and draws nothing. |
 | `WithWidth(int)`, `WithHeight(int)` | PNG | Pixels, 200 to 4000. Service defaults 1000 and 1100. |
 | `WithRangeKM(float64)` | PNG | Plotted range, 10 to 460 km. Service default 150. |
 | `WithCenter(lat, lon)` | PNG | Re-centres the map; both values are always sent together. |
@@ -138,7 +138,7 @@ fmt.Println(m.Site, m.ICAO, m.Source, m.Product, m.ScanTime, m.DataAgeSeconds)
 | `DataAgeSeconds` | `float64` | Age of the scan, recomputed on every request. |
 | `Complete` | `bool` | Whether the volume was complete. |
 | `ServiceVersion` | `string` | The service build that answered. |
-| `Overlays` | `[]OverlayStatus` | One per overlay asked for with `WithOverlays`, in name order; nil without. `Drawn` is false when the radar published nothing to draw, which for the newest scan's storm tracks is not rare. A drawn `OverlayStormTracks` has the `VolumeTime` its tracks are from and its `Cells`, zero for a volume without storms. |
+| `Overlays` | `[]OverlayStatus` | One per overlay asked for with `WithOverlays`, in name order; nil without. `Drawn` is false when the radar published nothing to draw, which for the newest scan's storm tracks is not rare. A drawn storm-track status has the `VolumeTime` its tracks are from and its `Cells`, zero for a volume without storms. |
 
 Source: `radarclient/metadata.go`. A response with a missing or malformed
 metadata envelope is a plain error, not an `*APIError`.

@@ -2,9 +2,14 @@ package scan
 
 import "time"
 
-// OverlayStormTracks is the overlay parameter's name for the storm-track
-// overlay: Level III NST, product 58 (issue #49).
-const OverlayStormTracks = "storm_tracks"
+// The overlay parameter's names for the storm tracks of Level III NST,
+// product 58 (issue #49). Both draw each cell's current position and ID;
+// OverlayStormTracks adds the forecast track, OverlayStormTrackHistory the
+// past track (owner, 2026-12-12).
+const (
+	OverlayStormTracks       = "storm_tracks"
+	OverlayStormTrackHistory = "storm_track_history"
+)
 
 // Overlays is what is drawn over the radar besides the basemap: one member
 // per overlay, nil when that overlay is not drawn. The pipeline fills it, as
@@ -13,10 +18,14 @@ type Overlays struct {
 	StormTracks *StormTracks
 }
 
-// StormTracks is the SCIT storm-cell tracks of one volume.
+// StormTracks is the SCIT storm-cell tracks of one volume, and which of them
+// to draw: every cell's current position always, its forecast track when
+// Forecast is set, its past track when History is.
 type StormTracks struct {
 	VolumeTime time.Time // the volume scan the tracks were computed for, UTC
 	Cells      []StormCell
+	Forecast   bool
+	History    bool
 }
 
 // StormCell is one storm cell's track. Positions are [lon, lat] degrees. Past
@@ -43,9 +52,9 @@ type OverlayStatus struct {
 	Cells      *int       `json:"cells,omitempty"`
 }
 
-// StormTracksStatus is the status of a drawn storm-track overlay: the volume
-// its tracks are from and how many cells it has, zero included.
-func StormTracksStatus(volume time.Time, cells int) OverlayStatus {
+// StormTracksStatus is the status of the drawn storm-track overlay name: the
+// volume its tracks are from and how many cells it has, zero included.
+func StormTracksStatus(name string, volume time.Time, cells int) OverlayStatus {
 	vt := Timestamp(volume)
-	return OverlayStatus{Name: OverlayStormTracks, Drawn: true, VolumeTime: &vt, Cells: &cells}
+	return OverlayStatus{Name: name, Drawn: true, VolumeTime: &vt, Cells: &cells}
 }

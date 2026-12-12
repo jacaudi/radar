@@ -27,8 +27,8 @@ func TestMetadataOverlaysReportDrawnAndMissing(t *testing.T) {
 		st   OverlayStatus
 		want string
 	}{
-		{StormTracksStatus(vt, 6), `"overlays":[{"name":"storm_tracks","drawn":true,"volume_time":"2026-12-11T20:13:40Z","cells":6}]`},
-		{StormTracksStatus(vt, 0), `"overlays":[{"name":"storm_tracks","drawn":true,"volume_time":"2026-12-11T20:13:40Z","cells":0}]`},
+		{StormTracksStatus(OverlayStormTracks, vt, 6), `"overlays":[{"name":"storm_tracks","drawn":true,"volume_time":"2026-12-11T20:13:40Z","cells":6}]`},
+		{StormTracksStatus(OverlayStormTrackHistory, vt, 0), `"overlays":[{"name":"storm_track_history","drawn":true,"volume_time":"2026-12-11T20:13:40Z","cells":0}]`},
 		{OverlayStatus{Name: OverlayStormTracks}, `"overlays":[{"name":"storm_tracks","drawn":false}]`},
 	} {
 		h, err := Metadata{ScanTime: Timestamp(when), Overlays: []OverlayStatus{c.st}}.Header()

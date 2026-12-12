@@ -22,10 +22,12 @@ type trackFeature struct {
 }
 
 // twoCells are A0, with two past positions and three forecasts, and B0, a
-// NEW cell; positions carry more than five decimals to show the rounding.
+// NEW cell, both tracks drawn; positions carry more than five decimals to
+// show the rounding.
 func twoCells() *scan.StormTracks {
 	return &scan.StormTracks{
 		VolumeTime: time.Date(2026, 12, 11, 20, 13, 40, 0, time.UTC),
+		Forecast:   true, History: true,
 		Cells: []scan.StormCell{
 			{
 				ID: "A0", Current: [2]float64{-97.1234567, 35.7654321},
@@ -152,6 +154,37 @@ func TestNoStormTracksAddNothing(t *testing.T) {
 		}
 		if !bytes.Equal(plain, empty) {
 			t.Errorf("clear %v: a volume with no cells changed the document", clear)
+		}
+	}
+}
+
+// TestStormTrackFeaturesFollowTheNames: storm_tracks writes the current
+// positions and the forecasts, storm_track_history the current positions
+// and the past tracks (owner, issue #49, 2026-12-12).
+func TestStormTrackFeaturesFollowTheNames(t *testing.T) {
+	d, ex, opts := clippedScan(t, "tlx-n0b", floorDBZ)
+	for _, c := range []struct {
+		forecast, history bool
+		kinds             map[string]int
+	}{
+		{true, false, map[string]int{"current": 2, "forecast_track": 1, "forecast": 3}},
+		{false, true, map[string]int{"current": 2, "past_track": 1, "past": 2}},
+	} {
+		st := twoCells()
+		st.Forecast, st.History = c.forecast, c.history
+		opts.Overlays.StormTracks = st
+		payload, _, err := newRenderer().Render(t.Context(), d, ex, opts)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, tracks := overlayFeatures(t, payload)
+		got := map[string]int{}
+		for _, f := range tracks {
+			kind, _ := f.Properties["kind"].(string)
+			got[kind]++
+		}
+		if !reflect.DeepEqual(got, c.kinds) {
+			t.Errorf("forecast %v history %v: kinds %v, want %v", c.forecast, c.history, got, c.kinds)
 		}
 	}
 }

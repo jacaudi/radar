@@ -77,7 +77,8 @@ docs are at <http://localhost:8080/docs>. Add `at=2026-11-30T16:20:00Z` for the
 scan at a past time: the newest volume that started at or before it, within 20
 minutes ([details](docs/running-the-container.md#4-exercise-it-with-curl)). Add
 `tilt=2` for the next elevation angle up; `tilt=1`, the lowest, is the default.
-Add `overlay=storm_tracks` to draw the radar's storm-cell tracks over the scan.
+Add `overlay=storm_tracks` to draw the radar's storm-cell forecast tracks over
+the scan, and `storm_track_history` for their past tracks.
 
 ### Call It from Go
 

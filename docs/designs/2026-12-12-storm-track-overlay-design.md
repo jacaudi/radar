@@ -7,9 +7,12 @@ Issue [#49](https://github.com/jacaudi/radar/issues/49). Owner decisions of
 
 `GET /v1/scan/{site}?overlay=storm_tracks` draws the radar's own SCIT storm
 tracks (Level III Storm Tracking Information, NST, product 58) over the scan:
-each cell's past track, current position, forecast positions and storm ID. It
-works for both sources and both formats. Without `overlay` every response is
-byte for byte what it was.
+each cell's current position, storm ID and forecast track.
+`overlay=storm_track_history` draws the current positions and IDs with the
+past tracks instead, and naming both draws everything **(owner)**: the
+default shows where storms are going, and the history is asked for. It works
+for both sources and both formats. Without `overlay` every response is byte
+for byte what it was.
 
 It is the first overlay: an option a request turns on that draws something
 besides the scan. ProbSevere (#50) is meant to be the second. §6 is the part
@@ -23,7 +26,8 @@ of the design #50 relies on.
   against the configured overlays, then sorts them and drops repeats.
 - An empty value, an empty name or an unknown name is `400 unsupported`, and
   the detail lists the valid names
-  (`overlay must be a comma-separated list of [storm_tracks]`). Names are
+  (`overlay must be a comma-separated list of [storm_track_history
+  storm_tracks]`). Names are
   case-sensitive, like `require`.
 - Unknown query parameters stay ignored.
 - `radarclient.WithOverlays` sends the names sorted and once each, so one set
@@ -55,15 +59,17 @@ an NST with no symbology block. It is drawn with `"cells":0`.
 
 ## 4. Output
 
-- **Metadata.** `overlays` lists one status per requested overlay, in name
+- **Metadata.** `overlays` lists one status per requested name, in name
   order, for example
   `{"name":"storm_tracks","drawn":true,"volume_time":"…","cells":6}` or
   `{"name":"storm_tracks","drawn":false}`. The member is absent when no
   overlay is requested, so the envelope keeps its contract.
-- **PNG.** The overlay is drawn over the basemap's annotations:
-  - the past track: a solid line, with a dot at each past position;
-  - the current position: an open circle;
-  - the forecast: a dashed line, with a cross at each forecast position.
+- **PNG (owner).** The overlay is drawn over the basemap's annotations:
+  - the current position: an open circle, always;
+  - the forecast (`storm_tracks`): a solid line, with a dot at each
+    forecast position;
+  - the past track (`storm_track_history`): a dashed line, with a cross at
+    each past position.
 
   Every line is black on a white casing. Storm IDs go through the label placer
   before peak and city names, so they never overlap a label or a marker. A
@@ -71,7 +77,8 @@ an NST with no symbology block. It is drawn with `"cells":0`.
   its track inside the frame is drawn.
 - **GeoJSON (owner).** Point and LineString features follow the isobands in
   the same `features` array. Each has `layer: "storm_tracks"`, `storm_id` and
-  `kind`: `current`, `past_track`, `past`, `forecast_track` or `forecast`.
+  `kind`: `current` always; `forecast_track` and `forecast` with
+  `storm_tracks`; `past_track` and `past` with `storm_track_history`.
   The current and forecast points also carry `minutes` (0, 15, 30, 45, 60).
   Past positions carry no time, because the product gives none. They are
   ordered newest first. Coordinates are rounded to 5 decimals, as the
@@ -105,30 +112,35 @@ AZ/RAN within ±1° and ±1 nmi.
 
 - **The seam.** `pipeline.Overlay` has two methods:
   - `Match(ref)` returns the object to draw over a scan, or nil.
-  - `Load(match, *scan.Overlays)` decodes it into its member of
-    `scan.Overlays` and returns its metadata status.
+  - `Load(match, names, *scan.Overlays)` decodes it into its member of
+    `scan.Overlays`, drawing the parts the requested names ask for, and
+    returns one metadata status per name.
 
-  `cmd/radar` registers each overlay by name with `pipeline.WithOverlays`. The
-  pipeline sets `RenderOptions.Overlays`, as it sets `Floors`. The renderer
-  interface is unchanged.
+  `cmd/radar` registers each overlay with `pipeline.WithOverlay(ov, names...)`.
+  The names of one overlay are one family: a request naming several of them
+  matches and loads the overlay once. `storm_tracks` and
+  `storm_track_history` are one family. The pipeline sets
+  `RenderOptions.Overlays`, as it sets `Floors`. The renderer interface is
+  unchanged.
 - **Adding #50.** A second overlay is:
   - a new `Overlay` implementation;
   - a member of `scan.Overlays`;
   - a draw file in each renderer, called from the one place each renderer
     draws overlays (`annotate` in PNG, `appendOverlays` in GeoJSON);
-  - one entry in the map.
+  - one `WithOverlay` registration.
 
   None of the existing overlays is edited. `Match` must depend only on the
   scan's site and start time, because that is what its memo is keyed on.
-- **Matching.** Matches are single-flighted and memoised per (overlay, site,
-  scan time) for `DISCOVERY_TTL_SECONDS`. They run under the service root
+- **Matching.** Matches are single-flighted and memoised per (overlay family,
+  site, scan time) for `DISCOVERY_TTL_SECONDS`. They run under the service root
   context with a discovery slot, as a discovery does. They share the
   discovery slots (8): a burst of overlay requests for new scans can make an
   unrelated discovery wait for a slot, bounded by its own 30 s deadline, as a
   burst of discoveries already can. Expired memo entries are dropped on each
   store, so `at=` requests cannot grow the memo without bound.
 - **The cache key** gains `|o<name>=<matched identity or ->` per requested
-  overlay. It gains nothing when no overlay is requested. The `ETag` follows
+  name, so `storm_tracks`, `storm_track_history` and both are three
+  payloads. It gains nothing when no overlay is requested. The `ETag` follows
   the key, so it changes when the NST for a scan is published.
 - **Loading** happens inside the render flight, under the queue's bound, with
   the scan's own download and decode.

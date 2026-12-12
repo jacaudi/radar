@@ -3,6 +3,7 @@ package level3
 import (
 	"context"
 	"math"
+	"slices"
 	"time"
 
 	"github.com/jacaudi/radar/internal/geo"
@@ -23,7 +24,8 @@ const (
 )
 
 // StormTracks is the storm-track overlay: the radar's NST product drawn over
-// a scan of either source (issue #49).
+// a scan of either source (issue #49). It serves both of its names,
+// scan.OverlayStormTracks and scan.OverlayStormTrackHistory, from one NST.
 type StormTracks struct{ s *Source }
 
 // StormTracks returns the storm-track overlay reading s's bucket.
@@ -38,15 +40,16 @@ func (t StormTracks) Match(ctx context.Context, ref scan.Ref) (*scan.Ref, error)
 }
 
 // Load downloads and decodes the NST m, sets dst.StormTracks with every
-// position as [lon, lat], and returns the overlay's status.
-func (t StormTracks) Load(ctx context.Context, m scan.Ref, dst *scan.Overlays) (scan.OverlayStatus, error) {
+// position as [lon, lat] and the tracks names asks for, and returns one
+// status per name, in names' order.
+func (t StormTracks) Load(ctx context.Context, m scan.Ref, names []string, dst *scan.Overlays) ([]scan.OverlayStatus, error) {
 	raw, err := t.s.Download(ctx, m)
 	if err != nil {
-		return scan.OverlayStatus{}, err
+		return nil, err
 	}
 	p, err := nids.DecodeNST(ctx, raw)
 	if err != nil {
-		return scan.OverlayStatus{}, err
+		return nil, err
 	}
 	lonLat := func(pt nids.NSTPoint) [2]float64 {
 		x, y := float64(pt.I), float64(pt.J)
@@ -63,10 +66,17 @@ func (t StormTracks) Load(ctx context.Context, m scan.Ref, dst *scan.Overlays) (
 		}
 		return out
 	}
-	st := &scan.StormTracks{VolumeTime: p.VolumeTime.UTC(), Cells: make([]scan.StormCell, len(p.Cells))}
+	st := &scan.StormTracks{
+		VolumeTime: p.VolumeTime.UTC(), Cells: make([]scan.StormCell, len(p.Cells)),
+		Forecast: slices.Contains(names, scan.OverlayStormTracks), History: slices.Contains(names, scan.OverlayStormTrackHistory),
+	}
 	for i, c := range p.Cells {
 		st.Cells[i] = scan.StormCell{ID: c.ID, Current: lonLat(c.Current), Past: lonLats(c.Past), Forecast: lonLats(c.Forecast)}
 	}
 	dst.StormTracks = st
-	return scan.StormTracksStatus(st.VolumeTime, len(st.Cells)), nil
+	sts := make([]scan.OverlayStatus, len(names))
+	for i, n := range names {
+		sts[i] = scan.StormTracksStatus(n, st.VolumeTime, len(st.Cells))
+	}
+	return sts, nil
 }

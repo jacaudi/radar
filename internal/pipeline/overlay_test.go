@@ -24,6 +24,7 @@ type fakeOverlay struct {
 	loadErr  error
 	cells    int
 	scanned  []scan.Ref // the scans Match was asked about
+	named    [][]string // the names each Load was given
 }
 
 func (o *fakeOverlay) Match(_ context.Context, ref scan.Ref) (*scan.Ref, error) {
@@ -41,15 +42,20 @@ func (o *fakeOverlay) Match(_ context.Context, ref scan.Ref) (*scan.Ref, error) 
 	return &m, nil
 }
 
-func (o *fakeOverlay) Load(_ context.Context, m scan.Ref, dst *scan.Overlays) (scan.OverlayStatus, error) {
+func (o *fakeOverlay) Load(_ context.Context, m scan.Ref, names []string, dst *scan.Overlays) ([]scan.OverlayStatus, error) {
 	o.loads.Add(1)
 	o.mu.Lock()
 	defer o.mu.Unlock()
+	o.named = append(o.named, slices.Clone(names))
 	if o.loadErr != nil {
-		return scan.OverlayStatus{}, o.loadErr
+		return nil, o.loadErr
 	}
 	dst.StormTracks = &scan.StormTracks{VolumeTime: m.ScanTime, Cells: make([]scan.StormCell, o.cells)}
-	return scan.StormTracksStatus(m.ScanTime, o.cells), nil
+	sts := make([]scan.OverlayStatus, len(names))
+	for i, n := range names {
+		sts[i] = scan.StormTracksStatus(n, m.ScanTime, o.cells)
+	}
+	return sts, nil
 }
 
 func (o *fakeOverlay) set(fn func(*fakeOverlay)) {
@@ -69,7 +75,7 @@ func newOverlayParts(t *testing.T, mods ...func(*config.Config)) (*parts, *fakeO
 	t.Helper()
 	pt := newParts(t, mods...)
 	ov := &fakeOverlay{cells: 3}
-	WithOverlays(map[string]Overlay{scan.OverlayStormTracks: ov})(pt.p)
+	WithOverlay(ov, scan.OverlayStormTracks, scan.OverlayStormTrackHistory)(pt.p)
 	return pt, ov
 }
 
@@ -108,7 +114,7 @@ func TestUnknownOverlayIsUnsupported(t *testing.T) {
 	for _, names := range [][]string{{"hail"}, {""}, {"storm_tracks", "probsevere"}, {"Storm_Tracks"}} {
 		_, err := pt.p.Serve(t.Context(), req(withOverlays(names...)))
 		se := wantCode(t, err, scan.Unsupported)
-		if !strings.Contains(se.Detail, "[storm_tracks]") {
+		if !strings.Contains(se.Detail, "[storm_track_history storm_tracks]") {
 			t.Errorf("%q: detail %q does not list the valid names", names, se.Detail)
 		}
 	}
@@ -253,7 +259,7 @@ func TestOverlayAppliesToGeoJSON(t *testing.T) {
 // TestOverlayNamesLists the configured overlays, sorted.
 func TestOverlayNamesListsTheConfiguredOverlays(t *testing.T) {
 	pt, _ := newOverlayParts(t)
-	if got := pt.p.OverlayNames(); !slices.Equal(got, []string{scan.OverlayStormTracks}) {
+	if got := pt.p.OverlayNames(); !slices.Equal(got, []string{scan.OverlayStormTrackHistory, scan.OverlayStormTracks}) {
 		t.Errorf("OverlayNames = %v", got)
 	}
 }
@@ -336,5 +342,53 @@ func TestOverlayWorksWithEveryProductAndTilt(t *testing.T) {
 				t.Errorf("matched against %s, served %s", asked.Product, with.Metadata.Product)
 			}
 		})
+	}
+}
+
+// TestStormTrackNamesShareOneMatchAndOneLoad: storm_tracks and
+// storm_track_history are one overlay family, so asking for both lists and
+// loads the NST once, and Load is told both names, sorted.
+func TestStormTrackNamesShareOneMatchAndOneLoad(t *testing.T) {
+	pt, ov := newOverlayParts(t)
+	ov.set(func(o *fakeOverlay) { o.match = nst(when) })
+	resp := mustServe(t, pt.p, req(withOverlays(scan.OverlayStormTracks, scan.OverlayStormTrackHistory)))
+	if ov.matches.Load() != 1 || ov.loads.Load() != 1 {
+		t.Errorf("matches %d, loads %d; want 1 and 1", ov.matches.Load(), ov.loads.Load())
+	}
+	want := []string{scan.OverlayStormTrackHistory, scan.OverlayStormTracks}
+	if !slices.Equal(ov.named[0], want) {
+		t.Errorf("Load was given %v, want %v", ov.named[0], want)
+	}
+	got := resp.Metadata.Overlays
+	if len(got) != 2 || got[0].Name != want[0] || got[1].Name != want[1] || !got[0].Drawn || !got[1].Drawn {
+		t.Errorf("metadata overlays = %+v", got)
+	}
+}
+
+// TestEachStormTrackSetIsItsOwnPayload: the forecast tracks, the history and
+// both are three payloads and three validators.
+func TestEachStormTrackSetIsItsOwnPayload(t *testing.T) {
+	pt, ov := newOverlayParts(t)
+	ov.set(func(o *fakeOverlay) { o.match = nst(when) })
+	seen := map[string]bool{}
+	for _, names := range [][]string{
+		{scan.OverlayStormTracks}, {scan.OverlayStormTrackHistory},
+		{scan.OverlayStormTracks, scan.OverlayStormTrackHistory}, {scan.OverlayStormTrackHistory, scan.OverlayStormTracks},
+	} {
+		seen[mustServe(t, pt.p, req(withOverlays(names...))).Validator] = true
+	}
+	if len(seen) != 3 || pt.png.calls.Load() != 3 {
+		t.Errorf("%d validators, %d renders; want 3 and 3", len(seen), pt.png.calls.Load())
+	}
+}
+
+// TestMissingStormTracksReportEveryName: no NST reports each requested name
+// as not drawn.
+func TestMissingStormTracksReportEveryName(t *testing.T) {
+	pt, _ := newOverlayParts(t)
+	resp := mustServe(t, pt.p, req(withOverlays(scan.OverlayStormTracks, scan.OverlayStormTrackHistory)))
+	want := []scan.OverlayStatus{{Name: scan.OverlayStormTrackHistory}, {Name: scan.OverlayStormTracks}}
+	if !slices.Equal(resp.Metadata.Overlays, want) {
+		t.Errorf("metadata overlays = %+v, want %+v", resp.Metadata.Overlays, want)
 	}
 }

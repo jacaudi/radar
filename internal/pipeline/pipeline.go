@@ -135,7 +135,7 @@ type Pipeline struct {
 
 	pollTimeout time.Duration // bounds one poller discovery
 
-	overlays map[string]Overlay            // by overlay name; see WithOverlays
+	overlays map[string]overlayEntry       // by overlay name; see WithOverlay
 	ovMatch  map[overlayDiscKey]discovered // memoised overlay matches, guarded by mu
 }
 

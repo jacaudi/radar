@@ -12,9 +12,10 @@ import (
 )
 
 // Overlay finds and loads one overlay drawn over a scan, such as the storm
-// tracks of issue #49. A new overlay is a new implementation plus an entry in
-// the map given to WithOverlays, and a member of scan.Overlays its renderers
-// draw.
+// tracks of issue #49. One overlay may answer to several names, each a part
+// of what it can draw (storm_tracks and storm_track_history): they share one
+// Match and one Load. A new overlay is a new implementation registered with
+// WithOverlay, and a member of scan.Overlays its renderers draw.
 type Overlay interface {
 	// Match returns the overlay object to draw over the scan ref, or nil when
 	// there is none. Its Identity is part of the payload's cache key, so a
@@ -22,15 +23,31 @@ type Overlay interface {
 	// answer must depend only on the ref's site and ScanTime: the pipeline
 	// memoises it on those, for DISCOVERY_TTL, across sources and products.
 	Match(ctx context.Context, ref scan.Ref) (*scan.Ref, error)
-	// Load downloads and decodes the matched object into its member of dst
-	// and returns the overlay's status for the metadata.
-	Load(ctx context.Context, m scan.Ref, dst *scan.Overlays) (scan.OverlayStatus, error)
+	// Load downloads and decodes the matched object into its member of dst,
+	// drawing the parts names asks for (the requested names of this overlay,
+	// sorted), and returns one status per name, in that order.
+	Load(ctx context.Context, m scan.Ref, names []string, dst *scan.Overlays) ([]scan.OverlayStatus, error)
 }
 
-// WithOverlays registers the overlays a request may name, keyed by the name
-// of the overlay query parameter's values.
-func WithOverlays(overlays map[string]Overlay) Option {
-	return func(p *Pipeline) { p.overlays = maps.Clone(overlays) }
+// overlayEntry is a registered overlay name: the overlay, and the family it
+// shares a match with (the first name it was registered under).
+type overlayEntry struct {
+	ov     Overlay
+	family string
+}
+
+// WithOverlay registers ov under names, the overlay query parameter's values
+// that ask for it; a request naming several of them matches and loads ov
+// once. Register each overlay once.
+func WithOverlay(ov Overlay, names ...string) Option {
+	return func(p *Pipeline) {
+		if p.overlays == nil {
+			p.overlays = make(map[string]overlayEntry)
+		}
+		for _, n := range names {
+			p.overlays[n] = overlayEntry{ov: ov, family: names[0]}
+		}
+	}
 }
 
 // OverlayNames lists the configured overlays, sorted: the valid values of
@@ -52,17 +69,19 @@ func (p *Pipeline) overlayNames(names []string) ([]string, error) {
 	return slices.Compact(slices.Sorted(slices.Values(names))), nil
 }
 
-// overlayMatch is one requested overlay and the object it matched for a
-// scan; ref is nil when there was none.
+// overlayMatch is one requested overlay family, the names of it requested
+// (sorted) and the object it matched for a scan; ref is nil when there was
+// none.
 type overlayMatch struct {
-	name string
-	ov   Overlay
-	ref  *scan.Ref
+	names []string
+	ov    Overlay
+	ref   *scan.Ref
 }
 
-// overlayKey is the cache-key part of the matched overlays: each name and
-// the identity it matched, "-" for none. It is empty when no overlay was
-// requested, so such a request keeps today's key and validator.
+// overlayKey is the cache-key part of the matched overlays: each requested
+// name and the identity its overlay matched, "-" for none. It is empty when
+// no overlay was requested, so such a request keeps today's key and
+// validator.
 func overlayKey(ms []overlayMatch) string {
 	var b strings.Builder
 	for _, m := range ms {
@@ -70,27 +89,37 @@ func overlayKey(ms []overlayMatch) string {
 		if m.ref != nil {
 			id = m.ref.Identity
 		}
-		fmt.Fprintf(&b, "|o%s=%s", m.name, id)
+		for _, n := range m.names {
+			fmt.Fprintf(&b, "|o%s=%s", n, id)
+		}
 	}
 	return b.String()
 }
 
-// matchOverlays matches each named overlay to the scan ref.
+// matchOverlays matches each requested overlay family to the scan ref, once
+// however many of its names were requested. names is sorted, so the
+// families come in the order of their first requested name.
 func (p *Pipeline) matchOverlays(ctx context.Context, names []string, ref scan.Ref) ([]overlayMatch, error) {
-	out := make([]overlayMatch, 0, len(names))
+	var out []overlayMatch
+	at := map[string]int{} // family → index in out
 	for _, n := range names {
-		ov := p.overlays[n]
-		m, err := p.matchOverlay(ctx, n, ov, ref)
+		e := p.overlays[n]
+		if i, ok := at[e.family]; ok {
+			out[i].names = append(out[i].names, n)
+			continue
+		}
+		m, err := p.matchOverlay(ctx, e.family, e.ov, ref)
 		if err != nil {
 			return nil, err
 		}
-		out = append(out, overlayMatch{name: n, ov: ov, ref: m})
+		at[e.family] = len(out)
+		out = append(out, overlayMatch{names: []string{n}, ov: e.ov, ref: m})
 	}
 	return out, nil
 }
 
-// overlayDiscKey identifies one overlay match: the overlay, the site and the
-// scan's start time.
+// overlayDiscKey identifies one overlay match: the overlay family, the site
+// and the scan's start time.
 type overlayDiscKey struct {
 	name, site string
 	scanTime   time.Time
@@ -202,8 +231,9 @@ func overlaysDrawn(r Request, resp Response) bool {
 }
 
 // loadOverlays loads every matched overlay into opts and returns the
-// metadata's statuses, in name order; nil when none was requested. An
-// overlay that matched nothing is reported as not drawn.
+// metadata's statuses, in name order; nil when none was requested. Each
+// requested name of an overlay that matched nothing is reported as not
+// drawn.
 func loadOverlays(ctx context.Context, ms []overlayMatch, opts *scan.RenderOptions) ([]scan.OverlayStatus, error) {
 	if len(ms) == 0 {
 		return nil, nil
@@ -211,14 +241,17 @@ func loadOverlays(ctx context.Context, ms []overlayMatch, opts *scan.RenderOptio
 	out := make([]scan.OverlayStatus, 0, len(ms))
 	for _, m := range ms {
 		if m.ref == nil {
-			out = append(out, scan.OverlayStatus{Name: m.name})
+			for _, n := range m.names {
+				out = append(out, scan.OverlayStatus{Name: n})
+			}
 			continue
 		}
-		st, err := m.ov.Load(ctx, *m.ref, &opts.Overlays)
+		sts, err := m.ov.Load(ctx, *m.ref, m.names, &opts.Overlays)
 		if err != nil {
 			return nil, &overlayError{err: err}
 		}
-		out = append(out, st)
+		out = append(out, sts...)
 	}
+	slices.SortStableFunc(out, func(a, b scan.OverlayStatus) int { return strings.Compare(a.Name, b.Name) })
 	return out, nil
 }

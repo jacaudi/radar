@@ -81,12 +81,14 @@ docs/                   designs/ and the user guides.
 those maps.
 
 - **Overlay seam** — `pipeline.Overlay` (`Match`, `Load`, in
-  `internal/pipeline/overlay.go`), registered by name with
-  `pipeline.WithOverlays` in `build()`: what `overlay=` may name. Each overlay
-  owns one member of `scan.Overlays`, which the pipeline puts in
-  `RenderOptions.Overlays` and each renderer draws. `level3.StormTracks`
-  (`storm_tracks`, issue #49) is the first; a second is a new implementation,
-  a new member, a draw file per renderer and a map entry
+  `internal/pipeline/overlay.go`), registered with
+  `pipeline.WithOverlay(ov, names...)` in `build()`: the names are what
+  `overlay=` may name, matched and loaded once per request however many are
+  named. Each overlay owns one member of `scan.Overlays`, which the pipeline
+  puts in `RenderOptions.Overlays` and each renderer draws.
+  `level3.StormTracks` (`storm_tracks`, `storm_track_history`, issue #49) is
+  the first; a second is a new implementation, a new member, a draw file per
+  renderer and one registration
   (docs/designs/2026-12-12-storm-track-overlay-design.md §6).
 
 ## Commands

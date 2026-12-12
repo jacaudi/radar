@@ -92,13 +92,13 @@ func TestStormTracksLoadPlacesCellsOnTheMap(t *testing.T) {
 	k := "EWX_NST_2026_12_11_20_16_44"
 	b.put(k, fixture(t, "nst_ewx.nids"))
 	var dst scan.Overlays
-	st, err := s.StormTracks().Load(t.Context(), scan.Ref{Site: ewx, Identity: k, Locator: []string{k}}, &dst)
+	sts, err := s.StormTracks().Load(t.Context(), scan.Ref{Site: ewx, Identity: k, Locator: []string{k}}, []string{scan.OverlayStormTracks}, &dst)
 	if err != nil {
 		t.Fatal(err)
 	}
 	vt := time.Date(2026, 12, 11, 20, 16, 44, 0, time.UTC)
-	if want := scan.StormTracksStatus(vt, 6); st.Name != want.Name || !st.Drawn || *st.Cells != 6 || time.Time(*st.VolumeTime) != vt {
-		t.Errorf("status = %+v", st)
+	if len(sts) != 1 || sts[0].Name != scan.OverlayStormTracks || !sts[0].Drawn || *sts[0].Cells != 6 || time.Time(*sts[0].VolumeTime) != vt {
+		t.Errorf("statuses = %+v", sts)
 	}
 	if dst.StormTracks == nil || len(dst.StormTracks.Cells) != 6 || !dst.StormTracks.VolumeTime.Equal(vt) {
 		t.Fatalf("overlay = %+v", dst.StormTracks)
@@ -124,7 +124,7 @@ func TestStormTracksLoadPlacesCellsOnTheMap(t *testing.T) {
 func TestStormTracksLoadRejectsGarbage(t *testing.T) {
 	s, b := newTestSource()
 	b.put("TLX_NST_x", []byte("garbage"))
-	_, err := s.StormTracks().Load(t.Context(), scan.Ref{Site: tlx, Locator: []string{"TLX_NST_x"}}, &scan.Overlays{})
+	_, err := s.StormTracks().Load(t.Context(), scan.Ref{Site: tlx, Locator: []string{"TLX_NST_x"}}, []string{scan.OverlayStormTracks}, &scan.Overlays{})
 	wantCode(t, err, scan.DecodeFailed)
 }
 
@@ -134,11 +134,45 @@ func TestStormTracksLoadAVolumeWithNoCells(t *testing.T) {
 	k := "ATX_NST_2026_12_12_03_49_33"
 	b.put(k, fixture(t, "nst_atx_empty.nids"))
 	var dst scan.Overlays
-	st, err := s.StormTracks().Load(t.Context(), scan.Ref{Locator: []string{k}}, &dst)
+	sts, err := s.StormTracks().Load(t.Context(), scan.Ref{Locator: []string{k}}, []string{scan.OverlayStormTracks}, &dst)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !st.Drawn || *st.Cells != 0 || dst.StormTracks == nil || len(dst.StormTracks.Cells) != 0 {
-		t.Errorf("status %+v, overlay %+v", st, dst.StormTracks)
+	if len(sts) != 1 || !sts[0].Drawn || *sts[0].Cells != 0 || dst.StormTracks == nil || len(dst.StormTracks.Cells) != 0 {
+		t.Errorf("statuses %+v, overlay %+v", sts, dst.StormTracks)
+	}
+}
+
+// TestStormTracksLoadDrawsWhatWasNamed: storm_tracks draws the forecast,
+// storm_track_history the past track, both draw both; one status per name,
+// in the order named (owner, issue #49, 2026-12-12).
+func TestStormTracksLoadDrawsWhatWasNamed(t *testing.T) {
+	k := "EWX_NST_2026_12_11_20_16_44"
+	for _, c := range []struct {
+		names             []string
+		forecast, history bool
+	}{
+		{[]string{scan.OverlayStormTracks}, true, false},
+		{[]string{scan.OverlayStormTrackHistory}, false, true},
+		{[]string{scan.OverlayStormTrackHistory, scan.OverlayStormTracks}, true, true},
+	} {
+		s, b := newTestSource()
+		b.put(k, fixture(t, "nst_ewx.nids"))
+		var dst scan.Overlays
+		sts, err := s.StormTracks().Load(t.Context(), scan.Ref{Locator: []string{k}}, c.names, &dst)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if st := dst.StormTracks; st.Forecast != c.forecast || st.History != c.history {
+			t.Errorf("%v: forecast %v, history %v; want %v, %v", c.names, st.Forecast, st.History, c.forecast, c.history)
+		}
+		if len(sts) != len(c.names) {
+			t.Fatalf("%v: %d statuses", c.names, len(sts))
+		}
+		for i, st := range sts {
+			if st.Name != c.names[i] || !st.Drawn || *st.Cells != 6 {
+				t.Errorf("%v: status %d = %+v", c.names, i, st)
+			}
+		}
 	}
 }

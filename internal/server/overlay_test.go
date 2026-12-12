@@ -21,16 +21,20 @@ func (tracksOverlay) Match(_ context.Context, ref scan.Ref) (*scan.Ref, error) {
 	return &scan.Ref{Identity: "ATX_NST_" + at.Format("2006_01_02_15_04_05"), ScanTime: at}, nil
 }
 
-func (tracksOverlay) Load(_ context.Context, m scan.Ref, dst *scan.Overlays) (scan.OverlayStatus, error) {
+func (tracksOverlay) Load(_ context.Context, m scan.Ref, names []string, dst *scan.Overlays) ([]scan.OverlayStatus, error) {
 	dst.StormTracks = &scan.StormTracks{VolumeTime: m.ScanTime, Cells: make([]scan.StormCell, 3)}
-	return scan.StormTracksStatus(m.ScanTime, 3), nil
+	sts := make([]scan.OverlayStatus, len(names))
+	for i, n := range names {
+		sts[i] = scan.StormTracksStatus(n, m.ScanTime, 3)
+	}
+	return sts, nil
 }
 
 func withTracks(ec *envCfg) {
-	ec.pipelineOpts = append(ec.pipelineOpts, pipeline.WithOverlays(map[string]pipeline.Overlay{scan.OverlayStormTracks: tracksOverlay{}}))
+	ec.pipelineOpts = append(ec.pipelineOpts, pipeline.WithOverlay(tracksOverlay{}, scan.OverlayStormTracks, scan.OverlayStormTrackHistory))
 }
 
-const overlayDetail = "overlay must be a comma-separated list of [storm_tracks]"
+const overlayDetail = "overlay must be a comma-separated list of [storm_track_history storm_tracks]"
 
 // TestOverlayBadValuesAre400: an empty value, an empty item, an unknown name
 // or another case is a 400 unsupported listing the valid names (issue #49).
@@ -110,11 +114,30 @@ func TestOverlayInOpenAPI(t *testing.T) {
 	}
 	for _, p := range spec.Paths["/v1/scan/{site}"]["get"].Parameters {
 		if p.Name == "overlay" && p.In == "query" {
-			if !strings.Contains(p.Description, "storm_tracks") {
+			if !strings.Contains(p.Description, "storm_tracks") || !strings.Contains(p.Description, "storm_track_history") {
 				t.Errorf("description = %q", p.Description)
 			}
 			return
 		}
 	}
 	t.Error("OpenAPI has no query parameter overlay")
+}
+
+// TestOverlayHistoryAndBoth: storm_track_history is a name of its own, and
+// both names report a status each, in name order, whatever order they came in.
+func TestOverlayHistoryAndBoth(t *testing.T) {
+	e := newEnv(t, withTracks)
+	vt := scan.Timestamp(when.Add(-6 * time.Minute)).String()
+	status := func(name string) string {
+		return `{"name":"` + name + `","drawn":true,"volume_time":"` + vt + `","cells":3}`
+	}
+	for q, want := range map[string]string{
+		"overlay=storm_track_history":              `"overlays":[` + status("storm_track_history") + `]`,
+		"overlay=storm_tracks,storm_track_history": `"overlays":[` + status("storm_track_history") + "," + status("storm_tracks") + `]`,
+	} {
+		rec := e.get(t, "/v1/scan/ATX?"+q)
+		if h := rec.Header().Get("X-Radar-Metadata"); rec.Code != http.StatusOK || !strings.Contains(h, want) {
+			t.Errorf("%s: status %d, X-Radar-Metadata %s; want it to hold %s", q, rec.Code, h, want)
+		}
+	}
 }

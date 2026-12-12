@@ -288,3 +288,11 @@ func TestWithOverlays_SortsAndDropsRepeats(t *testing.T) {
 		t.Errorf("q[overlay] = %q, want %q", got, want)
 	}
 }
+
+func TestWithOverlays_StormTrackHistory(t *testing.T) {
+	q := url.Values{}
+	WithOverlays(OverlayStormTracks, OverlayStormTrackHistory).applyPNG(q)
+	if got, want := q.Get("overlay"), "storm_track_history,storm_tracks"; got != want {
+		t.Errorf("q[overlay] = %q, want %q", got, want)
+	}
+}

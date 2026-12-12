@@ -238,11 +238,18 @@ func WithTilt(n int) SharedOption {
 // internal packages.
 type Overlay string
 
-// OverlayStormTracks draws the radar's storm-cell tracks (Level III NST):
-// each cell's past track, current position and forecast positions at 15, 30,
-// 45 and 60 minutes, with its storm ID on the PNG, or as Point and LineString
-// features with "layer":"storm_tracks" after the isobands in GeoJSON.
-const OverlayStormTracks Overlay = "storm_tracks"
+// The storm-cell tracks of the radar's Level III NST. Both draw each cell's
+// current position (with its storm ID on the PNG); on the PNG the forecast is
+// a solid line with a dot at each position and the past track a dashed line
+// with a cross at each. In GeoJSON they are Point and LineString features
+// with "layer":"storm_tracks" after the isobands.
+const (
+	// OverlayStormTracks adds the forecast track: positions at 15, 30, 45
+	// and 60 minutes, as many as the radar forecast.
+	OverlayStormTracks Overlay = "storm_tracks"
+	// OverlayStormTrackHistory adds the past track: up to ten past positions.
+	OverlayStormTrackHistory Overlay = "storm_track_history"
+)
 
 // WithOverlays asks the service to draw overlays over the scan. Unset draws
 // none. The tracks drawn are the newest whose volume started at or before the

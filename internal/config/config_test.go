@@ -122,6 +122,7 @@ func TestFromValuesMatchesPythonConfig(t *testing.T) {
 		{name: "discovery_ttl_negative", env: []string{"DISCOVERY_TTL_SECONDS", "-1"}, wantErr: "DISCOVERY_TTL_SECONDS"},
 		{name: "blank_bucket_l2", env: []string{"S3_BUCKET_L2", ""}, wantErr: "S3_BUCKET_L2"},
 		{name: "blank_bucket_l3_spaces", env: []string{"S3_BUCKET_L3", "   "}, wantErr: "S3_BUCKET_L3"},
+		{name: "blank_bucket_mrms", env: []string{"S3_BUCKET_MRMS", ""}, wantErr: "S3_BUCKET_MRMS"},
 		{name: "blank_region", env: []string{"AWS_REGION", ""}, wantErr: "AWS_REGION"},
 		{name: "blank_log_level", env: []string{"LOG_LEVEL", ""}, wantErr: "LOG_LEVEL"},
 		{name: "blank_port", env: []string{"PORT", ""}, wantErr: "PORT"},
@@ -280,6 +281,9 @@ func TestComputedDefaults(t *testing.T) {
 			}
 			if cfg.S3BucketL2Archive != "unidata-nexrad-level2" {
 				t.Errorf("S3BucketL2Archive = %q, want %q", cfg.S3BucketL2Archive, "unidata-nexrad-level2")
+			}
+			if cfg.S3BucketMRMS != "noaa-mrms-pds" {
+				t.Errorf("S3BucketMRMS = %q, want %q", cfg.S3BucketMRMS, "noaa-mrms-pds")
 			}
 		})
 	}

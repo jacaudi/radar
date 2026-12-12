@@ -200,12 +200,13 @@ func (s *Source) NewestIn(ctx context.Context, site sites.Site, product string, 
 	if err != nil {
 		return nil, err
 	}
-	return s.newestIn(ctx, site, product, from, to)
+	return s.newestIn(ctx, site, k, requested, from, to)
 }
 
-// newestIn is NewestIn for any product code, the storm-track overlay's NST
-// included, which the source does not serve as a scan.
-func (s *Source) newestIn(ctx context.Context, site sites.Site, product string, from, to time.Time) (*scan.Ref, error) {
+// newestIn is NewestIn for the product key k, asked for as requested, for any
+// key: the storm-track overlay's NST included, which the source does not
+// serve as a scan.
+func (s *Source) newestIn(ctx context.Context, site sites.Site, k, requested string, from, to time.Time) (*scan.Ref, error) {
 	if from.After(to) {
 		return nil, nil //nolint:nilnil // nil means no product in the window
 	}

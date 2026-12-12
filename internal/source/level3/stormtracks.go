@@ -34,7 +34,7 @@ func (s *Source) StormTracks() StormTracks { return StormTracks{s: s} }
 // or nil when there is none. A Level II ref's ScanTime is its volume start,
 // a Level III ref's the cut's time; the rule is the same for both.
 func (t StormTracks) Match(ctx context.Context, ref scan.Ref) (*scan.Ref, error) {
-	return t.s.newestIn(ctx, ref.Site, productNST, ref.ScanTime.Add(-stormTrackWindow), ref.ScanTime)
+	return t.s.newestIn(ctx, ref.Site, productNST, productNST, ref.ScanTime.Add(-stormTrackWindow), ref.ScanTime)
 }
 
 // Load downloads and decodes the NST m, sets dst.StormTracks with every

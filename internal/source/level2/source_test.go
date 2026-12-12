@@ -446,3 +446,29 @@ func TestDecodeCanceled(t *testing.T) {
 		t.Errorf("err = %v, want context.Canceled", err)
 	}
 }
+
+// A ref with a tilt decodes that tilt (issue #47): tilt 3 of the VCP 35
+// fixture is its 1.32° surveillance cut, and the scan says which tilt it is.
+func TestDecodeServesTheRefsTilt(t *testing.T) {
+	raw, err := os.ReadFile(filepath.Join(fixturesDir, "KATX_test.ar2v.gz"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ref := testRef()
+	ref.Tilt = 3
+	got, err := newSource(&fakeBucket{fakeLister: newRing().finish(false)}).Decode(t.Context(), raw, ref)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Tilt != 3 || math.Abs(got.ElevationDeg-1.318359375) > 1e-9 || got.NRays() != 720 {
+		t.Errorf("tilt %d at %v° with %d rays, want tilt 3 at 1.318359375° with 720", got.Tilt, got.ElevationDeg, got.NRays())
+	}
+}
+
+// Without a tilt the lowest is served and reported as tilt 1.
+func TestDecodeWithoutTiltIsTiltOne(t *testing.T) {
+	got, _ := decodeFixture(t, "KATX_test.ar2v.gz")
+	if got.Tilt != 1 {
+		t.Errorf("Tilt = %d, want 1", got.Tilt)
+	}
+}

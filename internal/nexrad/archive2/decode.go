@@ -51,7 +51,7 @@ func decodeWith(ctx context.Context, raw []byte, l limits) (*Volume, error) {
 
 // decodeBudget decodes raw, charging every inflated byte and decoded gate to b.
 func decodeBudget(ctx context.Context, raw []byte, b *budget) (*Volume, error) {
-	return loadVolume(ctx, raw, b, decodeOptions{}, false)
+	return loadVolume(ctx, raw, b, decodeOptions{}, 0)
 }
 
 // decodeOptions are test hooks; the zero value is what production uses.
@@ -61,10 +61,10 @@ type decodeOptions struct {
 	onRecord func()
 }
 
-// loadVolume unpacks raw's records and assembles them. With early set it
-// stops once the last cut at the VCP's lowest elevation is complete, so the
-// volume then holds only the sweeps read.
-func loadVolume(ctx context.Context, raw []byte, b *budget, opts decodeOptions, early bool) (*Volume, error) {
+// loadVolume unpacks raw's records and assembles them. With stopTilt set (1
+// is the lowest) it stops once the last cut at that tilt of the VCP is
+// complete, so the volume then holds only the sweeps read; 0 reads them all.
+func loadVolume(ctx context.Context, raw []byte, b *budget, opts decodeOptions, stopTilt int) (*Volume, error) {
 	data, err := inflate(raw, b)
 	if err != nil {
 		return nil, err
@@ -76,15 +76,20 @@ func loadVolume(ctx context.Context, raw []byte, b *budget, opts decodeOptions, 
 	var (
 		radials []radial
 		pattern *vcp
-		last    int // elevation number of the last lowest-tilt cut; 0 until Message 5 is read
+		last    int // elevation number of the last cut at stopTilt; 0 until Message 5 is read
 	)
 	err = unpack(ctx, recs, b, opts, func(r records) bool {
 		radials = append(radials, r.radials...)
 		if pattern == nil && r.vcp != nil {
 			pattern = r.vcp
-			last = lastLowestCut(pattern.angles)
+			last = lastCutOfTilt(pattern.angles, stopTilt)
 		}
-		return early && last > 0 && slices.ContainsFunc(r.radials, func(x radial) bool { return x.elevationNumber > last })
+		// A tilt the VCP does not have: the first radials are enough to
+		// assemble the volume that says so.
+		if stopTilt > 0 && pattern != nil && last == 0 && len(radials) > 0 {
+			return true
+		}
+		return last > 0 && slices.ContainsFunc(r.radials, func(x radial) bool { return x.elevationNumber > last })
 	})
 	if err != nil {
 		return nil, err

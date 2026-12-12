@@ -84,6 +84,11 @@ func scanLines(d *scan.DecodedScan, serviceVersion string) []string {
 	site := d.Site.Code
 	when := d.ScanTime.UTC().Format("2006-01-02 15:04 UTC")
 	elevation := fmt.Sprintf("%.1f°", d.ElevationDeg)
+	// The served tilt beside its angle (issue #47); a scan that does not
+	// know its tilt (0) claims none.
+	if d.Tilt > 0 {
+		elevation += fmt.Sprintf(" (tilt %d)", d.Tilt)
+	}
 	// "v" belongs before a version number only: not before "development", and
 	// not before a git tag that already carries its own.
 	version := serviceVersion

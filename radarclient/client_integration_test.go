@@ -236,3 +236,41 @@ func TestIntegration_PNGGeoJSONEncodingsAndAnErrorPath(t *testing.T) {
 		}
 	})
 }
+
+// TestIntegration_Tilt asks the real service for an upper tilt of real data
+// (issue #47): Level II tilt 2 is a higher angle than tilt 1 and says so in
+// the envelope, and Level III tilt 3 is served as N1B.
+func TestIntegration_Tilt(t *testing.T) {
+	c := newClient(t)
+	ctx := t.Context()
+	site := siteFor(t)
+
+	low, err := c.PNG(ctx, site, radarclient.WithSource(radarclient.SourceL2))
+	if err != nil {
+		t.Fatalf("PNG tilt 1: %v", err)
+	}
+	high, err := c.PNG(ctx, site, radarclient.WithSource(radarclient.SourceL2), radarclient.WithTilt(2))
+	if err != nil {
+		t.Fatalf("PNG tilt 2: %v", err)
+	}
+	if low.Metadata.Tilt != 1 || high.Metadata.Tilt != 2 || high.Metadata.ElevationDeg <= low.Metadata.ElevationDeg {
+		t.Errorf("tilt 1 = %d at %v°, tilt 2 = %d at %v°; want 1 and 2, the second higher",
+			low.Metadata.Tilt, low.Metadata.ElevationDeg, high.Metadata.Tilt, high.Metadata.ElevationDeg)
+	}
+
+	l3, err := c.GeoJSON(ctx, site, radarclient.WithSource(radarclient.SourceL3), radarclient.WithTilt(3))
+	if errors.Is(err, radarclient.ErrNoRecentScan) {
+		t.Skipf("no recent Level III N1B for %s", site)
+	}
+	if err != nil {
+		t.Fatalf("GeoJSON l3 tilt 3: %v", err)
+	}
+	if l3.Metadata.Tilt != 3 || l3.Metadata.Product != "N1B" || l3.Metadata.ElevationDeg <= 0.5 {
+		t.Errorf("l3 tilt 3 = tilt %d product %q at %v°, want tilt 3 N1B above 0.5°",
+			l3.Metadata.Tilt, l3.Metadata.Product, l3.Metadata.ElevationDeg)
+	}
+	_, err = c.PNG(ctx, site, radarclient.WithSource(radarclient.SourceL3), radarclient.WithTilt(7))
+	if !errors.Is(err, radarclient.ErrUnsupported) {
+		t.Errorf("l3 tilt 7: err = %v, want ErrUnsupported", err)
+	}
+}

@@ -29,6 +29,7 @@ func TestMetadataDecoder_MatchesTheCommittedFixture(t *testing.T) {
 		Format:           "geojson",
 		ScanTime:         time.Date(2026, 9, 22, 17, 4, 31, 0, time.UTC),
 		ElevationDeg:     0.5,
+		Tilt:             1,
 		VCP:              212,
 		DataAgeSeconds:   143.25,
 		Complete:         true,

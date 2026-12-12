@@ -186,7 +186,7 @@ func (f *fakeFetcher) Decode(_ context.Context, _ []byte, ref scan.Ref) (*scan.D
 	const gates = 3
 	d := &scan.DecodedScan{
 		Site: ref.Site, Source: f.source, Product: ref.Product, RequestedProduct: ref.RequestedProduct,
-		ScanTime: ref.ScanTime, UploadedAt: ref.UploadedAt, ElevationDeg: 0.48, VCP: 35, Complete: ref.Complete,
+		ScanTime: ref.ScanTime, UploadedAt: ref.UploadedAt, ElevationDeg: 0.48, Tilt: max(ref.Tilt, 1), VCP: 35, Complete: ref.Complete,
 		RadarLat: ref.Site.Lat, RadarLon: ref.Site.Lon,
 		FirstGateM: 50000, GateSpacingM: 100000, NGates: gates,
 		REF: make([]float32, rays*gates),
@@ -356,18 +356,33 @@ func newPartsQ(t *testing.T, workers, depth int, mods ...func(*config.Config)) *
 		t.Fatal(err)
 	}
 	l2 := newFetcher("l2", testProduct)
-	l3 := newFetcher("l3", "N0B", "N0Q")
+	l3 := newFetcher("l3", append([]string{"N0Q"}, l3Tilts...)...)
 	png, gj := newPNG(), newGeoJSON()
 	clock := &fakeClock{t: when.Add(10 * time.Second)}
 	hooked := &hookLog{}
 	p := New(t.Context(), cfg, testVersion,
 		map[string]Source{
 			"l2": {Products: []string{testProduct}, DefaultProduct: testProduct, Fetcher: l2},
-			"l3": {Products: []string{"N0B", "N0Q"}, DefaultProduct: "N0B", Fetcher: l3},
+			"l3": {Products: []string{"N0B", "N0Q"}, DefaultProduct: "N0B", Fetcher: l3, Tilts: l3TiltsOf},
 		},
 		map[string]Renderer{"png": png, "geojson": gj},
 		c, q, m, WithClock(clock.Now), WithFallbackHook(hooked.add))
 	return &parts{p: p, l2: l2, l3: l3, gj: gj, png: png, cache: c, queue: q, clock: clock, metrics: h, cfg: cfg, hooked: hooked}
+}
+
+// l3Tilts are the fake Level III source's reflectivity tilt keys, as the real
+// catalogue lists them.
+var l3Tilts = []string{"N0B", "NAB", "N1B", "NBB", "N2B", "N3B"}
+
+// l3TiltsOf is the fake Level III source's tilt catalogue.
+func l3TiltsOf(product string) []string {
+	switch product {
+	case "N0B":
+		return l3Tilts
+	case "N0Q":
+		return []string{"N0Q"}
+	}
+	return nil
 }
 
 func req(mods ...func(*Request)) Request {

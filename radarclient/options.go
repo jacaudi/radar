@@ -82,8 +82,8 @@ type GeoJSONOption interface{ applyGeoJSON(q url.Values) }
 // field is unexported, so a consumer still cannot build an option of its own.
 
 // SharedOption is an option valid for both formats: it satisfies PNGOption
-// and GeoJSONOption. WithSource, WithProduct, WithEncoding, WithRequire and
-// WithAt return it. The zero value is a no-op.
+// and GeoJSONOption. WithSource, WithProduct, WithEncoding, WithRequire,
+// WithAt and WithTilt return it. The zero value is a no-op.
 type SharedOption struct{ setShared func(url.Values) }
 
 func (o SharedOption) applyPNG(q url.Values)     { applyOption(o.setShared, q) }
@@ -176,6 +176,32 @@ func WithAt(t time.Time) SharedOption {
 			return
 		}
 		q.Set("at", t.UTC().Format(time.RFC3339))
+	}}
+}
+
+// WithTilt asks for the n-th tilt of the scan instead of the lowest: 1 is the
+// lowest elevation angle, 2 the next, and so on, counting distinct angles, so
+// a repeated or split cut is one tilt. Level III reflectivity has tilts 1 to
+// 6 (N0B, NAB, N1B, NBB, N2B, N3B); a Level II volume has its VCP's. The
+// served tilt and its angle come back as Metadata.Tilt and
+// Metadata.ElevationDeg.
+//
+// The client does not check n: the service answers 400 unsupported for a
+// tilt below 1 or past a Level III product's tilts, which surfaces as
+// ErrUnsupported, and 404 for a tilt the scan does not have, which surfaces
+// as ErrNoRecentScan. When the newest Level II volume has not reached the
+// tilt yet, the service serves the newest volume that has.
+//
+// A service older than this release ignores the parameter and serves the
+// lowest tilt; Metadata.Tilt is then 0.
+//
+// Zero is a no-op, as with WithRequire: tilt= is never sent.
+func WithTilt(n int) SharedOption {
+	return SharedOption{setShared: func(q url.Values) {
+		if n == 0 {
+			return
+		}
+		q.Set("tilt", strconv.Itoa(n))
 	}}
 }
 

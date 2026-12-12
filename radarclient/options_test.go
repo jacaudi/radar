@@ -160,6 +160,34 @@ func TestWithRequire_EmptyIsANoOp(t *testing.T) {
 	}
 }
 
+// WithTilt is shared: both formats send tilt=n (issue #47).
+func TestWithTilt_WritesTheQuery(t *testing.T) {
+	for side, apply := range map[string]func(url.Values){
+		"png":     func(q url.Values) { WithTilt(3).applyPNG(q) },
+		"geojson": func(q url.Values) { WithTilt(3).applyGeoJSON(q) },
+	} {
+		q := url.Values{}
+		apply(q)
+		if got := q.Get("tilt"); got != "3" || len(q) != 1 {
+			t.Errorf("%s: query = %v, want exactly tilt=3", side, q)
+		}
+	}
+}
+
+// Zero is unset, as with WithRequire: tilt= is never sent. A negative tilt
+// is sent, so the service refuses it loudly as ErrUnsupported.
+func TestWithTilt_ZeroIsANoOpNegativeIsSent(t *testing.T) {
+	q := url.Values{}
+	WithTilt(0).applyPNG(q)
+	if _, ok := q["tilt"]; ok {
+		t.Errorf("query = %v, want no tilt key", q)
+	}
+	WithTilt(-1).applyGeoJSON(q)
+	if got := q.Get("tilt"); got != "-1" {
+		t.Errorf("q[tilt] = %q, want -1", got)
+	}
+}
+
 func TestWithAtSetsUTCSeconds(t *testing.T) {
 	// An offset time is converted to UTC and its sub-second part dropped.
 	at := time.Date(2026, 11, 30, 8, 20, 0, 700_000_000, time.FixedZone("PST", -8*3600))

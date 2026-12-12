@@ -57,7 +57,53 @@ func (*Source) Products() []string { return []string{productN0B, productN0Q} }
 // DefaultProduct is the product served when a request names none.
 func (*Source) DefaultProduct() string { return productN0B }
 
+// tiltCatalogue lists, per product, the keys of its tilts in order: tilt 1,
+// the lowest, first (issue #47). Reflectivity's six tilts are one product
+// code (153); in the VCPs in use on 2026-12-12 (12, 34, 35, 212, 215) they
+// read 0.5°, 0.9°, 1.3°, 1.8°, 2.4° and 3.1°. A tilt here is the product's
+// slot: VCPs 31 and 32 (not in use that day) make no NAB or NBB and put
+// N1B-N3B at other angles, which elevation_deg then reports. A product
+// without a row has one tilt, itself. A new product is a new row, not new
+// logic.
+func tiltCatalogue() map[string][]string {
+	return map[string][]string{
+		productN0B: {productN0B, "NAB", "N1B", "NBB", "N2B", "N3B"},
+	}
+}
+
+// Tilts returns the keys of product's tilts, tilt 1 first, or nil when the
+// source does not serve product. The pipeline lists and serves the key of the
+// requested tilt as a product of its own.
+func (s *Source) Tilts(product string) []string {
+	if keys, ok := tiltCatalogue()[product]; ok {
+		return keys
+	}
+	if slices.Contains(s.Products(), product) {
+		return []string{product}
+	}
+	return nil
+}
+
+// tiltOf is the tilt of product key: its 1-based slot in its catalogue row,
+// so the label follows what was served, however the request reached it. A
+// product without a row is tilt 1.
+func tiltOf(key string) int {
+	for _, keys := range tiltCatalogue() {
+		if i := slices.Index(keys, key); i >= 0 {
+			return i + 1
+		}
+	}
+	return 1
+}
+
+// checkProduct accepts a product the source serves and the key of any of its
+// tilts.
 func checkProduct(product string) error {
+	for _, keys := range tiltCatalogue() {
+		if slices.Contains(keys, product) {
+			return nil
+		}
+	}
 	if product != productN0B && product != productN0Q {
 		return &scan.Error{Code: scan.Unsupported, Detail: fmt.Sprintf(productsErrFmt, product)}
 	}
@@ -198,6 +244,7 @@ func (*Source) Decode(ctx context.Context, raw []byte, ref scan.Ref) (*scan.Deco
 		ScanTime:         p.ScanTime.UTC(),
 		UploadedAt:       ref.UploadedAt,
 		ElevationDeg:     p.Elevation,
+		Tilt:             tiltOf(ref.Product),
 		VCP:              p.VCP,
 		Complete:         ref.Complete,
 		RadarLat:         p.Lat,

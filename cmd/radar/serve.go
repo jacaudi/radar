@@ -217,7 +217,7 @@ func build(ctx context.Context, cfg config.Config, logger *slog.Logger) (servePa
 	l3 := level3.New(clientL3)
 	sources := map[string]pipeline.Source{
 		scan.SourceL2: {Products: l2.Products(), DefaultProduct: l2.DefaultProduct(), Fetcher: l2},
-		scan.SourceL3: {Products: l3.Products(), DefaultProduct: l3.DefaultProduct(), Fetcher: l3},
+		scan.SourceL3: {Products: l3.Products(), DefaultProduct: l3.DefaultProduct(), Fetcher: l3, Tilts: l3.Tilts},
 	}
 	renderers := map[string]pipeline.Renderer{pngRenderer.Name(): pngRenderer, geoRenderer.Name(): geoRenderer}
 	pl := pipeline.New(ctx, cfg, version, sources, renderers, payloads, renderQueue, inst,

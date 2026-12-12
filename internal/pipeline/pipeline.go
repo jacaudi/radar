@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"maps"
 	"slices"
@@ -40,6 +41,9 @@ type Request struct {
 	// At is the time to serve the scan at, UTC, whole seconds; nil serves the
 	// newest (at= design §4.1).
 	At *time.Time
+	// Tilt is the tilt to serve, 1 the lowest distinct angle; 0 is unset,
+	// which serves tilt 1 (issue #47).
+	Tilt int
 	// Fresh, when set, is asked whether the caller already holds the payload
 	// about to be served, given its validator, before that payload is looked
 	// up or rendered. A true answer ends the request with a NotModified
@@ -115,12 +119,15 @@ type Pipeline struct {
 	discSlots chan struct{}      // one token per running on-demand discovery
 	atSlots   chan struct{}      // one token per at listing holding a discovery slot
 
-	mu       sync.Mutex // guards disc, pollMemo, pub, fullSnap and steps
+	mu       sync.Mutex // guards disc, pollMemo, pub, fullSnap, steps and notScanned
 	disc     map[discKey]discovered
 	pollMemo map[discKey]discovered // the poller's private stale-fallback memo, never the shared cache
 	pub      map[pubKey]published
 	fullSnap map[discKey]scan.Ref // the newest full-circle snapshot rendered per target, design §4.3
 	steps    map[discKey]stepBack // the last History listing per target, design §4.4
+	// notScanned holds, per volume snapshot and tilt, the error of a decode
+	// that had not reached the tilt yet (issue #47).
+	notScanned map[string]error
 
 	pollTimeout time.Duration // bounds one poller discovery
 }
@@ -135,6 +142,7 @@ func New(ctx context.Context, cfg config.Config, version string, sources map[str
 		cache: c, queue: q, m: m, now: time.Now, flights: newFlights(),
 		discSlots: make(chan struct{}, maxConcurrentDiscoveries), atSlots: make(chan struct{}, maxConcurrentAtListings),
 		disc: make(map[discKey]discovered), pollMemo: make(map[discKey]discovered), pollTimeout: discoveryTimeout, pub: make(map[pubKey]published), fullSnap: make(map[discKey]scan.Ref), steps: make(map[discKey]stepBack),
+		notScanned: make(map[string]error),
 	}
 	for _, o := range opts {
 		o(p)
@@ -170,6 +178,11 @@ func (p *Pipeline) Serve(ctx context.Context, r Request) (Response, error) {
 	if !slices.Contains(src.Products, product) {
 		return Response{}, &scan.Error{Code: scan.Unsupported, Detail: fmt.Sprintf("product %q is not served by source %q", product, srcName)}
 	}
+	// The tilt is resolved before anything is keyed on it: tilt 1 is the
+	// request without one, and a catalogued tilt is served as its own key.
+	if r.Tilt, product, err = resolveTilt(src, srcName, product, r.Tilt); err != nil {
+		return Response{}, err
+	}
 	opts := applyView(site, r.Opts)
 	floor := p.cfg.GeoJSONMinDBZ
 	if r.MinDBZ != nil {
@@ -179,7 +192,7 @@ func (p *Pipeline) Serve(ctx context.Context, r Request) (Response, error) {
 		return p.serveAt(ctx, r, srcName, src, rend, site, product, format, opts, floor)
 	}
 
-	ref, err := p.newestRef(ctx, srcName, src, site, product, format, opts, r.MinDBZ)
+	ref, err := p.newestRef(ctx, srcName, src, site, product, format, opts, r.MinDBZ, r.Tilt)
 	if err != nil {
 		return Response{}, err
 	}
@@ -187,25 +200,120 @@ func (p *Pipeline) Serve(ctx context.Context, r Request) (Response, error) {
 		return Response{}, &scan.Error{Code: scan.NoRecentScan, Detail: fmt.Sprintf("no recent %s scan for %s", srcName, site.Code)}
 	}
 	if r.Require == "" {
-		return p.serveRef(ctx, r, src, rend, *ref, opts, floor, format)
+		return p.serveNewest(ctx, r, srcName, src, rend, site, product, *ref, opts, floor, format, window{})
 	}
 	return p.serveRequire(ctx, r, srcName, src, rend, site, product, *ref, opts, floor, format, window{})
 }
 
 // newestRef is the newest scan of the target as the service knows it: the
-// published scan when the request is one the poller renders, else discovery.
-// It is nil when the radar has nothing recent.
-func (p *Pipeline) newestRef(ctx context.Context, srcName string, src Source, site sites.Site, product, format string, opts scan.RenderOptions, minDBZ *float64) (*scan.Ref, error) {
-	if ref := p.publishedRef(srcName, src, site, product, format, opts, minDBZ); ref != nil {
-		return ref, nil
+// published scan when the request is one the poller renders (which renders
+// no tilt), else discovery. It is nil when the radar has nothing recent.
+func (p *Pipeline) newestRef(ctx context.Context, srcName string, src Source, site sites.Site, product, format string, opts scan.RenderOptions, minDBZ *float64, tilt int) (*scan.Ref, error) {
+	if tilt == 0 {
+		if ref := p.publishedRef(srcName, src, site, product, format, opts, minDBZ); ref != nil {
+			return ref, nil
+		}
 	}
 	return p.discover(ctx, srcName, src, site, product)
 }
 
-// serveRef serves one ref under the request's own options and floor: the
+// resolveTilt validates a request's tilt for product and resolves it to the
+// tilt to key on, 0 for tilt 1 (the request without one), and the product to
+// list: a source with a tilt catalogue lists the key of the tilt, any other
+// finds the tilt in the decoded volume (issue #47).
+func resolveTilt(src Source, srcName, product string, tilt int) (int, string, error) {
+	switch {
+	case tilt < 0:
+		return 0, "", &scan.Error{Code: scan.Unsupported, Detail: "tilt must be a whole number of 1 or more"}
+	case tilt <= 1:
+		return 0, product, nil
+	case src.Tilts == nil:
+		return tilt, product, nil
+	}
+	keys := src.Tilts(product)
+	if tilt > len(keys) {
+		return 0, "", &scan.Error{Code: scan.Unsupported, Detail: fmt.Sprintf("tilt must be 1 to %d for %s product %s (%s)", len(keys), srcName, product, strings.Join(keys, " "))}
+	}
+	return tilt, keys[tilt-1], nil
+}
+
+// serveNewest serves the newest ref with no require. When ref is a volume
+// still being written that has not reached the requested tilt, it serves the
+// newest complete volume before it inside w instead, and the not-scanned 404
+// stands when there is none (issue #47).
+func (p *Pipeline) serveNewest(ctx context.Context, r Request, srcName string, src Source, rend Renderer, site sites.Site, product string, ref scan.Ref, opts scan.RenderOptions, floor float64, format string, w window) (Response, error) {
+	resp, err := p.serveRef(ctx, r, src, rend, ref, opts, floor, format)
+	if err == nil || !tiltNotReached(ref, err) {
+		return resp, err
+	}
+	cand, serr := p.stepBackRef(ctx, srcName, src, site, product, ref, w)
+	if serr != nil {
+		return Response{}, serr
+	}
+	if cand == nil {
+		return Response{}, err
+	}
+	return p.serveRef(ctx, r, src, rend, *cand, opts, floor, format)
+}
+
+// tiltNotReached reports whether err says ref, a volume still being written,
+// has not scanned the requested tilt yet.
+func tiltNotReached(ref scan.Ref, err error) bool {
+	return !ref.Complete && errors.Is(err, scan.ErrTiltNotScanned)
+}
+
+// maxUnscanned bounds the not-scanned memo. A snapshot ages out of use within
+// a volume (about 5 minutes), so the memo is simply emptied when full.
+const maxUnscanned = 256
+
+// unscannedKey names one snapshot of a volume at one tilt: whether it holds
+// the tilt depends on nothing else.
+func unscannedKey(ref scan.Ref) string {
+	return strings.Join([]string{ref.Source, ref.Site.Code, ref.Product, ref.Identity, locatorTag(ref), fmt.Sprintf("t%d", ref.Tilt)}, "|")
+}
+
+// unscanned is the remembered not-scanned error of ref's snapshot at its
+// tilt, or nil. Remembering it spares every later request for that snapshot
+// a download and a decode in a queue slot; a new chunk is a new snapshot,
+// tried again (issue #47).
+func (p *Pipeline) unscanned(ref scan.Ref) error {
+	if ref.Tilt == 0 || ref.Complete {
+		return nil
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.notScanned[unscannedKey(ref)]
+}
+
+// markUnscanned remembers that ref's snapshot has not reached its tilt.
+func (p *Pipeline) markUnscanned(ref scan.Ref, err error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if len(p.notScanned) >= maxUnscanned {
+		clear(p.notScanned)
+	}
+	p.notScanned[unscannedKey(ref)] = err
+}
+
+// serveRef serves one ref at the request's tilt under its own options and
+// floor: the
 // caller's Fresh, then the cache lookup, then a render flight on a miss. The
 // no-require path and every rung of the require ladder share it.
 func (p *Pipeline) serveRef(ctx context.Context, r Request, src Source, rend Renderer, ref scan.Ref, opts scan.RenderOptions, floor float64, format string) (Response, error) {
+	ref.Tilt = r.Tilt
+	if err := p.unscanned(ref); err != nil {
+		return Response{}, err
+	}
+	resp, err := p.serveTiltRef(ctx, r, src, rend, ref, opts, floor, format)
+	if err != nil && tiltNotReached(ref, err) {
+		p.markUnscanned(ref, err)
+	}
+	return resp, err
+}
+
+// serveTiltRef is serveRef once the tilt is set and the snapshot is not known
+// to lack it.
+func (p *Pipeline) serveTiltRef(ctx context.Context, r Request, src Source, rend Renderer, ref scan.Ref, opts scan.RenderOptions, floor float64, format string) (Response, error) {
 	key := cacheKey(ref, format, opts, floor)
 	v := p.validator(key, r.Require)
 	e, hit := p.cache.Get(key)
@@ -340,8 +448,8 @@ func (p *Pipeline) renderWork(ctx context.Context, src Source, rend Renderer, re
 	e := cache.Entry{Payload: payload, Metadata: md, MediaType: rend.MediaType(), Spans360: d.Spans360()}
 	p.cache.Set(key, e)
 	// An archive ref is a past volume; rung 2 remembers only the live feed
-	// (design §4.5).
-	if e.Spans360 && !ref.Archive {
+	// (design §4.5), and only the lowest tilt, whose snapshots it keys.
+	if e.Spans360 && !ref.Archive && ref.Tilt == 0 {
 		p.recordFull(ref)
 	}
 	return e, nil
@@ -462,7 +570,9 @@ func applyView(site sites.Site, opts scan.RenderOptions) scan.RenderOptions {
 // cacheKey is the identity of one rendered payload: the fields of the Python
 // _cache_key, in its order. The encoding is absent on purpose (raw and base64
 // share a payload); the requested product, the locator length (a growing
-// Level II volume is a different payload) and the floor are present.
+// Level II volume is a different payload) and the floor are present. A tilt
+// adds a last field, so a request without one keeps the key it had before
+// tilts (issue #47).
 func cacheKey(ref scan.Ref, format string, opts scan.RenderOptions, minDBZ float64) string {
 	coord := func(v *float64) string {
 		if v == nil {
@@ -470,7 +580,7 @@ func cacheKey(ref scan.Ref, format string, opts scan.RenderOptions, minDBZ float
 		}
 		return fmt.Sprintf("%.3f", *v)
 	}
-	return strings.Join([]string{
+	fields := []string{
 		ref.Source,
 		ref.Site.Code,
 		ref.Product,
@@ -482,7 +592,11 @@ func cacheKey(ref scan.Ref, format string, opts scan.RenderOptions, minDBZ float
 		fmt.Sprintf("r%.1f", opts.RangeKM),
 		fmt.Sprintf("c%s,%s", coord(opts.CenterLat), coord(opts.CenterLon)),
 		fmt.Sprintf("m%.1f", minDBZ),
-	}, "|")
+	}
+	if ref.Tilt > 0 {
+		fields = append(fields, fmt.Sprintf("t%d", ref.Tilt))
+	}
+	return strings.Join(fields, "|")
 }
 
 // locatorTag is the cache-key field for the locator: n<len> for a chunks or

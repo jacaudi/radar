@@ -37,6 +37,10 @@ type Ref struct {
 	// Superseded: the listing this ref came from held a later volume of the
 	// site. Only NewestIn sets it (issue #51).
 	Superseded bool
+	// Tilt is the tilt the request selected, 1 the lowest; 0 is the lowest
+	// as served without a tilt. The pipeline sets it; Decode reads it
+	// (issue #47).
+	Tilt int
 }
 
 // DecodedScan is one sweep plus the metadata the response envelope needs.
@@ -54,6 +58,7 @@ type DecodedScan struct {
 	ScanTime         time.Time
 	UploadedAt       time.Time
 	ElevationDeg     float64
+	Tilt             int // the served sweep's 1-based index among the scan pattern's distinct angles
 	VCP              int
 	Complete         bool
 	RadarLat         float64

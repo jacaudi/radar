@@ -64,7 +64,7 @@ func TestMetadataHeaderJSONEqualsContract(t *testing.T) {
 	m := Metadata{
 		Site: "TLX", ICAO: "KTLX", Source: "l3", Product: "N0Q", RequestedProduct: "N0B",
 		Format: "geojson", ScanTime: Timestamp(time.Date(2026, 9, 22, 17, 4, 31, 0, time.UTC)),
-		ElevationDeg: 0.5, VCP: 212, BBox: []float64{-99.1, 34.0, -95.4, 36.6},
+		ElevationDeg: 0.5, Tilt: 1, VCP: 212, BBox: []float64{-99.1, 34.0, -95.4, 36.6},
 		DataAgeSeconds: 143.25, Complete: true, ServiceVersion: "1.4.0",
 	}
 	header, err := m.Header()
@@ -272,5 +272,18 @@ func TestStaleAfterIsTwentyMinutes(t *testing.T) {
 func TestRefArchiveDefaultsFalse(t *testing.T) {
 	if (Ref{}).Archive {
 		t.Fatal("zero Ref has Archive set")
+	}
+}
+
+// The served tilt travels in the envelope next to its angle (issue #47).
+func TestMetadataCarriesTheServedTilt(t *testing.T) {
+	d := decoded(t, when)
+	d.Tilt, d.ElevationDeg = 3, 1.27
+	header, err := NewMetadata(d, "png", nil, 1, "x").Header()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(header, `"elevation_deg":1.27,"tilt":3,"vcp":35`) {
+		t.Errorf("header %s lacks the tilt after elevation_deg", header)
 	}
 }

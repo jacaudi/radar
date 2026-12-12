@@ -252,11 +252,11 @@ func TestEarlyStopReadsFewerRecords(t *testing.T) {
 	raw := readFixture(t, "KATX_test.ar2v.gz")
 	var all, early atomic.Int64
 	b := newBudget(defaultLimits())
-	if _, err := loadVolume(t.Context(), raw, b, decodeOptions{onRecord: func() { all.Add(1) }}, false); err != nil {
+	if _, err := loadVolume(t.Context(), raw, b, decodeOptions{onRecord: func() { all.Add(1) }}, 0); err != nil {
 		t.Fatal(err)
 	}
 	b = newBudget(defaultLimits())
-	v, err := loadVolume(t.Context(), raw, b, decodeOptions{onRecord: func() { early.Add(1) }}, true)
+	v, err := loadVolume(t.Context(), raw, b, decodeOptions{onRecord: func() { early.Add(1) }}, 1)
 	if err != nil {
 		t.Fatal(err)
 	}

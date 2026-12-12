@@ -275,3 +275,15 @@ func TestBuildRoutes(t *testing.T) {
 		}
 	})
 }
+
+// TestBuildWiresTheLevel3TiltCatalogue: build hands the pipeline the Level
+// III catalogue, so a tilt past reflectivity's six is refused, by name,
+// before any listing (issue #47).
+func TestBuildWiresTheLevel3TiltCatalogue(t *testing.T) {
+	p := buildFrom(t, nil)
+	rec := httptest.NewRecorder()
+	p.API.ServeHTTP(rec, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/v1/scan/TLX?source=l3&tilt=7", http.NoBody))
+	if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "tilt must be 1 to 6 for l3 product N0B (N0B NAB N1B NBB N2B N3B)") {
+		t.Errorf("status %d, body %.200q", rec.Code, rec.Body.String())
+	}
+}

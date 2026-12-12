@@ -26,7 +26,8 @@ func (t Timestamp) MarshalJSON() ([]byte, error) {
 }
 
 // Metadata is the X-Radar-Metadata envelope shared by both formats. Field and
-// tag order is the order of model.py Metadata.to_dict.
+// tag order is the order of model.py Metadata.to_dict, with tilt (issue #47)
+// after the elevation it numbers.
 type Metadata struct {
 	Site             string    `json:"site"`
 	ICAO             string    `json:"icao"`
@@ -36,6 +37,7 @@ type Metadata struct {
 	Format           string    `json:"format"`
 	ScanTime         Timestamp `json:"scan_time"`
 	ElevationDeg     float64   `json:"elevation_deg"`
+	Tilt             int       `json:"tilt"`
 	VCP              int       `json:"vcp"`
 	BBox             []float64 `json:"bbox"`
 	DataAgeSeconds   float64   `json:"data_age_seconds"`
@@ -50,7 +52,7 @@ func NewMetadata(d *DecodedScan, format string, bbox []float64, dataAgeSeconds f
 	return Metadata{
 		Site: d.Site.Code, ICAO: d.Site.ICAO, Source: d.Source,
 		Product: d.Product, RequestedProduct: d.RequestedProduct, Format: format,
-		ScanTime: Timestamp(d.ScanTime), ElevationDeg: d.ElevationDeg, VCP: d.VCP,
+		ScanTime: Timestamp(d.ScanTime), ElevationDeg: d.ElevationDeg, Tilt: d.Tilt, VCP: d.VCP,
 		BBox: b, DataAgeSeconds: dataAgeSeconds, Complete: d.Complete,
 		ServiceVersion: serviceVersion,
 	}

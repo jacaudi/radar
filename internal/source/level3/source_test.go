@@ -525,3 +525,64 @@ func TestDecodeRejectsGarbage(t *testing.T) {
 	_, err := s.Decode(t.Context(), []byte("not a nids file"), scan.Ref{Site: tlx, Product: "N0B"})
 	wantCode(t, err, scan.DecodeFailed)
 }
+
+// The catalogue lists each product's tilts in order, tilt 1 first (issue
+// #47): reflectivity's six are one product code (153) at rising angles. A
+// product with no row has one tilt, itself; an unknown product has none.
+func TestTiltsCatalogue(t *testing.T) {
+	s := New(nil)
+	for product, want := range map[string][]string{
+		"N0B":   {"N0B", "NAB", "N1B", "NBB", "N2B", "N3B"},
+		"N0Q":   {"N0Q"},
+		"bogus": nil,
+	} {
+		if got := s.Tilts(product); !slices.Equal(got, want) {
+			t.Errorf("Tilts(%q) = %v, want %v", product, got, want)
+		}
+	}
+}
+
+// A tilt key is listed under its own prefix and served as its own product.
+func TestLatestServesATiltKey(t *testing.T) {
+	s, b := newTestSource()
+	k := key("N1B", today(0, 6))
+	b.put(k, []byte("x"))
+	b.put(key("N0B", today(0, 9)), []byte("x"))
+	ref, err := s.Latest(t.Context(), tlx, "N1B")
+	if err != nil || ref == nil {
+		t.Fatalf("Latest = %v, %v", ref, err)
+	}
+	if ref.Identity != k || ref.Product != "N1B" {
+		t.Errorf("ref %q product %q, want %q N1B", ref.Identity, ref.Product, k)
+	}
+}
+
+// A real N1B product decodes at its own angle, as tilt 3.
+func TestDecodeN1BAtItsOwnAngle(t *testing.T) {
+	s, _ := newTestSource()
+	ref := scan.Ref{Site: tlx, Product: "N1B", RequestedProduct: "N1B", Complete: true}
+	d, err := s.Decode(t.Context(), fixture(t, "n1b_tlx.nids"), ref)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if d.Tilt != 3 || d.ElevationDeg != 1.3 || d.NRays() == 0 {
+		t.Errorf("tilt %d at %v° with %d rays, want tilt 3 at 1.3°", d.Tilt, d.ElevationDeg, d.NRays())
+	}
+}
+
+// The tilt is the served product's slot in the catalogue, whatever the ref
+// asked for (review finding 2): N1B is tilt 3, N0B and N0Q tilt 1.
+func TestDecodeTiltIsTheProductsSlot(t *testing.T) {
+	s, _ := newTestSource()
+	for product, want := range map[string]int{"N1B": 3, "N0B": 1} {
+		ref := scan.Ref{Site: tlx, Product: product, RequestedProduct: product, Complete: true, Tilt: 5}
+		fx := map[string]string{"N1B": "n1b_tlx.nids", "N0B": "smoke_l3.nids"}[product]
+		d, err := s.Decode(t.Context(), fixture(t, fx), ref)
+		if err != nil {
+			t.Fatalf("%s: %v", product, err)
+		}
+		if d.Tilt != want {
+			t.Errorf("%s: tilt %d, want %d", product, d.Tilt, want)
+		}
+	}
+}

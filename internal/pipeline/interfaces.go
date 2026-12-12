@@ -40,6 +40,11 @@ type Source struct {
 	Products       []string
 	DefaultProduct string
 	Fetcher        Fetcher
+	// Tilts, when set, is the source's tilt catalogue: the product keys of a
+	// product's tilts, tilt 1 first. A tilted request is served the key of
+	// its tilt as its product. Unset, the tilt is found in the decoded
+	// volume (issue #47).
+	Tilts func(product string) []string
 }
 
 // Renderer turns a masked scan into a payload. excluded has one entry per

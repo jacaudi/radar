@@ -125,7 +125,7 @@ func buildRig(ctx context.Context, lookup func(string) (string, bool), targets s
 	l2, l3 := level2.New(s3.New(cfg.S3BucketL2, cfg.AWSRegion)), level3.New(s3.New(cfg.S3BucketL3, cfg.AWSRegion))
 	sources := map[string]pipeline.Source{
 		scan.SourceL2: {Products: l2.Products(), DefaultProduct: l2.DefaultProduct(), Fetcher: l2},
-		scan.SourceL3: {Products: l3.Products(), DefaultProduct: l3.DefaultProduct(), Fetcher: l3},
+		scan.SourceL3: {Products: l3.Products(), DefaultProduct: l3.DefaultProduct(), Fetcher: l3, Tilts: l3.Tilts},
 	}
 	logger := slog.New(slog.NewTextHandler(errw, nil))
 	pl := pipeline.New(ctx, cfg, version, sources,

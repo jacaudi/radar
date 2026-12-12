@@ -17,6 +17,18 @@ site TLX (Oklahoma City, OK). Copied from `jacaudi/stormglass` at
 
 VCP 35, product_code 153, elevation_num 1.
 
+## n1b_tlx.nids
+
+NEXRAD Level III N1B (Super Resolution Base Reflectivity at the third tilt,
+product code 153), site TLX (Oklahoma City, OK), the tilt-3 key of the
+reflectivity catalogue (issue #47):
+
+    source: s3://unidata-nexrad-level3/TLX_N1B_2026_12_12_03_35_40
+    fetched: 2026-12-12T03:41Z
+    sha256: 02e66be1818fa8ac1864a36c3085f6841237ec4f6fa8ead052c646ef67d9ed1c
+
+VCP 35, product_code 153, elevation 1.3°. 65 KiB.
+
 ## smoke_l2.bin
 
 NEXRAD Level II, site KTLX (Oklahoma City, OK), VCP 212. Two consecutive

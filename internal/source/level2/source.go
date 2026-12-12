@@ -122,9 +122,10 @@ func (s *Source) Download(ctx context.Context, ref scan.Ref) ([]byte, error) {
 // Decode turns a downloaded volume into the sweep to render. ElevationDeg is
 // the sweep's fixed angle and ScanTime its first radial, not the volume start.
 // REF is rays×gates, NaN-padded; RHO is set when the selected sweep carries it.
-// An archive ref is complete when the file ends its volume.
+// An archive ref is complete when the file ends its volume. The sweep is at
+// ref.Tilt, the lowest when it is 0 (archive2.DecodeTilt).
 func (s *Source) Decode(ctx context.Context, raw []byte, ref scan.Ref) (*scan.DecodedScan, error) {
-	sel, err := archive2.DecodeLowest(ctx, raw)
+	sel, err := archive2.DecodeTilt(ctx, raw, max(ref.Tilt, 1))
 	if err != nil {
 		return nil, err
 	}
@@ -145,6 +146,7 @@ func (s *Source) Decode(ctx context.Context, raw []byte, ref scan.Ref) (*scan.De
 		ScanTime:         sel.Start.UTC(),
 		UploadedAt:       ref.UploadedAt,
 		ElevationDeg:     sel.FixedAngle,
+		Tilt:             sel.Tilt,
 		VCP:              sel.VCP,
 		Complete:         ref.Complete,
 		RadarLat:         sel.Lat,

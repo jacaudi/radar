@@ -90,7 +90,7 @@ func final(now, at time.Time, cand scan.Ref, resp Response) bool {
 // leg is next. A listing error is returned, never fallen through: the archive
 // may not hold that volume yet, so the archive could serve the one before it.
 func (p *Pipeline) serveLive(ctx context.Context, r Request, srcName string, src Source, rend Renderer, site sites.Site, product, format string, opts scan.RenderOptions, minDBZ float64, at time.Time) (resp Response, done bool, err error) {
-	n, err := p.newestRef(ctx, srcName, src, site, product, format, opts, r.MinDBZ)
+	n, err := p.newestRef(ctx, srcName, src, site, product, format, opts, r.MinDBZ, r.Tilt)
 	if err != nil || n == nil {
 		return Response{}, false, err
 	}
@@ -100,7 +100,7 @@ func (p *Pipeline) serveLive(ctx context.Context, r Request, srcName string, src
 		case !w.contains(n.ScanTime):
 			err = &scan.Error{Code: scan.NoRecentScan, Detail: windowMissDetail(srcName, site, w)}
 		case r.Require == "":
-			resp, err = p.serveRef(ctx, r, src, rend, *n, opts, minDBZ, format)
+			resp, err = p.serveNewest(ctx, r, srcName, src, rend, site, product, *n, opts, minDBZ, format, w)
 		default:
 			resp, err = p.serveRequire(ctx, r, srcName, src, rend, site, product, *n, opts, minDBZ, format, w)
 		}

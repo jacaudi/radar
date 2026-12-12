@@ -7,7 +7,11 @@ import (
 )
 
 // Metadata mirrors model.py:152-170's to_dict() — thirteen fields, the same
-// shape on both formats and under both encodings.
+// shape on both formats and under both encodings — plus Tilt (issue #47).
+//
+// ElevationDeg is the served sweep's angle and Tilt its 1-based index among
+// the scan pattern's distinct angles; a service older than tilts sends none,
+// and Tilt is then 0.
 //
 // Product and RequestedProduct can differ and a caller must not assume
 // otherwise: Level III serves N0Q when N0B is absent (level3.py:74-76), and
@@ -33,6 +37,7 @@ type Metadata struct {
 	Format           string
 	ScanTime         time.Time
 	ElevationDeg     float64
+	Tilt             int
 	VCP              int
 	BBox             []float64
 	DataAgeSeconds   float64
@@ -54,6 +59,7 @@ type metadataWire struct {
 	Format           string    `json:"format"`
 	ScanTime         string    `json:"scan_time"`
 	ElevationDeg     float64   `json:"elevation_deg"`
+	Tilt             int       `json:"tilt"`
 	VCP              int       `json:"vcp"`
 	BBox             []float64 `json:"bbox"`
 	DataAgeSeconds   float64   `json:"data_age_seconds"`
@@ -90,6 +96,7 @@ func decodeMetadata(raw []byte) (Metadata, error) {
 		Format:           w.Format,
 		ScanTime:         scanTime.UTC(),
 		ElevationDeg:     w.ElevationDeg,
+		Tilt:             w.Tilt,
 		VCP:              w.VCP,
 		BBox:             w.BBox,
 		DataAgeSeconds:   w.DataAgeSeconds,

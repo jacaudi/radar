@@ -199,7 +199,9 @@ func (p *Pipeline) serveRequire(ctx context.Context, r Request, srcName string, 
 			return resp, nil
 		}
 	}
-	if r.Require == scan.RequireSweep {
+	// The memory holds the lowest tilt's snapshots only (renderWork), so a
+	// tilted request skips this rung (issue #47).
+	if r.Require == scan.RequireSweep && r.Tilt == 0 {
 		if lf, ok := p.earlierSnapshot(k, ref, w); ok {
 			resp, passed, err := p.tryRung(ctx, r, src, rend, lf, opts, floor, format)
 			if err != nil {
@@ -249,14 +251,15 @@ func (p *Pipeline) earlierSnapshot(k discKey, ref scan.Ref, w window) (scan.Ref,
 }
 
 // tryRung serves ref and reports whether it meets r.Require. A decode failure
-// of an incomplete ref is not an error here: the volume was still being
-// written, so the ladder moves on (design §4.2). Any other error, and a decode
+// of an incomplete ref, or its not having reached the requested tilt, is not
+// an error here: the volume was still being written, so the ladder moves on
+// (design §4.2, issue #47). Any other error, and a decode
 // failure of a complete ref, is returned. A NotModified answer passes: its
 // validator names the require it was served under (see Response.Validator).
 func (p *Pipeline) tryRung(ctx context.Context, r Request, src Source, rend Renderer, ref scan.Ref, opts scan.RenderOptions, floor float64, format string) (resp Response, passed bool, err error) {
 	resp, err = p.serveRef(ctx, r, src, rend, ref, opts, floor, format)
 	if err != nil {
-		if !ref.Complete && isDecodeFailed(err) {
+		if !ref.Complete && (isDecodeFailed(err) || errors.Is(err, scan.ErrTiltNotScanned)) {
 			return Response{}, false, nil
 		}
 		return Response{}, false, err

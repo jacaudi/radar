@@ -9,15 +9,26 @@ import (
 func TestFooterLines(t *testing.T) {
 	t.Parallel()
 	d := loadScan(t, "l2-storm")
+	d.Tilt = 1
 	want := []string{
-		"IND  •  0.5° base reflectivity  •  2026-11-29 21:07 UTC  •  radar test",
-		"IND  •  0.5° base reflectivity  •  2026-11-29 21:07 UTC",
-		"IND  •  0.5°  •  2026-11-29 21:07 UTC",
+		"IND  •  0.5° (tilt 1) base reflectivity  •  2026-11-29 21:07 UTC  •  radar test",
+		"IND  •  0.5° (tilt 1) base reflectivity  •  2026-11-29 21:07 UTC",
+		"IND  •  0.5° (tilt 1)  •  2026-11-29 21:07 UTC",
 		"IND  •  2026-11-29 21:07 UTC",
 		"IND  21:07 UTC",
 	}
 	if got := scanLines(d, "test"); !slices.Equal(got, want) {
 		t.Errorf("scanLines =\n%q\nwant\n%q", got, want)
+	}
+}
+
+// The footer names the served tilt with its angle (issue #47).
+func TestFooterNamesTheServedTilt(t *testing.T) {
+	t.Parallel()
+	d := loadScan(t, "l2-storm")
+	d.Tilt, d.ElevationDeg = 3, 1.318359375
+	if got := scanLines(d, "test")[0]; !strings.HasPrefix(got, "IND  •  1.3° (tilt 3) base reflectivity") {
+		t.Errorf("footer %q does not name tilt 3 at 1.3°", got)
 	}
 }
 
@@ -65,8 +76,10 @@ func TestTheFooterLineFitsEveryAllowedWidth(t *testing.T) {
 	t.Parallel()
 	// One 12 pt line measures about 650 px, so at width 400 both ends were cut
 	// off, and width may be as small as 200. Fields drop as the width falls;
-	// the site and the scan time survive at every width.
+	// the site and the scan time survive at every width. The longest form
+	// names a tilt (issue #47).
 	d := loadScan(t, "l2-storm")
+	d.Tilt = 12
 	fonts, err := loadFonts()
 	if err != nil {
 		t.Fatal(err)

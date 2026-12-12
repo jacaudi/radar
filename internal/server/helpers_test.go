@@ -149,7 +149,7 @@ func (f *fakeFetcher) Decode(_ context.Context, _ []byte, ref scan.Ref) (*scan.D
 	product = cmp.Or(product, ref.Product)
 	d := &scan.DecodedScan{
 		Site: ref.Site, Source: f.source, Product: product, RequestedProduct: ref.RequestedProduct,
-		ScanTime: st, UploadedAt: ref.UploadedAt, ElevationDeg: elevation, VCP: vcp, Complete: complete,
+		ScanTime: st, UploadedAt: ref.UploadedAt, ElevationDeg: elevation, Tilt: max(ref.Tilt, 1), VCP: vcp, Complete: complete,
 		RadarLat: ref.Site.Lat, RadarLon: ref.Site.Lon,
 		FirstGateM: 50000, GateSpacingM: 100000, NGates: 3,
 		Azimuth: []float64{0}, Elevation: []float64{elevation},

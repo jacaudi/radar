@@ -1,6 +1,9 @@
 package scan
 
-import "net/http"
+import (
+	"errors"
+	"net/http"
+)
 
 // ErrorCode is one of the six stable codes the service reports.
 type ErrorCode string
@@ -33,6 +36,12 @@ func (c ErrorCode) Status() int {
 	}
 	return http.StatusInternalServerError
 }
+
+// ErrTiltNotScanned is the cause of a no_recent_scan for a tilt the scan
+// pattern has but the decoded volume does not carry: the volume stopped
+// before it, still being written or ended early, so an earlier volume may
+// have it (issue #47).
+var ErrTiltNotScanned = errors.New("tilt not scanned")
 
 // Error is a failure with a stable code. Error returns Detail only: it is
 // what crosses HTTP, so the cause (an S3 code, a key) never reaches the wire

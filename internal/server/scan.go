@@ -55,6 +55,7 @@ type scanInput struct {
 	MinDBZ    float64 `query:"min_dbz" minimum:"-32" maximum:"95" doc:"GeoJSON reflectivity floor in dBZ"`
 	Require   string  `query:"require" doc:"Serve only a full image: sweep (the newest image whose sweep spans 360°) or volume (the newest complete volume). Any other value, the empty value included, returns 400."`
 	At        string  `query:"at" doc:"Serve the newest scan whose volume started at or before this RFC 3339 time (within 20 minutes), e.g. 2026-11-30T16:20:00Z; encode + as %2B. Any other value, the empty value included, returns 400."`
+	Tilt      string  `query:"tilt" doc:"The tilt to serve: 1 is the lowest elevation angle (the default), 2 the next, and so on, counting distinct angles, so a repeated or split cut is one tilt. Level III reflectivity has tilts 1 to 6 (N0B, NAB, N1B, NBB, N2B, N3B: 0.5° to 3.1° in current VCPs); a Level II volume has its VCP's. Any value that is not a whole number of 1 or more, the empty value included, returns 400; a tilt the scan does not have returns 404 listing the tilts it has."`
 	// IfNoneMatch is here for the OpenAPI document; Resolve reads every field
 	// line of it into ifNoneMatch.
 	IfNoneMatch string `header:"If-None-Match" doc:"Entity tags from earlier responses (weak comparison). A listed tag that matches answers 304 Not Modified without rendering; * answers 304 only when the request would get a 200."`
@@ -166,6 +167,22 @@ func (in *scanInput) at() (*time.Time, error) {
 		return nil, newAPIError(scan.Unsupported, "at must be an RFC 3339 time such as 2026-11-30T16:20:00Z (encode + as %2B)")
 	}
 	return &t, nil
+}
+
+// tilt is the parsed tilt parameter; unset is 0. Like require it is checked
+// here, not by Huma tags, so the empty value is a 400 with the detail text.
+// The canonical form only: a sign or a leading zero would be a second
+// spelling of one tilt (issue #47).
+func (in *scanInput) tilt() (int, error) {
+	if !in.present["tilt"] {
+		return 0, nil
+	}
+	v := in.raw["tilt"]
+	n, err := strconv.Atoi(v)
+	if err != nil || n < 1 || strconv.Itoa(n) != v {
+		return 0, newAPIError(scan.Unsupported, "tilt must be a whole number of 1 or more, such as tilt=2")
+	}
+	return n, nil
 }
 
 // supplied lists the PNG-only parameters the caller sent.
@@ -363,6 +380,10 @@ func (s *service) scan(ctx context.Context, in *scanInput) (*scanOutput, error) 
 	if err != nil {
 		return nil, err
 	}
+	tilt, err := in.tilt()
+	if err != nil {
+		return nil, err
+	}
 
 	rp := newRepresentation(format, enc, in.acceptEncoding)
 	// Fresh sees explicit tags only: * matches whatever the request would
@@ -386,6 +407,7 @@ func (s *service) scan(ctx context.Context, in *scanInput) (*scanOutput, error) 
 		MinDBZ:            in.optional("min_dbz", in.MinDBZ),
 		Require:           req,
 		At:                at,
+		Tilt:              tilt,
 		Fresh:             fresh,
 	})
 	if err != nil {

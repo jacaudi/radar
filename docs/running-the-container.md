@@ -116,6 +116,7 @@ docker run --rm -e CACHE_MAX_BYTES= radar:dev; echo "exit=$?"    # exit=1 (set b
 | `S3_BUCKET_L2` | `unidata-nexrad-level2-chunks` | Level II bucket |
 | `S3_BUCKET_L2_ARCHIVE` | `unidata-nexrad-level2` | Level II archive bucket, read only for `at=` |
 | `S3_BUCKET_L3` | `unidata-nexrad-level3` | Level III bucket |
+| `S3_BUCKET_MRMS` | `noaa-mrms-pds` | MRMS bucket, read only for `overlay=prob_severe` |
 | `AWS_REGION` | `us-east-1` | bucket region |
 | `DISCOVERY_TTL_SECONDS` | `30` | how long a discovered latest scan is reused |
 | `MAX_PAYLOAD_BYTES` | `67108864` | largest response payload |
@@ -354,11 +355,63 @@ curl -s -D - -o lsx.png \
   NST in those 20 minutes. A volume without storms is drawn with
   `"cells":0`. Both names read the same NST, listed and downloaded once.
 
+**ProbSevere.** `overlay=prob_severe` draws NOAA/CIMSS ProbSevere over the
+scan: the machine-learning nowcast, per storm object, of the probability of
+severe hail, severe wind, a tornado and any of those in the next hour
+([CIMSS ProbSevere v3](https://cimss.ssec.wisc.edu/probsevere/ps/),
+[file format](https://cimss.ssec.wisc.edu/probsevere/wp-content/uploads/sites/29/2025/11/ProbSevere_v3_FileDescription.docx.pdf)).
+It is an MRMS product, not a NEXRAD one: one national file every two minutes,
+covering the contiguous US only. The service reads it from the NOAA Open Data
+Dissemination bucket `noaa-mrms-pds` (`S3_BUCKET_MRMS`,
+[registry](https://registry.opendata.aws/noaa-mrms-pds/)), which keeps every
+file since 2020-10-14, so `at=` works for it too.
+
+```bash
+curl -s -D - -o ilx.png \
+  "http://localhost:8080/v1/scan/KILX?at=2026-06-17T22:02:00Z&overlay=prob_severe"
+```
+
+![ProbSevere objects over KILX on 2026-06-17](images/prob-severe-kilx.png)
+
+- **Which file.** The newest file timed at or before the scan's start (a Level
+  II volume's start, a Level III cut's time), at most 8 minutes earlier. Files
+  are timed every two minutes and reach the bucket a median 105 s later, so a
+  live scan normally gets a file two to four minutes older than its start.
+  Each file is downloaded once for every site and request, and the three
+  newest stay decoded.
+- **The PNG** outlines each object in the colour of its ProbSevere, the
+  probability of any severe hazard, on a dark edge, and labels it with that
+  number. The colours follow the order of the NWS AWIPS ProbSevere display:
+  grey at 0%, violet, blue, light blue, pale at 50%, pink, then magenta from
+  70%. Objects are never filled, so the reflectivity under them reads as it
+  is. Labels are placed after storm IDs and before city names, and never
+  overlap a label or marker.
+- **The GeoJSON** adds a Polygon feature per object after the isobands (and
+  after any storm-track features), with `"layer":"prob_severe"`, `id` and
+  `prob_severe`, `prob_hail`, `prob_wind` and `prob_tor` in percent. It holds
+  the objects over the scan's extent (every gate with data, whatever
+  `min_dbz`).
+- **Which objects.** `prob_min` decides, so a busy day does not bury the image:
+  - `auto`, the default: on a PNG, objects at 30% or more; in GeoJSON every
+    object, since a client filters its own data.
+  - `0` to `100`: objects at that ProbSevere or more, in both formats.
+
+  `prob_min` without `overlay=prob_severe` is `400 unsupported`, and so is any
+  other value (`prob_min must be auto or a whole number from 0 to 100`).
+  `auto` is the request without it, with the same cache entry and ETag.
+- **The metadata** reports
+  `"overlays":[{"name":"prob_severe","drawn":true,"valid_time":"2026-06-17T21:58:39Z","product":"ProbSevere 3.0","objects":17,"shown":7}]`:
+  the file's time and version, how many objects met the view (the PNG's map,
+  or the scan's extent in GeoJSON) and how many were drawn; or `"drawn":false`
+  when no file is in those 8 minutes. A site outside the contiguous US is
+  drawn with `"objects":0`.
+
 The value is a comma-separated list of names; an empty value, an empty name or
 an unknown one is `400 unsupported` (`overlay must be a comma-separated list of
-[storm_track_history storm_tracks]`). Without `overlay` every response is byte for byte what it
-was. A corrupt NST is `502 decode_failed`, as a corrupt scan is; the image is
-not served without the tracks it was asked for.
+[prob_severe storm_track_history storm_tracks]`). Without `overlay` every response is byte for byte what it
+was. A corrupt NST or ProbSevere file is `502 decode_failed`, as a corrupt scan
+is; a failed listing or download of one fails the request as one of the scan
+would. The image is not served without the overlays it was asked for.
 
 **Site identifiers** are interchangeable and case-insensitive (`ATX`, `KATX`,
 `katx`).
@@ -399,9 +452,11 @@ curl -s http://localhost:8080/ready | jq '.status, (.checks[] | {name, status, d
 
 Checks: `sites_table`, `basemap_data`, `smoke_render` (renders a fixture to
 PNG and GeoJSON), `smoke_decode_l2` (decodes a Level II fixture), `s3_l2`,
-`s3_l3` and `render_queue`. `smoke_decode_l2` and the `s3_*` checks gate
-readiness only for the sources in `READY_REQUIRE_SOURCES`; a check that does
-not gate still runs and is still reported. The `render_queue` denominator is
+`s3_l3`, `s3_mrms` and `render_queue`. `smoke_decode_l2` and the `s3_l2` and
+`s3_l3` checks gate readiness only for the sources in
+`READY_REQUIRE_SOURCES`; `s3_mrms` never gates, because only the ProbSevere
+overlay reads it. A check that does not gate still runs and is still
+reported. The `render_queue` denominator is
 `RENDER_WORKERS + RENDER_QUEUE_DEPTH`, the same number as
 `radar_render_queue_capacity`.
 

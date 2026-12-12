@@ -78,7 +78,10 @@ scan at a past time: the newest volume that started at or before it, within 20
 minutes ([details](docs/running-the-container.md#4-exercise-it-with-curl)). Add
 `tilt=2` for the next elevation angle up; `tilt=1`, the lowest, is the default.
 Add `overlay=storm_tracks` to draw the radar's storm-cell forecast tracks over
-the scan, and `storm_track_history` for their past tracks.
+the scan, and `storm_track_history` for their past tracks. Add
+`overlay=prob_severe` to outline the NOAA/CIMSS ProbSevere storm objects,
+coloured and labelled by their probability of severe weather in the next hour
+([details](docs/running-the-container.md#4-exercise-it-with-curl)).
 
 ### Call It from Go
 

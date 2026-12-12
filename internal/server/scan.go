@@ -41,21 +41,23 @@ func pngOnlyParams() []string {
 // pins. source, format and encoding are checked in the handler so their
 // failures keep the order of app.py:202-211.
 type scanInput struct {
-	Site      string  `path:"site" doc:"A radar site: 3-letter code or ICAO identifier, any case, surrounding space ignored"`
-	Source    string  `query:"source" default:"l2" doc:"Data source: l2 (Level II) or l3 (Level III)"`
-	Product   string  `query:"product" maxLength:"32" doc:"Product; the source's default when omitted. Level II: base_reflectivity (default), velocity, correlation_coefficient, differential_reflectivity. Level III: N0B (default), N0Q, velocity, correlation_coefficient, differential_reflectivity. velocity is in knots, differential_reflectivity in dB, correlation_coefficient unitless. Any other value returns 400 listing the valid ones."`
-	Format    string  `query:"format" default:"png" doc:"Output format: png or geojson"`
-	Encoding  string  `query:"encoding" default:"raw" doc:"raw returns the payload under its own media type; base64 wraps payload and metadata in JSON"`
-	Width     int     `query:"width" default:"1000" minimum:"200" maximum:"4000" doc:"PNG width in pixels"`
-	Height    int     `query:"height" default:"1100" minimum:"200" maximum:"4000" doc:"PNG height in pixels"`
-	RangeKM   float64 `query:"range_km" default:"150" minimum:"10" maximum:"460" doc:"PNG range in kilometres"`
-	CenterLat float64 `query:"center_lat" minimum:"-90" maximum:"90" doc:"PNG view centre latitude; any point on Earth, but views outside the basemap coverage boxes render without basemap layers"`
-	CenterLon float64 `query:"center_lon" minimum:"-180" maximum:"180" doc:"PNG view centre longitude; see center_lat"`
-	View      string  `query:"view" maxLength:"32" doc:"A named PNG view, such as metro"`
-	MinDBZ    float64 `query:"min_dbz" minimum:"-32" maximum:"95" doc:"GeoJSON reflectivity floor in dBZ; reflectivity products only (400 with any other product)"`
-	Require   string  `query:"require" doc:"Serve only a full image: sweep (the newest image whose sweep spans 360°) or volume (the newest complete volume). Any other value, the empty value included, returns 400."`
-	At        string  `query:"at" doc:"Serve the newest scan whose volume started at or before this RFC 3339 time (within 20 minutes), e.g. 2026-11-30T16:20:00Z; encode + as %2B. Any other value, the empty value included, returns 400."`
-	Tilt      string  `query:"tilt" doc:"The tilt to serve: 1 is the lowest elevation angle (the default), 2 the next, and so on, counting distinct angles, so a repeated or split cut is one tilt. Level III reflectivity has tilts 1 to 6 (N0B, NAB, N1B, NBB, N2B, N3B: 0.5° to 3.1° in current VCPs); a Level II volume has its VCP's. Any value that is not a whole number of 1 or more, the empty value included, returns 400; a tilt the scan does not have returns 404 listing the tilts it has."`
+	Site       string  `path:"site" doc:"A radar site: 3-letter code or ICAO identifier, any case, surrounding space ignored"`
+	Source     string  `query:"source" default:"l2" doc:"Data source: l2 (Level II) or l3 (Level III)"`
+	Product    string  `query:"product" maxLength:"32" doc:"Product; the source's default when omitted. Level II: base_reflectivity (default), velocity, correlation_coefficient, differential_reflectivity. Level III: N0B (default), N0Q, velocity, correlation_coefficient, differential_reflectivity. velocity is in knots, differential_reflectivity in dB, correlation_coefficient unitless. Any other value returns 400 listing the valid ones."`
+	Format     string  `query:"format" default:"png" doc:"Output format: png or geojson"`
+	Encoding   string  `query:"encoding" default:"raw" doc:"raw returns the payload under its own media type; base64 wraps payload and metadata in JSON"`
+	Width      int     `query:"width" default:"1000" minimum:"200" maximum:"4000" doc:"PNG width in pixels"`
+	Height     int     `query:"height" default:"1100" minimum:"200" maximum:"4000" doc:"PNG height in pixels"`
+	RangeKM    float64 `query:"range_km" default:"150" minimum:"10" maximum:"460" doc:"PNG range in kilometres"`
+	CenterLat  float64 `query:"center_lat" minimum:"-90" maximum:"90" doc:"PNG view centre latitude; any point on Earth, but views outside the basemap coverage boxes render without basemap layers"`
+	CenterLon  float64 `query:"center_lon" minimum:"-180" maximum:"180" doc:"PNG view centre longitude; see center_lat"`
+	View       string  `query:"view" maxLength:"32" doc:"A named PNG view, such as metro"`
+	MinDBZ     float64 `query:"min_dbz" minimum:"-32" maximum:"95" doc:"GeoJSON reflectivity floor in dBZ; reflectivity products only (400 with any other product)"`
+	Require    string  `query:"require" doc:"Serve only a full image: sweep (the newest image whose sweep spans 360°) or volume (the newest complete volume). Any other value, the empty value included, returns 400."`
+	At         string  `query:"at" doc:"Serve the newest scan whose volume started at or before this RFC 3339 time (within 20 minutes), e.g. 2026-11-30T16:20:00Z; encode + as %2B. Any other value, the empty value included, returns 400."`
+	Tilt       string  `query:"tilt" doc:"The tilt to serve: 1 is the lowest elevation angle (the default), 2 the next, and so on, counting distinct angles, so a repeated or split cut is one tilt. Level III reflectivity has tilts 1 to 6 (N0B, NAB, N1B, NBB, N2B, N3B: 0.5° to 3.1° in current VCPs); a Level II volume has its VCP's. Any value that is not a whole number of 1 or more, the empty value included, returns 400; a tilt the scan does not have returns 404 listing the tilts it has."`
+	TrackLimit string  `query:"track_limit" doc:"How many storm cells a storm-track overlay draws. auto (the default): on a PNG the strongest by maximum reflectivity, at most 12 at the default size (scaled by map area, at least 3), none within 50 px of a stronger one, only cells on the map; in GeoJSON every cell. all: every cell. 1 to 50: the n strongest. Needs overlay=storm_tracks or storm_track_history; any other value, the empty value included, returns 400."`
+	Overlay    string  `query:"overlay" doc:"Draw overlays over the scan: a comma-separated list of names. The storm-cell tracks of the radar's Level III NST, the newest whose volume started at or before the scan and at most 20 minutes earlier: storm_tracks draws each cell's current position, storm ID and forecast track; storm_track_history its current position, storm ID and past track; both draw everything. The metadata's overlays member says, per name, whether it was drawn and from which volume. Any other value, the empty value included, returns 400."`
 	// IfNoneMatch is here for the OpenAPI document; Resolve reads every field
 	// line of it into ifNoneMatch.
 	IfNoneMatch string `header:"If-None-Match" doc:"Entity tags from earlier responses (weak comparison). A listed tag that matches answers 304 Not Modified without rendering; * answers 304 only when the request would get a 200."`
@@ -183,6 +185,30 @@ func (in *scanInput) tilt() (int, error) {
 		return 0, newAPIError(scan.Unsupported, "tilt must be a whole number of 1 or more, such as tilt=2")
 	}
 	return n, nil
+}
+
+// trackLimit is the parsed track_limit parameter; unset is nil. Like
+// require it is checked here, so the empty value is a 400 with the detail
+// text; the pipeline checks that a storm-track overlay was asked for.
+func (in *scanInput) trackLimit() (*scan.TrackLimit, error) {
+	if !in.present["track_limit"] {
+		return nil, nil
+	}
+	l, ok := scan.ParseTrackLimit(in.raw["track_limit"])
+	if !ok {
+		return nil, newAPIError(scan.Unsupported, fmt.Sprintf("track_limit must be auto, all or a whole number from 1 to %d", scan.MaxTrackLimit))
+	}
+	return &l, nil
+}
+
+// overlays is the overlay parameter split at its commas; unset is nil. The
+// names are checked by the pipeline, which knows the configured overlays; an
+// empty value is one empty name, so it is refused there too.
+func (in *scanInput) overlays() []string {
+	if !in.present["overlay"] {
+		return nil
+	}
+	return strings.Split(in.raw["overlay"], ",")
 }
 
 // supplied lists the PNG-only parameters the caller sent.
@@ -342,7 +368,7 @@ func scanHeaderDocs(names ...string) map[string]*huma.Param {
 		"ETag": `A weak entity tag, W/"<hash>", with -gzip inside the quotes for gzip-coded GeoJSON. ` +
 			"The same scan, options, encoding, content coding and service version give the same tag; unknown query parameters do not change it.",
 		"Cache-Control": "max-age=30, stale-while-revalidate=60, stale-if-error=300; or max-age=86400, immutable for an at= scan " +
-			"resolved more than 30 minutes after at, complete, with a later volume in the archive.",
+			"resolved more than 30 minutes after at, complete, with a later volume in the archive and every requested overlay drawn.",
 		"Vary":                          "Accept-Encoding, on raw GeoJSON only.",
 		"Content-Encoding":              "gzip, on raw GeoJSON when Accept-Encoding allows it.",
 		"Access-Control-Allow-Origin":   "*, on every /v1/scan response.",
@@ -384,6 +410,10 @@ func (s *service) scan(ctx context.Context, in *scanInput) (*scanOutput, error) 
 	if err != nil {
 		return nil, err
 	}
+	limit, err := in.trackLimit()
+	if err != nil {
+		return nil, err
+	}
 
 	rp := newRepresentation(format, enc, in.acceptEncoding)
 	// Fresh sees explicit tags only: * matches whatever the request would
@@ -409,6 +439,8 @@ func (s *service) scan(ctx context.Context, in *scanInput) (*scanOutput, error) 
 		At:                at,
 		Tilt:              tilt,
 		Fresh:             fresh,
+		Overlays:          in.overlays(),
+		TrackLimit:        limit,
 	})
 	if err != nil {
 		return nil, s.fail(ctx, source, format, err)

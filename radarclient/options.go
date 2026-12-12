@@ -2,7 +2,9 @@ package radarclient
 
 import (
 	"net/url"
+	"slices"
 	"strconv"
+	"strings"
 	"time"
 )
 
@@ -228,6 +230,86 @@ func WithTilt(n int) SharedOption {
 			return
 		}
 		q.Set("tilt", strconv.Itoa(n))
+	}}
+}
+
+// Overlay names something the service can draw over a scan. Defined here,
+// not imported, because this package must not depend on the service's
+// internal packages.
+type Overlay string
+
+// The storm-cell tracks of the radar's Level III NST. Both draw each cell's
+// current position (with its storm ID on the PNG); on the PNG the forecast is
+// a solid line with a dot at each position and the past track a dashed line
+// with a cross at each. In GeoJSON they are Point and LineString features
+// with "layer":"storm_tracks" after the isobands.
+const (
+	// OverlayStormTracks adds the forecast track: positions at 15, 30, 45
+	// and 60 minutes, as many as the radar forecast.
+	OverlayStormTracks Overlay = "storm_tracks"
+	// OverlayStormTrackHistory adds the past track: up to ten past positions.
+	OverlayStormTrackHistory Overlay = "storm_track_history"
+)
+
+// WithOverlays asks the service to draw overlays over the scan. Unset draws
+// none. The tracks drawn are the newest whose volume started at or before the
+// scan, at most 20 minutes earlier, so the newest scan usually gets the
+// previous volume's; Metadata.Overlays says whether each was drawn and from
+// which volume.
+//
+// The client does not validate the names: the service answers 400
+// unsupported for a name it does not know, which surfaces as ErrUnsupported.
+// A service older than this release ignores the parameter and draws nothing,
+// so deploy the service before relying on it.
+//
+// The names are sent sorted and once each, so one set is one URL to a cache.
+// No overlays is a no-op, as with WithRequire: overlay= is never sent.
+func WithOverlays(overlays ...Overlay) SharedOption {
+	return SharedOption{setShared: func(q url.Values) {
+		if len(overlays) == 0 {
+			return
+		}
+		names := make([]string, len(overlays))
+		for i, o := range overlays {
+			names[i] = string(o)
+		}
+		// Sorted and once, so one set is one URL to a cache.
+		slices.Sort(names)
+		q.Set("overlay", strings.Join(slices.Compact(names), ","))
+	}}
+}
+
+// TrackLimit is how many storm cells a storm-track overlay draws.
+type TrackLimit string
+
+const (
+	// TrackLimitAuto is the service's default: on a PNG the strongest cells
+	// by maximum reflectivity, at most 12 at the default size (scaled by map
+	// area, at least 3), none within 50 px of a stronger one; in GeoJSON
+	// every cell.
+	TrackLimitAuto TrackLimit = "auto"
+	// TrackLimitAll draws every cell.
+	TrackLimitAll TrackLimit = "all"
+)
+
+// TrackLimitN keeps the n strongest cells; the service accepts 1 to 50.
+func TrackLimitN(n int) TrackLimit { return TrackLimit(strconv.Itoa(n)) }
+
+// WithTrackLimit sets how many storm cells WithOverlays' storm tracks draw.
+// The service answers 400 unsupported, surfacing as ErrUnsupported, for a
+// value outside auto, all and 1 to 50, and when no storm-track overlay is
+// asked for. Metadata.Overlays reports Cells and how many were Shown. A
+// service older than this release ignores the parameter and draws every
+// cell.
+//
+// The empty string is a no-op, as with WithRequire: track_limit= is never
+// sent.
+func WithTrackLimit(l TrackLimit) SharedOption {
+	return SharedOption{setShared: func(q url.Values) {
+		if l == "" {
+			return
+		}
+		q.Set("track_limit", string(l))
 	}}
 }
 

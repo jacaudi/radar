@@ -102,6 +102,11 @@ type RenderOptions struct {
 	// are unknown, and a renderer must treat every excluded gate as having no
 	// data.
 	Floors *MaskFloors
+	// Overlays are drawn over the radar; the zero value draws none. The
+	// pipeline sets them from the request's overlay names (issue #49).
+	Overlays Overlays
+	// TrackLimit is how many storm cells the storm-track overlay draws.
+	TrackLimit TrackLimit
 }
 
 // DefaultRenderOptions returns the render defaults carried over from DRAS.

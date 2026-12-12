@@ -250,3 +250,67 @@ func TestOptions_FloatsFormatWithoutTrailingZeros(t *testing.T) {
 		t.Errorf("EncodingBase64.String() = %q, want %q", got, want)
 	}
 }
+
+func TestWithOverlays_WritesACommaSeparatedList(t *testing.T) {
+	// Shared option: it must be accepted, and write, on both sides.
+	opt := WithOverlays(OverlayStormTracks, "probsevere")
+	for side, apply := range map[string]func(url.Values){
+		"png":     func(q url.Values) { PNGOption(opt).applyPNG(q) },
+		"geojson": func(q url.Values) { GeoJSONOption(opt).applyGeoJSON(q) },
+	} {
+		q := url.Values{}
+		apply(q)
+		if got, want := q.Get("overlay"), "probsevere,storm_tracks"; got != want {
+			t.Errorf("%s: q[overlay] = %q, want %q", side, got, want)
+		}
+		if len(q) != 1 {
+			t.Errorf("%s: query has %d keys, want exactly 1: %v", side, len(q), q)
+		}
+	}
+}
+
+func TestWithOverlays_NoneIsANoOp(t *testing.T) {
+	// Same rule as WithRequire: no overlay means unset, so overlay= is never
+	// sent; the service refuses an empty value.
+	q := url.Values{}
+	WithOverlays().applyPNG(q)
+	WithOverlays().applyGeoJSON(q)
+	if _, ok := q["overlay"]; ok {
+		t.Errorf("query = %v, want no overlay key", q)
+	}
+}
+
+func TestWithOverlays_SortsAndDropsRepeats(t *testing.T) {
+	// One set, one URL: a cache keys on the URL (docs/schema/scan-http-caching.md).
+	q := url.Values{}
+	WithOverlays("b", OverlayStormTracks, "b").applyPNG(q)
+	if got, want := q.Get("overlay"), "b,storm_tracks"; got != want {
+		t.Errorf("q[overlay] = %q, want %q", got, want)
+	}
+}
+
+func TestWithOverlays_StormTrackHistory(t *testing.T) {
+	q := url.Values{}
+	WithOverlays(OverlayStormTracks, OverlayStormTrackHistory).applyPNG(q)
+	if got, want := q.Get("overlay"), "storm_track_history,storm_tracks"; got != want {
+		t.Errorf("q[overlay] = %q, want %q", got, want)
+	}
+}
+
+func TestWithTrackLimit(t *testing.T) {
+	for _, c := range []struct {
+		l    TrackLimit
+		want string
+	}{{TrackLimitAuto, "auto"}, {TrackLimitAll, "all"}, {TrackLimitN(5), "5"}} {
+		q := url.Values{}
+		WithTrackLimit(c.l).applyGeoJSON(q)
+		if got := q.Get("track_limit"); got != c.want {
+			t.Errorf("q[track_limit] = %q, want %q", got, c.want)
+		}
+	}
+	q := url.Values{}
+	WithTrackLimit("").applyPNG(q)
+	if _, ok := q["track_limit"]; ok {
+		t.Errorf("an empty limit was sent: %v", q)
+	}
+}

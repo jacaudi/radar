@@ -192,6 +192,29 @@ func TestIntegration_PNGGeoJSONEncodingsAndAnErrorPath(t *testing.T) {
 		}
 	})
 
+	t.Run("png_with_storm_tracks_reports_the_overlay", func(t *testing.T) {
+		// Whether the radar has storms is up to the weather, so this pins
+		// the contract, not a drawing: one status, and a drawn one names a
+		// volume at most 20 minutes before the scan.
+		scan, err := c.PNG(ctx, site, radarclient.WithSource(radarclient.SourceL2),
+			radarclient.WithOverlays(radarclient.OverlayStormTracks, radarclient.OverlayStormTrackHistory))
+		if err != nil {
+			t.Fatalf("PNG: %v", err)
+		}
+		o := scan.Metadata.Overlays
+		if len(o) != 2 || o[0].Name != radarclient.OverlayStormTrackHistory || o[1].Name != radarclient.OverlayStormTracks {
+			t.Fatalf("Overlays = %+v, want storm_track_history then storm_tracks", o)
+		}
+		for _, s := range o {
+			if lag := scan.Metadata.ScanTime.Sub(s.VolumeTime); s.Drawn && (lag < 0 || lag > 20*time.Minute) {
+				t.Errorf("%s from %v drawn over a scan at %v", s.Name, s.VolumeTime, scan.Metadata.ScanTime)
+			}
+			if s.Drawn && (s.Shown > s.Cells || s.Shown > 12) {
+				t.Errorf("%s shown %d of %d cells, want at most 12 under the default track limit", s.Name, s.Shown, s.Cells)
+			}
+		}
+	})
+
 	t.Run("a_real_server-side_error_returns_a_code_from_the_closed_set", func(t *testing.T) {
 		// This must make a ROUND TRIP. GeoJSON(ctx, "ZZZ") would not: the
 		// local allowlist guard short-circuits it with zero requests, and

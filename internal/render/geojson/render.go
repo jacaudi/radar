@@ -1,7 +1,6 @@
 package geojson
 
 import (
-	"bytes"
 	"cmp"
 	"context"
 	"encoding/json"
@@ -129,7 +128,7 @@ func (r *Renderer) Render(ctx context.Context, d *scan.DecodedScan, excluded []b
 	// mean something other than the PNG's.
 	bbox := validBBox(d, excluded)
 	if bbox == nil {
-		return emptyResult(d)
+		return emptyResult(d, opts)
 	}
 	levels, props := r.levels, r.appendProperties
 	if spec, ok := catalog.Lookup(d.RequestedProduct); ok {
@@ -142,21 +141,21 @@ func (r *Renderer) Render(ctx context.Context, d *scan.DecodedScan, excluded []b
 	if !g.hasValid {
 		// Decimation, not clear air, emptied the contouring set: still not a
 		// failure, and the bbox stays nil as the rest of the empty contract.
-		return emptyResult(d)
+		return emptyResult(d, opts)
 	}
 	bands, err := Isobands(ctx, g.vals, g.nr, g.ng, g.ex, levels, g.wrap)
 	if err != nil {
 		return nil, nil, fmt.Errorf("geojson: contour: %w", err)
 	}
-	payload, err := r.collection(ctx, d, g, bands, bbox, props)
+	payload, err := r.collection(ctx, d, g, bands, bbox, props, opts)
 	if err != nil {
 		return nil, nil, err
 	}
 	return payload, bbox, nil
 }
 
-func emptyResult(d *scan.DecodedScan) ([]byte, []float64, error) {
-	payload, err := emptyCollection(d)
+func emptyResult(d *scan.DecodedScan, opts scan.RenderOptions) ([]byte, []float64, error) {
+	payload, err := emptyCollection(d, opts)
 	return payload, nil, err
 }
 
@@ -238,22 +237,21 @@ func marshalMetadata(d *scan.DecodedScan, bbox []float64) ([]byte, error) {
 	return b, nil
 }
 
-func emptyCollection(d *scan.DecodedScan) ([]byte, error) {
+func emptyCollection(d *scan.DecodedScan, opts scan.RenderOptions) ([]byte, error) {
 	md, err := marshalMetadata(d, nil)
 	if err != nil {
 		return nil, err
 	}
-	var b bytes.Buffer
-	b.WriteString(`{"type":"FeatureCollection","features":[],"metadata":`)
-	b.Write(md)
-	b.WriteByte('}')
-	return b.Bytes(), nil
+	b := append([]byte(`{"type":"FeatureCollection","features":[`), appendOverlays(nil, false, opts)...)
+	b = append(b, `],"metadata":`...)
+	b = append(b, md...)
+	return append(b, '}'), nil
 }
 
 // collection writes the FeatureCollection, one MultiPolygon feature per band,
 // in ascending band order, each with the properties props writes, then the
-// metadata member.
-func (r *Renderer) collection(ctx context.Context, d *scan.DecodedScan, g contourGrid, bands []Band, bbox []float64, props func(buf []byte, lower, upper float64) []byte) ([]byte, error) {
+// overlays' features, then the metadata member.
+func (r *Renderer) collection(ctx context.Context, d *scan.DecodedScan, g contourGrid, bands []Band, bbox []float64, props func(buf []byte, lower, upper float64) []byte, opts scan.RenderOptions) ([]byte, error) {
 	m := newVertexMapper(d, r.decimate, g.nr, g.wrap)
 	buf := make([]byte, 0, 1<<20)
 	buf = append(buf, `{"type":"FeatureCollection","features":[`...)
@@ -302,6 +300,7 @@ func (r *Renderer) collection(ctx context.Context, d *scan.DecodedScan, g contou
 		buf = append(buf, '}')
 		written++
 	}
+	buf = appendOverlays(buf, written > 0, opts)
 	md, err := marshalMetadata(d, bbox)
 	if err != nil {
 		return nil, err

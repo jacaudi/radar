@@ -50,6 +50,13 @@ type Request struct {
 	// up or rendered. A true answer ends the request with a NotModified
 	// response (HTTP If-None-Match, issue #51).
 	Fresh func(validator string) bool
+	// Overlays names the overlays to draw over the scan, such as
+	// scan.OverlayStormTracks; empty draws none (issue #49).
+	Overlays []string
+	// TrackLimit is how many storm cells a storm-track overlay draws; nil
+	// when the caller did not say, which is auto. It needs a storm-track
+	// overlay.
+	TrackLimit *scan.TrackLimit
 }
 
 // Response is a served payload with the envelope that travels with it.
@@ -131,6 +138,9 @@ type Pipeline struct {
 	notScanned map[string]error
 
 	pollTimeout time.Duration // bounds one poller discovery
+
+	overlays map[string]overlayEntry       // by overlay name; see WithOverlay
+	ovMatch  map[overlayDiscKey]discovered // memoised overlay matches, guarded by mu
 }
 
 // New wires a pipeline. ctx is the service root context: shared discovery
@@ -170,6 +180,9 @@ func (p *Pipeline) Serve(ctx context.Context, r Request) (Response, error) {
 		return Response{}, &scan.Error{Code: scan.UnknownSite, Detail: "unknown radar site"}
 	}
 	if err := rejectUnsupported(rend, format, r); err != nil {
+		return Response{}, err
+	}
+	if err := p.overlayRequest(&r); err != nil {
 		return Response{}, err
 	}
 	product := cmp.Or(r.Product, src.DefaultProduct)
@@ -320,7 +333,11 @@ func (p *Pipeline) serveRef(ctx context.Context, r Request, src Source, rend Ren
 // serveTiltRef is serveRef once the tilt is set and the snapshot is not known
 // to lack it.
 func (p *Pipeline) serveTiltRef(ctx context.Context, r Request, src Source, rend Renderer, ref scan.Ref, opts scan.RenderOptions, floor float64, format string) (Response, error) {
-	key := cacheKey(ref, format, opts, floor)
+	ovs, err := p.matchOverlays(ctx, r.Overlays, ref)
+	if err != nil {
+		return Response{}, err
+	}
+	key := cacheKey(ref, format, opts, floor) + overlayKey(ovs)
 	v := p.validator(key, r.Require)
 	e, hit := p.cache.Get(key)
 	// An archive object's completeness is in the file (at= design §4.4), and
@@ -344,7 +361,7 @@ func (p *Pipeline) serveTiltRef(ctx context.Context, r Request, src Source, rend
 		resp.Validator = v
 		return resp, nil
 	}
-	resp, err := p.renderMiss(ctx, src, rend, ref, opts, floor, key)
+	resp, err := p.renderMiss(ctx, src, rend, ref, opts, floor, key, ovs)
 	resp.Validator = v
 	return resp, err
 }
@@ -368,8 +385,8 @@ func configSum(cfg config.Config) string {
 // renderMiss joins (or starts) the render flight for key. The flight admits,
 // re-checks the cache, downloads, decodes and renders under the service root
 // context; this caller waits on its own ctx and leaves alone (design §6.1).
-func (p *Pipeline) renderMiss(ctx context.Context, src Source, rend Renderer, ref scan.Ref, opts scan.RenderOptions, floor float64, key string) (Response, error) {
-	fl, ch := p.flights.join(p.root, key, p.cfg.RenderQueueTimeout+renderFlightGrace, p.flightWork(src, rend, ref, opts, floor, key)) //nolint:contextcheck // flights derive from the service root context (design §6.1)
+func (p *Pipeline) renderMiss(ctx context.Context, src Source, rend Renderer, ref scan.Ref, opts scan.RenderOptions, floor float64, key string, ovs []overlayMatch) (Response, error) {
+	fl, ch := p.flights.join(p.root, key, p.cfg.RenderQueueTimeout+renderFlightGrace, p.flightWork(src, rend, ref, opts, floor, key, ovs)) //nolint:contextcheck // flights derive from the service root context (design §6.1)
 	defer p.flights.leave(key, fl)
 	select {
 	case res := <-ch:
@@ -384,7 +401,7 @@ func (p *Pipeline) renderMiss(ctx context.Context, src Source, rend Renderer, re
 }
 
 // flightWork is the body of a render flight: admit, re-check the cache, render.
-func (p *Pipeline) flightWork(src Source, rend Renderer, ref scan.Ref, opts scan.RenderOptions, floor float64, key string) flightFunc {
+func (p *Pipeline) flightWork(src Source, rend Renderer, ref scan.Ref, opts scan.RenderOptions, floor float64, key string, ovs []overlayMatch) flightFunc {
 	return func(ctx context.Context, admitted func()) (Response, error) {
 		release, err := p.queue.Admit(ctx)
 		if err != nil {
@@ -400,7 +417,7 @@ func (p *Pipeline) flightWork(src Source, rend Renderer, ref scan.Ref, opts scan
 		if e, hit := p.cache.Get(key); hit {
 			return p.hitResponse(e, rend, ref), nil
 		}
-		e, err := p.renderWork(ctx, src, rend, ref, opts, floor, key)
+		e, err := p.renderWork(ctx, src, rend, ref, opts, floor, key, ovs)
 		if err != nil {
 			return Response{}, err
 		}
@@ -416,8 +433,9 @@ func (p *Pipeline) hitResponse(e cache.Entry, rend Renderer, ref scan.Ref) Respo
 
 // renderWork is the expensive part, run only while a worker is held: the
 // download and decode are inside the queue's bound along with the render. It
-// caches the result.
-func (p *Pipeline) renderWork(ctx context.Context, src Source, rend Renderer, ref scan.Ref, opts scan.RenderOptions, floor float64, key string) (cache.Entry, error) {
+// caches the result. The matched overlays are loaded there too, and reported
+// in the metadata.
+func (p *Pipeline) renderWork(ctx context.Context, src Source, rend Renderer, ref scan.Ref, opts scan.RenderOptions, floor float64, key string, ovs []overlayMatch) (cache.Entry, error) {
 	raw, err := src.Fetcher.Download(ctx, ref)
 	if err != nil {
 		return cache.Entry{}, err
@@ -434,6 +452,10 @@ func (p *Pipeline) renderWork(ctx context.Context, src Source, rend Renderer, re
 		return cache.Entry{}, err
 	}
 	opts.Floors = floors
+	statuses, err := loadOverlays(ctx, ovs, &opts)
+	if err != nil {
+		return cache.Entry{}, err
+	}
 	payload, bbox, err := rend.Render(ctx, d, excluded, opts)
 	if err != nil {
 		return cache.Entry{}, err
@@ -443,6 +465,7 @@ func (p *Pipeline) renderWork(ctx context.Context, src Source, rend Renderer, re
 		return cache.Entry{}, &scan.Error{Code: scan.Internal, Detail: "rendered payload exceeds the configured limit"}
 	}
 	md := scan.NewMetadata(d, rend.Name(), bbox, p.dataAge(ref), p.version)
+	md.Overlays = settledStatuses(statuses)
 	e := cache.Entry{Payload: payload, Metadata: md, MediaType: rend.MediaType(), Spans360: d.Spans360()}
 	p.cache.Set(key, e)
 	// An archive ref is a past volume; rung 2 remembers only the live feed
@@ -516,7 +539,7 @@ func (p *Pipeline) RenderIdle(ctx context.Context, ref scan.Ref, format string) 
 	// (design §6.1, D22).
 	rctx, cancel := context.WithTimeout(p.root, p.cfg.RenderQueueTimeout+renderFlightGrace)
 	defer cancel()
-	e, err := p.renderWork(rctx, src, rend, ref, opts, floor, key) //nolint:contextcheck // pre-renders run under the service root context (design §6.1)
+	e, err := p.renderWork(rctx, src, rend, ref, opts, floor, key, nil) //nolint:contextcheck // pre-renders run under the service root context (design §6.1)
 	if err != nil {
 		return false, false, err
 	}
@@ -623,6 +646,10 @@ func cacheKey(ref scan.Ref, format string, opts scan.RenderOptions, minDBZ float
 	}
 	if ref.Tilt > 0 {
 		fields = append(fields, fmt.Sprintf("t%d", ref.Tilt))
+	}
+	// Auto, the default, adds nothing, so every other key stays as it was.
+	if k := opts.TrackLimit.Key(); k != "" {
+		fields = append(fields, "l"+k)
 	}
 	return strings.Join(fields, "|")
 }

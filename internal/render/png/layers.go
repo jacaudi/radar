@@ -208,10 +208,11 @@ type annotator struct {
 }
 
 // annotate draws, over the lines, the city dots, peaks, radar marker, scale
-// bar, north arrow and labels (design §6.7's order) and returns what it drew.
+// bar, north arrow, the overlays in ov (issue #49) and labels (design §6.7's
+// order) and returns what it drew.
 // The cities and peaks are those inside Python's lon/lat window
 // (png.py:135-164) that also fall inside the map.
-func (r *Renderer) annotate(dc *gg.Context, v view, d *scan.DecodedScan, centerLat, centerLon float64) *report {
+func (r *Renderer) annotate(dc *gg.Context, v view, d *scan.DecodedScan, centerLat, centerLon float64, ov scan.Overlays, limit scan.TrackLimit) *report {
 	dpi := float64(r.style.DPI)
 	a := &annotator{dc: dc, v: v, style: r.style, faces: newFaceCache(r.fonts, dpi), ppt: dpi / pointsPerInch, rep: &report{}}
 	cities, peaks := r.selectSpots(v, d, centerLat, centerLon)
@@ -229,8 +230,10 @@ func (r *Renderer) annotate(dc *gg.Context, v view, d *scan.DecodedScan, centerL
 	site, hasSite := a.siteMarker(d, ringR)
 	scaleLabel, hasScale := a.scaleBar()
 	a.northArrow()
+	storms := a.stormTracks(ov.StormTracks, limit)
 
-	// Labels, in placement order: radar marker, scale bar, peaks, cities.
+	// Labels, in placement order: radar marker, scale bar, storm IDs, peaks,
+	// cities. Storm IDs go before the basemap's names: a caller asked for them.
 	obstacles := make([]rect, 0, len(a.rep.markers))
 	for _, m := range a.rep.markers {
 		obstacles = append(obstacles, m.box)
@@ -250,6 +253,9 @@ func (r *Renderer) annotate(dc *gg.Context, v view, d *scan.DecodedScan, centerL
 	}
 	if hasScale {
 		try(scaleLabel)
+	}
+	for _, s := range storms {
+		try(a.stormLabel(s))
 	}
 	for _, pk := range peaks {
 		spec := a.faces.newSpec(kindPeak, pk.name, true, peakLabelPt, cityHaloPt)

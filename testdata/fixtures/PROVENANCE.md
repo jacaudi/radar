@@ -209,6 +209,37 @@ NEXRAD Level III N0Q (1 km reflectivity, product code 94), site TLX, the
 
 NOAA public-domain data.
 
+## nst_ewx.nids, nst_lsx.nids and nst_atx_empty.nids
+
+NEXRAD Level III NST (Storm Tracking Information, product code 58), not
+compressed, used by the storm-track overlay (issue #49):
+
+    nst_ewx.nids
+    source: s3://unidata-nexrad-level3/EWX_NST_2026_12_11_20_16_44
+    fetched: 2026-12-12T03:41Z
+    sha256: bfd56721d8f7464be81696581b59f557e20bab808c481c5d71b276f9c08d8ae2
+
+    nst_lsx.nids
+    source: s3://unidata-nexrad-level3/LSX_NST_2025_05_16_19_49_43
+    fetched: 2026-12-12T03:45Z
+    sha256: 78f215fdecf873fb56f2514287525e3bdd7b0552e76b0eb564580cf1a255abbc
+
+    nst_atx_empty.nids
+    source: s3://unidata-nexrad-level3/ATX_NST_2026_12_12_03_49_33
+    fetched: 2026-12-12T03:57Z
+    sha256: e2b1708b86394c961e7205084a4690f8a24dc9ef45c3e73d9953f89f15f3c1e2
+
+ATX is a volume with no storm cells: its symbology offset is 0 and the
+file holds only the text blocks, so it decodes to no cells.
+EWX (VCP 215, volume 23) has 6 cells: forecasts of 4 and 2 steps, and a NEW
+cell (E1). LSX (VCP 212, volume 29, the 2025-05-16 outbreak) has 36 cells,
+among them a past track with no forecast (E3) and four NEW cells. Its tabular
+block lists only 34 of them: K3 and V1 are missing, which is why the decoder
+reads the symbology block. `nids.TestDecodeNSTMatchesTabularAzRan` checks
+every decoded position against the tabular AZ/RAN.
+
+NOAA public-domain data.
+
 ## ../discovery/listing-20261129.json.gz
 
 The chunks bucket's full listing (every site's delimiter LIST plus a LIST of every

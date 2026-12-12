@@ -41,7 +41,8 @@ internal/
   httpretry/            retry transport, per-status attempt budgets.
   metrics/              OpenTelemetry instruments, Prometheus text on the admin port.
   nexrad/archive2/      Level II decoder (stdlib only).
-  nexrad/nids/          Level III products 153 (N0B) and 94 (N0Q) decoder.
+  nexrad/nids/          Level III products 153 (N0B) and 94 (N0Q) decoder, and
+                        product 58 (NST, storm tracks) for the overlay.
   pipeline/             request → discover → cache → admit → download → decode →
                         mask → render. No HTTP, imports no renderer.
   prewarm/              the pre-render poller (PREWARM_TARGETS).
@@ -78,6 +79,17 @@ docs/                   designs/ and the user guides.
 `map[string]pipeline.Source` and `map[string]pipeline.Renderer`, then
 `pipeline.New(...)`. Adding a source or format is a new package plus an entry in
 those maps.
+
+- **Overlay seam** — `pipeline.Overlay` (`Match`, `Load`, in
+  `internal/pipeline/overlay.go`), registered with
+  `pipeline.WithOverlay(ov, names...)` in `build()`: the names are what
+  `overlay=` may name, matched and loaded once per request however many are
+  named. Each overlay owns one member of `scan.Overlays`, which the pipeline
+  puts in `RenderOptions.Overlays` and each renderer draws.
+  `level3.StormTracks` (`storm_tracks`, `storm_track_history`, issue #49) is
+  the first; a second is a new implementation, a new member, a draw file per
+  renderer and one registration
+  (docs/designs/2026-12-12-storm-track-overlay-design.md §6).
 
 ## Commands
 
@@ -144,11 +156,11 @@ in `*_test.go`). Write the failing test first.
   `internal/render/png/testdata/golden/*.png`. After an intended rendering
   change, regenerate with `RADAR_UPDATE_GOLDEN=1 go test ./internal/render/png/ -run TestGolden`
   and **look at the PNGs** before committing them.
-- **Fuzz targets** (8, run as seed corpora by `go test`; fuzz with
+- **Fuzz targets** (9, run as seed corpora by `go test`; fuzz with
   `go test -fuzz=FuzzName ./pkg`): `FuzzDecodeMetadata` (radarclient),
   `FuzzShpDbf` (basemap/gen), `FuzzLoadLayer` (basemap), `FuzzListXML` (s3),
   `FuzzParsers` (config), `FuzzDecode` + `FuzzParseMessages` (nexrad/archive2),
-  `FuzzDecode` (nexrad/nids).
+  `FuzzDecode` + `FuzzDecodeNST` (nexrad/nids).
 - `radarclient/vet_test.go` shells out to `go vet` against packages under
   `radarclient/testdata/` that must not compile.
 - **Integration** (`//go:build integration`, `radarclient/client_integration_test.go`)

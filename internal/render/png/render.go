@@ -104,10 +104,10 @@ func (r *Renderer) draw(ctx context.Context, d *scan.DecodedScan, excluded []boo
 // drawReport builds the whole figure. Draw order (design §6.7, owner decision
 // 8): water, land, lakes, radar, counties, states, coastline, borders, lake
 // outlines, roads, city dots, peaks, radar marker, scale bar, north arrow,
-// labels, frame, colour bar, footer. The map is drawn on its own image, so
-// nothing needs clipping and the text comes after no clip is set (gg
-// composites the whole canvas through a clip mask on every DrawString); it is
-// then placed in the figure. The report lists what the annotations placed.
+// storm tracks (an overlay, issue #49), labels, frame, colour bar, footer.
+// The map is drawn on its own image, so nothing needs clipping and the text
+// comes after no clip is set (gg composites the whole canvas through a clip
+// mask on every DrawString); it is then placed in the figure. The report lists what the annotations placed.
 func (r *Renderer) drawReport(ctx context.Context, d *scan.DecodedScan, excluded []bool, opts scan.RenderOptions) (*image.RGBA, []float64, *report, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, nil, nil, fmt.Errorf("png: %w", err)
@@ -148,7 +148,7 @@ func (r *Renderer) drawReport(ctx context.Context, d *scan.DecodedScan, excluded
 	if err := ctx.Err(); err != nil {
 		return nil, nil, nil, fmt.Errorf("png: %w", err)
 	}
-	rep := r.annotate(dc, v, d, centerLat, centerLon)
+	rep := r.annotate(dc, v, d, centerLat, centerLon, opts.Overlays, opts.TrackLimit)
 
 	img := image.NewRGBA(image.Rect(0, 0, l.width, l.height))
 	fillWhite(img)

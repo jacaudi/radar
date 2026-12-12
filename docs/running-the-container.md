@@ -300,6 +300,66 @@ is `400 unsupported`. Level II velocity is not dealiased; Level III's is.
 [Radar products](schema/products.md) lists the products, their scales and
 the sources of the scale points.
 
+**Storm tracks.** `overlay` draws the radar's own storm-cell tracks (Level
+III NST, product 58) over the scan, from either source and in either format.
+Two names choose what is drawn; both draw each cell's current position and
+storm ID:
+
+| `overlay=` | Adds |
+|---|---|
+| `storm_tracks` | the forecast track: positions at 15, 30, 45 and 60 minutes |
+| `storm_track_history` | the past track: up to ten past positions |
+| `storm_tracks,storm_track_history` | both |
+
+```bash
+curl -s -D - -o lsx.png \
+  "http://localhost:8080/v1/scan/KLSX?source=l3&at=2025-05-16T19:52:00Z&overlay=storm_tracks"
+```
+
+- **Which tracks.** The newest NST whose volume started at or before the scan,
+  at most 20 minutes earlier. An NST is published about six minutes after its
+  volume starts, so the newest scan usually gets the previous volume's tracks,
+  5 to 10 minutes older than the echoes; an `at=` scan gets its own volume's.
+- **The PNG** draws each cell's current position as an open circle with the
+  storm ID beside it. The forecast is a solid line with a dot at each of the
+  15, 30, 45 and 60 minute positions the radar forecast. The past track is a
+  dashed line with a cross at each past position. A new cell has neither
+  track. Storm IDs are placed before city names and never overlap a label or
+  marker.
+- **The GeoJSON** adds Point and LineString features after the isobands, in
+  the same `features` array, each with `"layer":"storm_tracks"`, `storm_id` and
+  `kind`: `current` always, `forecast_track` and `forecast` with
+  `storm_tracks`, `past_track` and `past` with `storm_track_history`. The
+  current and forecast points carry `minutes` (0, 15, 30, …), and every
+  current point the cell's `max_dbz` (`null` when the product has none). Filter on
+  `layer` to style them apart. The isobands are unchanged.
+- **How many cells.** `track_limit` decides, so an outbreak does not bury the
+  image in lines:
+  - `auto`, the default: on a PNG, the strongest cells by maximum reflectivity
+    (block 2's DBZM; the product's list order breaks ties), only cells on the
+    map, at most 12 at the default size (scaled by map area, at least 3), and
+    none within 50 px of a stronger kept cell. In GeoJSON every cell, since a
+    client filters its own data.
+  - `all`: every cell.
+  - `1` to `50`: the n strongest; on a PNG, the n strongest on the map.
+
+  `track_limit` without `overlay=storm_tracks` or `storm_track_history` is
+  `400 unsupported`, and so is any other value (`track_limit must be auto,
+  all or a whole number from 1 to 50`). `auto` is the request without it,
+  with the same cache entry and ETag.
+- **The metadata** reports each requested name, in name order:
+  `"overlays":[{"name":"storm_tracks","drawn":true,"volume_time":
+  "2025-05-16T19:49:43Z","cells":36,"shown":12}]`, where `shown` is how many
+  of the `cells` were drawn; or `"drawn":false` when the radar published no
+  NST in those 20 minutes. A volume without storms is drawn with
+  `"cells":0`. Both names read the same NST, listed and downloaded once.
+
+The value is a comma-separated list of names; an empty value, an empty name or
+an unknown one is `400 unsupported` (`overlay must be a comma-separated list of
+[storm_track_history storm_tracks]`). Without `overlay` every response is byte for byte what it
+was. A corrupt NST is `502 decode_failed`, as a corrupt scan is; the image is
+not served without the tracks it was asked for.
+
 **Site identifiers** are interchangeable and case-insensitive (`ATX`, `KATX`,
 `katx`).
 

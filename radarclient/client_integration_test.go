@@ -219,7 +219,7 @@ func TestIntegration_PNGGeoJSONEncodingsAndAnErrorPath(t *testing.T) {
 		// The feed publishes a national file every two minutes, so a live
 		// scan normally gets one; the weather decides how many objects.
 		// This pins the contract: one status, and a drawn one names a file
-		// at most 8 minutes before the scan, its version, and every object
+		// at most 20 minutes before the scan, its version, and every object
 		// over the scan written (prob_min=auto keeps all in GeoJSON).
 		scan, err := c.GeoJSON(ctx, site, radarclient.WithSource(radarclient.SourceL2),
 			radarclient.WithOverlays(radarclient.OverlayProbSevere), radarclient.WithProbMin(radarclient.ProbMinAuto))
@@ -231,7 +231,7 @@ func TestIntegration_PNGGeoJSONEncodingsAndAnErrorPath(t *testing.T) {
 			t.Fatalf("Overlays = %+v, want prob_severe", o)
 		}
 		if s := o[0]; s.Drawn {
-			if lag := scan.Metadata.ScanTime.Sub(s.ValidTime); lag < 0 || lag > 8*time.Minute || s.Product == "" || s.Shown != s.Objects {
+			if lag := scan.Metadata.ScanTime.Sub(s.ValidTime); lag < 0 || lag > 20*time.Minute || s.Product == "" || s.Shown != s.Objects {
 				t.Errorf("status %+v over a scan at %v", s, scan.Metadata.ScanTime)
 			}
 		}

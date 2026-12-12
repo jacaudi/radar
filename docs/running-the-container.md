@@ -374,12 +374,12 @@ curl -s -D - -o ilx.png \
 ![ProbSevere objects over KILX on 2026-06-17](images/prob-severe-kilx.png)
 
 - **Which file.** The newest file timed at or before the scan's start (a Level
-  II volume's start, a Level III cut's time), at most 8 minutes earlier. Files
-  are timed every two minutes. On a quiet day they reach the bucket a median
-  105 s later, so a live scan gets a file two to four minutes older than its
-  start. On a busy day the feed can fall behind by 5 to 20 minutes (2026-06-25
-  evening), and a live scan is then served with `"drawn":false` until a file
-  in the window arrives.
+  II volume's start, a Level III cut's time), at most 20 minutes earlier, as
+  for the storm tracks. Files are timed every two minutes. On a quiet day they
+  reach the bucket a median 105 s later, so a live scan gets a file two to
+  four minutes older than its start. On a busy day the feed can fall behind by
+  5 to 19 minutes (2026-06-25 evening); the outlines are then that much older
+  than the echoes, which `valid_time` shows.
   Each file is downloaded once for every site and request, and the three
   newest stay decoded.
 - **The PNG** outlines each object in the colour of its ProbSevere, the
@@ -406,7 +406,7 @@ curl -s -D - -o ilx.png \
   `"overlays":[{"name":"prob_severe","drawn":true,"valid_time":"2026-06-17T21:58:39Z","product":"ProbSevere 3.0","objects":17,"shown":7}]`:
   the file's time and version, how many objects met the view (the PNG's map,
   or the scan's extent in GeoJSON) and how many were drawn; or `"drawn":false`
-  when no file is in those 8 minutes. A site outside the contiguous US is
+  when no file is in those 20 minutes. A site outside the contiguous US is
   drawn with `"objects":0`.
 
 The value is a comma-separated list of names; an empty value, an empty name or

@@ -69,6 +69,25 @@ func (p *Pipeline) overlayNames(names []string) ([]string, error) {
 	return slices.Compact(slices.Sorted(slices.Values(names))), nil
 }
 
+// overlayRequest validates r's overlay names, sorting them and dropping
+// repeats, and its track limit, which needs a storm-track overlay and moves
+// into the render options.
+func (p *Pipeline) overlayRequest(r *Request) error {
+	names, err := p.overlayNames(r.Overlays)
+	if err != nil {
+		return err
+	}
+	r.Overlays = names
+	if r.TrackLimit == nil {
+		return nil
+	}
+	if !slices.Contains(names, scan.OverlayStormTracks) && !slices.Contains(names, scan.OverlayStormTrackHistory) {
+		return &scan.Error{Code: scan.Unsupported, Detail: "[track_limit] needs overlay=storm_tracks or storm_track_history"}
+	}
+	r.Opts.TrackLimit = *r.TrackLimit
+	return nil
+}
+
 // overlayMatch is one requested overlay family, the names of it requested
 // (sorted) and the object it matched for a scan; ref is nil when there was
 // none.

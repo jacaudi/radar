@@ -22,10 +22,11 @@ func (tracksOverlay) Match(_ context.Context, ref scan.Ref) (*scan.Ref, error) {
 }
 
 func (tracksOverlay) Load(_ context.Context, m scan.Ref, names []string, dst *scan.Overlays) ([]scan.OverlayStatus, error) {
-	dst.StormTracks = &scan.StormTracks{VolumeTime: m.ScanTime, Cells: make([]scan.StormCell, 3)}
+	st := &scan.StormTracks{VolumeTime: m.ScanTime, Cells: make([]scan.StormCell, 3), Shown: 3}
+	dst.StormTracks = st
 	sts := make([]scan.OverlayStatus, len(names))
 	for i, n := range names {
-		sts[i] = scan.StormTracksStatus(n, m.ScanTime, 3)
+		sts[i] = scan.StormTracksStatus(n, m.ScanTime, 3, &st.Shown)
 	}
 	return sts, nil
 }
@@ -62,7 +63,7 @@ func TestOverlayStormTracksIsDrawnAndReported(t *testing.T) {
 		t.Errorf("renderer got storm tracks %+v", st)
 	}
 	vt := scan.Timestamp(when.Add(-6 * time.Minute)).String()
-	want := `"overlays":[{"name":"storm_tracks","drawn":true,"volume_time":"` + vt + `","cells":3}]`
+	want := `"overlays":[{"name":"storm_tracks","drawn":true,"volume_time":"` + vt + `","cells":3,"shown":3}]`
 	if h := rec.Header().Get("X-Radar-Metadata"); !strings.Contains(h, want) {
 		t.Errorf("X-Radar-Metadata = %s, want it to hold %s", h, want)
 	}
@@ -129,7 +130,7 @@ func TestOverlayHistoryAndBoth(t *testing.T) {
 	e := newEnv(t, withTracks)
 	vt := scan.Timestamp(when.Add(-6 * time.Minute)).String()
 	status := func(name string) string {
-		return `{"name":"` + name + `","drawn":true,"volume_time":"` + vt + `","cells":3}`
+		return `{"name":"` + name + `","drawn":true,"volume_time":"` + vt + `","cells":3,"shown":3}`
 	}
 	for q, want := range map[string]string{
 		"overlay=storm_track_history":              `"overlays":[` + status("storm_track_history") + `]`,
@@ -139,5 +140,38 @@ func TestOverlayHistoryAndBoth(t *testing.T) {
 		if h := rec.Header().Get("X-Radar-Metadata"); rec.Code != http.StatusOK || !strings.Contains(h, want) {
 			t.Errorf("%s: status %d, X-Radar-Metadata %s; want it to hold %s", q, rec.Code, h, want)
 		}
+	}
+}
+
+// TestTrackLimitValues: anything but auto, all or 1-50 is a 400; so is a
+// track_limit without a storm-track overlay (owner, issue #49).
+func TestTrackLimitValues(t *testing.T) {
+	const detail = "track_limit must be auto, all or a whole number from 1 to 50"
+	for _, q := range []string{"track_limit=", "track_limit=0", "track_limit=51", "track_limit=05", "track_limit=Auto", "track_limit=some"} {
+		e := newEnv(t, withTracks)
+		b := wantEnvelope(t, e.get(t, "/v1/scan/ATX?overlay=storm_tracks&"+q), http.StatusBadRequest, "unsupported")
+		if b.Detail != detail {
+			t.Errorf("%s: detail %q", q, b.Detail)
+		}
+	}
+	e := newEnv(t, withTracks)
+	b := wantEnvelope(t, e.get(t, "/v1/scan/ATX?track_limit=5"), http.StatusBadRequest, "unsupported")
+	if b.Detail != "[track_limit] needs overlay=storm_tracks or storm_track_history" {
+		t.Errorf("without an overlay: detail %q", b.Detail)
+	}
+	for q, want := range map[string]scan.TrackLimit{
+		"track_limit=auto": {}, "track_limit=all": {All: true}, "track_limit=7": {N: 7},
+	} {
+		rec := e.get(t, "/v1/scan/ATX?overlay=storm_tracks&"+q)
+		if rec.Code != http.StatusOK || e.png.seen().TrackLimit != want {
+			t.Errorf("%s: status %d, renderer limit %+v, want %+v", q, rec.Code, e.png.seen().TrackLimit, want)
+		}
+	}
+}
+
+func TestTrackLimitInOpenAPI(t *testing.T) {
+	rec := newEnv(t, withTracks).get(t, "/openapi.json")
+	if !strings.Contains(rec.Body.String(), `"name":"track_limit"`) {
+		t.Error("OpenAPI has no track_limit parameter")
 	}
 }

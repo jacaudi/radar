@@ -50,10 +50,11 @@ func (o *fakeOverlay) Load(_ context.Context, m scan.Ref, names []string, dst *s
 	if o.loadErr != nil {
 		return nil, o.loadErr
 	}
-	dst.StormTracks = &scan.StormTracks{VolumeTime: m.ScanTime, Cells: make([]scan.StormCell, o.cells)}
+	st := &scan.StormTracks{VolumeTime: m.ScanTime, Cells: make([]scan.StormCell, o.cells)}
+	dst.StormTracks = st
 	sts := make([]scan.OverlayStatus, len(names))
 	for i, n := range names {
-		sts[i] = scan.StormTracksStatus(n, m.ScanTime, o.cells)
+		sts[i] = scan.StormTracksStatus(n, m.ScanTime, o.cells, &st.Shown)
 	}
 	return sts, nil
 }
@@ -390,5 +391,56 @@ func TestMissingStormTracksReportEveryName(t *testing.T) {
 	want := []scan.OverlayStatus{{Name: scan.OverlayStormTrackHistory}, {Name: scan.OverlayStormTracks}}
 	if !slices.Equal(resp.Metadata.Overlays, want) {
 		t.Errorf("metadata overlays = %+v, want %+v", resp.Metadata.Overlays, want)
+	}
+}
+
+func withTrackLimit(l scan.TrackLimit) func(*Request) {
+	return func(r *Request) { r.TrackLimit = &l }
+}
+
+// TestTrackLimitNeedsAStormTrackOverlay: track_limit alone, even auto, is
+// unsupported, and nothing is fetched (owner, issue #49).
+func TestTrackLimitNeedsAStormTrackOverlay(t *testing.T) {
+	pt, _ := newOverlayParts(t)
+	_, err := pt.p.Serve(t.Context(), req(withTrackLimit(scan.TrackLimit{})))
+	se := wantCode(t, err, scan.Unsupported)
+	if !strings.Contains(se.Detail, "track_limit") {
+		t.Errorf("detail %q", se.Detail)
+	}
+	if pt.l2.latest.Load() != 0 {
+		t.Error("the request reached discovery")
+	}
+}
+
+// TestTrackLimitReachesTheRendererAndTheMetadata: the limit is the
+// renderer's, and the metadata reports the cells it drew.
+func TestTrackLimitReachesTheRendererAndTheMetadata(t *testing.T) {
+	pt, ov := newOverlayParts(t)
+	ov.set(func(o *fakeOverlay) { o.match = nst(when) })
+	pt.png.onDraw = func(o scan.RenderOptions) { o.Overlays.StormTracks.Shown = 2 }
+	resp := mustServe(t, pt.p, req(withOverlays(scan.OverlayStormTracks), withTrackLimit(scan.TrackLimit{N: 5})))
+	if o, _, _ := pt.png.seen(); o.TrackLimit != (scan.TrackLimit{N: 5}) {
+		t.Errorf("renderer got limit %+v", o.TrackLimit)
+	}
+	if st := resp.Metadata.Overlays[0]; st.Shown == nil || *st.Shown != 2 || *st.Cells != 3 {
+		t.Errorf("status %+v, want cells 3 shown 2", st)
+	}
+}
+
+// TestTrackLimitJoinsTheCacheKeyOnlyWhenNotAuto: auto, sent or not, is one
+// payload; all and n are their own.
+func TestTrackLimitJoinsTheCacheKeyOnlyWhenNotAuto(t *testing.T) {
+	pt, ov := newOverlayParts(t)
+	ov.set(func(o *fakeOverlay) { o.match = nst(when) })
+	tracks := withOverlays(scan.OverlayStormTracks)
+	none := mustServe(t, pt.p, req(tracks))
+	auto := mustServe(t, pt.p, req(tracks, withTrackLimit(scan.TrackLimit{})))
+	all := mustServe(t, pt.p, req(tracks, withTrackLimit(scan.TrackLimit{All: true})))
+	five := mustServe(t, pt.p, req(tracks, withTrackLimit(scan.TrackLimit{N: 5})))
+	if !auto.CacheHit || auto.Validator != none.Validator {
+		t.Error("an explicit auto is not the request without track_limit")
+	}
+	if all.CacheHit || five.CacheHit || all.Validator == none.Validator || five.Validator == all.Validator {
+		t.Error("all or n shared a payload")
 	}
 }

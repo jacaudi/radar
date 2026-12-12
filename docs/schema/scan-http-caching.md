@@ -59,6 +59,8 @@ Every `200` and `304` carries a weak entity tag: `W/"<32 hex digits>"`, with
   each one matched, such as the NST file of `storm_tracks` (or none): the tag
   changes when the NST for the scan is published, and `overlay=a,b`,
   `overlay=b,a` and `overlay=a,a,b` share one;
+- `track_limit`, when it is not `auto` (`track_limit=auto` shares the tag of
+  the request without one);
 - the `require` value it was served under;
 - the service version, so a release that draws the same scan differently gets
   a new tag;
@@ -163,7 +165,8 @@ A cache keys on the URL as a string, so one image should have one URL:
 - no unknown parameters. The service ignores them, but each one is a separate
   cache entry in front of it;
 - `at` in UTC, RFC 3339 with `Z` and whole seconds;
-- `overlay` names sorted and listed once.
+- `overlay` names sorted and listed once;
+- `track_limit=auto` left out: it is the default.
 
 The pinned URL of a scan is `at=<scan_time>`, with `scan_time` taken from
 `X-Radar-Metadata`. It resolves to the same scan, because `at` serves the

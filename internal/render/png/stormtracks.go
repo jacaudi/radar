@@ -1,6 +1,10 @@
 package png
 
 import (
+	"math"
+	"slices"
+
+	"github.com/jacaudi/radar/internal/render"
 	"github.com/jacaudi/radar/internal/scan"
 )
 
@@ -25,22 +29,33 @@ const (
 	stormLabelPt  = 7.0 // the storm ID, bold
 )
 
-// stormTracks draws st's cells over the map: the tracks st asks for, then
-// every cell's current position. It returns, for each cell whose current
-// position is on the map, the spot its ID label is placed around; each such
-// cell's circle is a marker labels keep clear of. A nil st or one with no
-// cells draws nothing.
-func (a *annotator) stormTracks(st *scan.StormTracks) []spot {
+// The track limit's auto rule (owner, issue #49): at most autoCells cells at
+// the default map size, scaled by map area and never below minAutoCells, none
+// within autoSpacingPx of a stronger kept cell.
+const (
+	autoCells     = 12
+	minAutoCells  = 3
+	autoSpacingPx = 50.0
+)
+
+// stormTracks draws the cells of st that limit keeps: the tracks st asks
+// for, then each cell's current position, and sets st.Shown to how many it
+// drew. It returns, for each drawn cell whose current position is on the
+// map, the spot its ID label is placed around; each such cell's circle is a
+// marker labels keep clear of. A nil st or one with no cells draws nothing.
+func (a *annotator) stormTracks(st *scan.StormTracks, limit scan.TrackLimit) []spot {
 	if st == nil || len(st.Cells) == 0 {
 		return nil
 	}
+	cells := a.keepCells(st.Cells, limit)
+	st.Shown = len(cells)
 	// Whatever is drawn after the tracks gets the context as it was.
 	a.dc.Push()
 	defer a.dc.Pop()
 	a.dc.SetLineCapRound()
 	a.dc.SetLineJoinRound()
 	// Lines first, so no line crosses a marker.
-	for _, c := range st.Cells {
+	for _, c := range cells {
 		if st.History && len(c.Past) > 0 {
 			a.trackLine(append([][2]float64{c.Current}, c.Past...), true)
 		}
@@ -49,7 +64,7 @@ func (a *annotator) stormTracks(st *scan.StormTracks) []spot {
 		}
 	}
 	var spots []spot
-	for _, c := range st.Cells {
+	for _, c := range cells {
 		if st.History {
 			a.trackMarks(c.Past, a.cross)
 		}
@@ -61,6 +76,45 @@ func (a *annotator) stormTracks(st *scan.StormTracks) []spot {
 		}
 	}
 	return spots
+}
+
+// keepCells is the cells limit keeps, strongest first: every cell for all;
+// else only cells whose current position is on the map, the n strongest for
+// an explicit n, and for auto the strongest, at most autoCap, none within
+// autoSpacingPx of a stronger kept one.
+func (a *annotator) keepCells(cells []scan.StormCell, limit scan.TrackLimit) []scan.StormCell {
+	if limit.All {
+		return cells
+	}
+	capN, spacing := limit.N, 0.0
+	if capN == 0 {
+		capN, spacing = a.autoCap(), autoSpacingPx
+	}
+	var kept []scan.StormCell
+	var at []spot
+	for _, i := range render.StrongestFirst(cells) {
+		if len(kept) == capN {
+			break
+		}
+		c := cells[i]
+		s, on := a.v.onMap(c.Current[0], c.Current[1], c.ID)
+		if !on || slices.ContainsFunc(at, func(k spot) bool { return math.Hypot(s.x-k.x, s.y-k.y) < spacing }) {
+			continue
+		}
+		kept, at = append(kept, c), append(at, s)
+	}
+	return kept
+}
+
+// autoCap is auto's cell cap for this map: autoCells at the default request's
+// map, scaled by map area, never below minAutoCells.
+func (a *annotator) autoCap() int {
+	l, err := newLayout(scan.DefaultRenderOptions(), a.style)
+	if err != nil {
+		return autoCells
+	}
+	scale := float64(a.v.w*a.v.h) / float64(l.ax.Dx()*l.ax.Dy())
+	return max(minAutoCells, int(math.Round(autoCells*scale)))
 }
 
 // trackLine strokes a track through pts, black on a white casing, dashed or

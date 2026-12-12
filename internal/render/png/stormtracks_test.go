@@ -232,3 +232,88 @@ func geoOffset(pt [2]float64, az, km float64) [2]float64 {
 	lat, lon := geo.Direct(pt[1], pt[0], az*math.Pi/180, km*1000)
 	return [2]float64{lon, lat}
 }
+
+// gridCells are n cells on a grid around d's radar, 30 km apart (about 100
+// px at the default view), the first strongest: cell k has max dBZ 70-k.
+func gridCells(d *scan.DecodedScan, n int) []scan.StormCell {
+	var cells []scan.StormCell
+	for k := range n {
+		x, y := float64(k%5-2)*30, float64(k/5-2)*30
+		lat, lon := geo.Direct(d.RadarLat, d.RadarLon, math.Atan2(x, y), math.Hypot(x, y)*1000)
+		cells = append(cells, scan.StormCell{ID: string(rune('A'+k)) + "0", MaxDBZ: 70 - k, Current: [2]float64{lon, lat}})
+	}
+	return cells
+}
+
+// renderLimited draws cells under limit at size w x h and returns the storm
+// labels placed and the overlay's Shown.
+func renderLimited(t *testing.T, d *scan.DecodedScan, cells []scan.StormCell, limit scan.TrackLimit, w, h int) ([]string, int) {
+	t.Helper()
+	st := &scan.StormTracks{Forecast: true, Cells: cells}
+	opts := withTracks(st)
+	opts.Width, opts.Height, opts.TrackLimit = w, h, limit
+	_, rep := renderReport(t, mustRenderer(t, bareStyle()), d, maskFor(t, d), opts)
+	return labelTexts(rep, kindStorm), st.Shown
+}
+
+// TestTrackLimitAutoKeepsTheTwelveStrongest: at the default size auto keeps
+// the 12 strongest cells on the map (owner, issue #49).
+func TestTrackLimitAutoKeepsTheTwelveStrongest(t *testing.T) {
+	d := loadScan(t, "l2-storm")
+	cells := gridCells(d, 20)
+	got, shown := renderLimited(t, d, cells, scan.TrackLimit{}, 1000, 1100)
+	var want []string
+	for _, c := range cells[:12] {
+		want = append(want, c.ID)
+	}
+	slices.Sort(want)
+	if !slices.Equal(got, want) || shown != 12 {
+		t.Errorf("auto drew %v (shown %d), want %v", got, shown, want)
+	}
+}
+
+// TestTrackLimitAutoScalesWithTheMap: the cap is 12 at the default map,
+// scaled by map area, never below 3.
+func TestTrackLimitAutoScalesWithTheMap(t *testing.T) {
+	d := loadScan(t, "l2-storm")
+	cells := gridCells(d, 25)
+	for _, c := range []struct{ w, h, want int }{{400, 400, 3}, {1400, 1540, 24}} {
+		if _, shown := renderLimited(t, d, cells, scan.TrackLimit{}, c.w, c.h); shown != c.want {
+			t.Errorf("%dx%d: shown %d, want %d", c.w, c.h, shown, c.want)
+		}
+	}
+}
+
+// TestTrackLimitAutoSpacesCellsApart: a weaker cell within 50 px of a
+// stronger kept one is dropped; off-map cells never count.
+func TestTrackLimitAutoSpacesCellsApart(t *testing.T) {
+	d := loadScan(t, "l2-storm")
+	near := func(c scan.StormCell, az, km float64, id string, dbz int) scan.StormCell {
+		lat, lon := geo.Direct(c.Current[1], c.Current[0], az*math.Pi/180, km*1000)
+		return scan.StormCell{ID: id, MaxDBZ: dbz, Current: [2]float64{lon, lat}}
+	}
+	base := gridCells(d, 2)
+	cells := slices.Concat(base, []scan.StormCell{
+		near(base[0], 90, 10, "X0", 65),                    // about 32 px east of A0: dropped
+		near(base[0], 270, 20, "Y0", 64),                   // about 65 px west of A0, clear of B0: kept
+		{ID: "Z0", MaxDBZ: 80, Current: offset(d, 0, 400)}, // off the map
+	})
+	got, shown := renderLimited(t, d, cells, scan.TrackLimit{}, 1000, 1100)
+	if want := []string{"A0", "B0", "Y0"}; !slices.Equal(got, want) || shown != 3 {
+		t.Errorf("auto drew %v (shown %d), want %v", got, shown, want)
+	}
+}
+
+// TestTrackLimitAllAndN: all draws every cell; n the n strongest on the
+// map, however close.
+func TestTrackLimitAllAndN(t *testing.T) {
+	d := loadScan(t, "l2-storm")
+	cells := gridCells(d, 20)
+	cells = append(cells, scan.StormCell{ID: "Z9", MaxDBZ: 80, Current: offset(d, 0, 400)})
+	if got, shown := renderLimited(t, d, cells, scan.TrackLimit{All: true}, 1000, 1100); len(got) != 20 || shown != 21 {
+		t.Errorf("all: %d labels, shown %d; want 20 (Z9 is off the map) and 21", len(got), shown)
+	}
+	if got, shown := renderLimited(t, d, cells, scan.TrackLimit{N: 3}, 1000, 1100); !slices.Equal(got, []string{"A0", "B0", "C0"}) || shown != 3 {
+		t.Errorf("3: drew %v, shown %d", got, shown)
+	}
+}

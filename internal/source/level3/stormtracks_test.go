@@ -105,8 +105,13 @@ func TestStormTracksLoadPlacesCellsOnTheMap(t *testing.T) {
 	}
 	// O0 from the tabular block: 223/54, then forecasts 218/48 213/42 205/37 195/33.
 	o0 := dst.StormTracks.Cells[0]
-	if o0.ID != "O0" || len(o0.Past) != 9 || len(o0.Forecast) != 4 {
-		t.Fatalf("first cell = %s with %d past, %d forecast", o0.ID, len(o0.Past), len(o0.Forecast))
+	if o0.ID != "O0" || len(o0.Past) != 9 || len(o0.Forecast) != 4 || o0.MaxDBZ != 46 {
+		t.Fatalf("first cell = %s with %d past, %d forecast, %d dBZ", o0.ID, len(o0.Past), len(o0.Forecast), o0.MaxDBZ)
+	}
+	// The status reports what the renderer drew: it reads Shown after the render.
+	dst.StormTracks.Shown = 4
+	if sts[0].Shown == nil || *sts[0].Shown != 4 {
+		t.Errorf("status shown = %v, want the renderer's 4", sts[0].Shown)
 	}
 	for k, want := range [][2]float64{{223, 54}, {218, 48}, {213, 42}, {205, 37}, {195, 33}} {
 		pt := o0.Current

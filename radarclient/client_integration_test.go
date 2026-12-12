@@ -209,6 +209,9 @@ func TestIntegration_PNGGeoJSONEncodingsAndAnErrorPath(t *testing.T) {
 			if lag := scan.Metadata.ScanTime.Sub(s.VolumeTime); s.Drawn && (lag < 0 || lag > 20*time.Minute) {
 				t.Errorf("%s from %v drawn over a scan at %v", s.Name, s.VolumeTime, scan.Metadata.ScanTime)
 			}
+			if s.Drawn && (s.Shown > s.Cells || s.Shown > 12) {
+				t.Errorf("%s shown %d of %d cells, want at most 12 under the default track limit", s.Name, s.Shown, s.Cells)
+			}
 		}
 	})
 

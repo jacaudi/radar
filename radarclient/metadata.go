@@ -60,6 +60,8 @@ type OverlayStatus struct {
 	Drawn      bool
 	VolumeTime time.Time // zero when not drawn
 	Cells      int
+	// Shown is how many of the Cells were drawn under WithTrackLimit.
+	Shown int
 }
 
 // metadataWire is the JSON shape. It exists because scan_time crosses the
@@ -87,6 +89,7 @@ type metadataWire struct {
 		Drawn      bool   `json:"drawn"`
 		VolumeTime string `json:"volume_time"`
 		Cells      int    `json:"cells"`
+		Shown      int    `json:"shown"`
 	} `json:"overlays"`
 }
 
@@ -112,7 +115,7 @@ func decodeMetadata(raw []byte) (Metadata, error) {
 	}
 	var overlays []OverlayStatus
 	for _, o := range w.Overlays {
-		st := OverlayStatus{Name: Overlay(o.Name), Drawn: o.Drawn, Cells: o.Cells}
+		st := OverlayStatus{Name: Overlay(o.Name), Drawn: o.Drawn, Cells: o.Cells, Shown: o.Shown}
 		if o.VolumeTime != "" {
 			vt, err := time.Parse(time.RFC3339, o.VolumeTime)
 			if err != nil {

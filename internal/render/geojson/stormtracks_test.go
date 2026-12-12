@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"math"
 	"reflect"
+	"slices"
 	"testing"
 	"time"
 
@@ -30,7 +31,7 @@ func twoCells() *scan.StormTracks {
 		Forecast:   true, History: true,
 		Cells: []scan.StormCell{
 			{
-				ID: "A0", Current: [2]float64{-97.1234567, 35.7654321},
+				ID: "A0", MaxDBZ: 57, Current: [2]float64{-97.1234567, 35.7654321},
 				Past:     [][2]float64{{-97.2, 35.8}, {-97.3, 35.85}},
 				Forecast: [][2]float64{{-97.0, 35.7}, {-96.9, 35.65}, {-96.8, 35.6}},
 			},
@@ -185,6 +186,72 @@ func TestStormTrackFeaturesFollowTheNames(t *testing.T) {
 		}
 		if !reflect.DeepEqual(got, c.kinds) {
 			t.Errorf("forecast %v history %v: kinds %v, want %v", c.forecast, c.history, got, c.kinds)
+		}
+	}
+}
+
+// TestCurrentPointsCarryMaxDBZ: every current point has max_dbz, null when
+// the product gave none.
+func TestCurrentPointsCarryMaxDBZ(t *testing.T) {
+	d, ex, opts := clippedScan(t, "tlx-n0b", floorDBZ)
+	opts.Overlays.StormTracks = twoCells()
+	payload, _, err := newRenderer().Render(t.Context(), d, ex, opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, tracks := overlayFeatures(t, payload)
+	got := map[string]any{}
+	for _, f := range tracks {
+		v, has := f.Properties["max_dbz"]
+		if f.Properties["kind"] != "current" {
+			if has {
+				t.Errorf("a %v feature has max_dbz", f.Properties["kind"])
+			}
+			continue
+		}
+		if !has {
+			t.Errorf("current point of %v has no max_dbz", f.Properties["storm_id"])
+		}
+		id, _ := f.Properties["storm_id"].(string)
+		got[id] = v
+	}
+	if want := map[string]any{"A0": 57.0, "B0": nil}; !reflect.DeepEqual(got, want) {
+		t.Errorf("max_dbz = %v, want %v", got, want)
+	}
+}
+
+// TestGeoJSONTrackLimit: auto and all keep every cell; n keeps the n
+// strongest; Shown counts the cells written (owner, issue #49).
+func TestGeoJSONTrackLimit(t *testing.T) {
+	d, ex, opts := clippedScan(t, "tlx-n0b", floorDBZ)
+	for _, c := range []struct {
+		limit scan.TrackLimit
+		want  []string
+	}{
+		{scan.TrackLimit{}, []string{"A0", "B0", "C0"}},
+		{scan.TrackLimit{All: true}, []string{"A0", "B0", "C0"}},
+		{scan.TrackLimit{N: 2}, []string{"A0", "C0"}},
+		{scan.TrackLimit{N: 1}, []string{"C0"}},
+	} {
+		st := &scan.StormTracks{Forecast: true, Cells: []scan.StormCell{
+			{ID: "A0", MaxDBZ: 50, Current: [2]float64{-97, 35}},
+			{ID: "B0", MaxDBZ: 40, Current: [2]float64{-98, 36}},
+			{ID: "C0", MaxDBZ: 60, Current: [2]float64{-99, 37}},
+		}}
+		opts.Overlays.StormTracks, opts.TrackLimit = st, c.limit
+		payload, _, err := newRenderer().Render(t.Context(), d, ex, opts)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, tracks := overlayFeatures(t, payload)
+		var got []string
+		for _, f := range tracks {
+			id, _ := f.Properties["storm_id"].(string)
+			got = append(got, id)
+		}
+		slices.Sort(got)
+		if !slices.Equal(got, c.want) || st.Shown != len(c.want) {
+			t.Errorf("%+v: cells %v (shown %d), want %v", c.limit, got, st.Shown, c.want)
 		}
 	}
 }

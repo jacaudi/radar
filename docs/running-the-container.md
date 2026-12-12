@@ -330,12 +330,28 @@ curl -s -D - -o lsx.png \
   the same `features` array, each with `"layer":"storm_tracks"`, `storm_id` and
   `kind`: `current` always, `forecast_track` and `forecast` with
   `storm_tracks`, `past_track` and `past` with `storm_track_history`. The
-  current and forecast points carry `minutes` (0, 15, 30, …). Filter on
+  current and forecast points carry `minutes` (0, 15, 30, …), and every
+  current point the cell's `max_dbz` (`null` when the product has none). Filter on
   `layer` to style them apart. The isobands are unchanged.
+- **How many cells.** `track_limit` decides, so an outbreak does not bury the
+  image in lines:
+  - `auto`, the default: on a PNG, the strongest cells by maximum reflectivity
+    (block 2's DBZM; the product's list order breaks ties), only cells on the
+    map, at most 12 at the default size (scaled by map area, at least 3), and
+    none within 50 px of a stronger kept cell. In GeoJSON every cell, since a
+    client filters its own data.
+  - `all`: every cell.
+  - `1` to `50`: the n strongest; on a PNG, the n strongest on the map.
+
+  `track_limit` without `overlay=storm_tracks` or `storm_track_history` is
+  `400 unsupported`, and so is any other value (`track_limit must be auto,
+  all or a whole number from 1 to 50`). `auto` is the request without it,
+  with the same cache entry and ETag.
 - **The metadata** reports each requested name, in name order:
   `"overlays":[{"name":"storm_tracks","drawn":true,"volume_time":
-  "2025-05-16T19:49:43Z","cells":36}]`, or `"drawn":false` when the radar
-  published no NST in those 20 minutes. A volume without storms is drawn with
+  "2025-05-16T19:49:43Z","cells":36,"shown":12}]`, where `shown` is how many
+  of the `cells` were drawn; or `"drawn":false` when the radar published no
+  NST in those 20 minutes. A volume without storms is drawn with
   `"cells":0`. Both names read the same NST, listed and downloaded once.
 
 The value is a comma-separated list of names; an empty value, an empty name or

@@ -85,6 +85,25 @@ an NST with no symbology block. It is drawn with `"cells":0`.
   isobands' are. The isobands and the `metadata` member are unchanged. Every
   cell is included, because GeoJSON has no view.
 
+- **How many cells (owner, 2026-12-12).** `track_limit=auto|all|<n>` (n 1–50)
+  keeps an outbreak readable:
+  - `auto`, the default: on a PNG the cells are taken strongest first by
+    block 2's maximum reflectivity (DBZM), the product's list order breaking
+    ties. Only cells whose current position is on the map count. At most 12
+    are kept at the default request's map size, scaled by map area and never
+    below 3, and none within 50 px of a stronger kept cell. In GeoJSON every
+    cell is kept, because clients filter their own data.
+  - `all`: every cell.
+  - `n`: the n strongest (on the map, for a PNG).
+
+  The rule is option C of the proposal on #59. On the LSX outbreak it keeps
+  12 of the 32 cells on the map, and on KSHV at 2026-12-12 05:56Z 12 of 28,
+  covering every cluster. A cap alone bunched the kept cells, and spacing
+  alone still kept 18. `track_limit` needs a storm-track overlay; `auto`
+  adds nothing to the cache key, while `all` and `n` join it. Each status
+  gains `shown`, how many of its `cells` were drawn. The renderer sets
+  `StormTracks.Shown`, and the status points at it.
+
 ## 5. Decoding
 
 `nids.DecodeNST` reads the symbology block only, because block 3 can leave
@@ -96,7 +115,11 @@ cells out (LSX 2025-05-16 lists 34 of 36). It reads:
 - the packet 2 symbols nested in packet 24 as the forecast positions.
 
 It skips the top-level packet 2 marker, packet 6, packet 25 and unknown
-packets by their length. Positions are I,J in quarter kilometres east and
+packets by their length. It also reads block 2: its packet 8 text lines give
+each cell's maximum reflectivity on the `DBZM HGT` line, under the
+`STORM ID` line that names the page's cells. A product without block 2
+leaves the maxima unknown (0); a block 2 length that runs past what holds it
+is `decode_failed`. Positions are I,J in quarter kilometres east and
 north of the radar. `level3.StormTracks` converts them to lon/lat with a
 geodesic from the PDB's radar position, at bearing atan2(I, J) and distance
 hypot(I, J) × 250 m.

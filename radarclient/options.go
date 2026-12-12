@@ -279,6 +279,38 @@ func WithOverlays(overlays ...Overlay) SharedOption {
 	}}
 }
 
+// TrackLimit is how many storm cells a storm-track overlay draws.
+type TrackLimit string
+
+const (
+	// TrackLimitAuto is the service's default: on a PNG the strongest cells
+	// by maximum reflectivity, at most 12 at the default size (scaled by map
+	// area, at least 3), none within 50 px of a stronger one; in GeoJSON
+	// every cell.
+	TrackLimitAuto TrackLimit = "auto"
+	// TrackLimitAll draws every cell.
+	TrackLimitAll TrackLimit = "all"
+)
+
+// TrackLimitN keeps the n strongest cells; the service accepts 1 to 50.
+func TrackLimitN(n int) TrackLimit { return TrackLimit(strconv.Itoa(n)) }
+
+// WithTrackLimit sets how many storm cells WithOverlays' storm tracks draw.
+// The service answers 400 unsupported, surfacing as ErrUnsupported, for a
+// value outside auto, all and 1 to 50, and when no storm-track overlay is
+// asked for. Metadata.Overlays reports Cells and how many were Shown.
+//
+// The empty string is a no-op, as with WithRequire: track_limit= is never
+// sent.
+func WithTrackLimit(l TrackLimit) SharedOption {
+	return SharedOption{setShared: func(q url.Values) {
+		if l == "" {
+			return
+		}
+		q.Set("track_limit", string(l))
+	}}
+}
+
 // WithEncoding selects the response encoding. Unset means the service's
 // default of raw (app.py:188).
 func WithEncoding(e Encoding) SharedOption {

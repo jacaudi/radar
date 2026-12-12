@@ -296,3 +296,21 @@ func TestWithOverlays_StormTrackHistory(t *testing.T) {
 		t.Errorf("q[overlay] = %q, want %q", got, want)
 	}
 }
+
+func TestWithTrackLimit(t *testing.T) {
+	for _, c := range []struct {
+		l    TrackLimit
+		want string
+	}{{TrackLimitAuto, "auto"}, {TrackLimitAll, "all"}, {TrackLimitN(5), "5"}} {
+		q := url.Values{}
+		WithTrackLimit(c.l).applyGeoJSON(q)
+		if got := q.Get("track_limit"); got != c.want {
+			t.Errorf("q[track_limit] = %q, want %q", got, c.want)
+		}
+	}
+	q := url.Values{}
+	WithTrackLimit("").applyPNG(q)
+	if _, ok := q["track_limit"]; ok {
+		t.Errorf("an empty limit was sent: %v", q)
+	}
+}

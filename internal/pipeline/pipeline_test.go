@@ -215,7 +215,8 @@ type fakeRenderer struct {
 
 	calls atomic.Int32
 
-	onRender func() // set only while no render is running
+	onRender func()                   // set only while no render is running
+	onDraw   func(scan.RenderOptions) // called with each render's options
 
 	mu       sync.Mutex
 	payload  []byte
@@ -246,6 +247,9 @@ func (r *fakeRenderer) Render(_ context.Context, d *scan.DecodedScan, excluded [
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.opts = opts
+	if r.onDraw != nil {
+		r.onDraw(opts)
+	}
 	r.excluded = slices.Clone(excluded)
 	r.ref = slices.Clone(d.REF)
 	if r.err != nil {

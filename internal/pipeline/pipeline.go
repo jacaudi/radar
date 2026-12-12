@@ -53,6 +53,10 @@ type Request struct {
 	// Overlays names the overlays to draw over the scan, such as
 	// scan.OverlayStormTracks; empty draws none (issue #49).
 	Overlays []string
+	// TrackLimit is how many storm cells a storm-track overlay draws; nil
+	// when the caller did not say, which is auto. It needs a storm-track
+	// overlay.
+	TrackLimit *scan.TrackLimit
 }
 
 // Response is a served payload with the envelope that travels with it.
@@ -178,7 +182,7 @@ func (p *Pipeline) Serve(ctx context.Context, r Request) (Response, error) {
 	if err := rejectUnsupported(rend, format, r); err != nil {
 		return Response{}, err
 	}
-	if r.Overlays, err = p.overlayNames(r.Overlays); err != nil {
+	if err := p.overlayRequest(&r); err != nil {
 		return Response{}, err
 	}
 	product := cmp.Or(r.Product, src.DefaultProduct)
@@ -642,6 +646,10 @@ func cacheKey(ref scan.Ref, format string, opts scan.RenderOptions, minDBZ float
 	}
 	if ref.Tilt > 0 {
 		fields = append(fields, fmt.Sprintf("t%d", ref.Tilt))
+	}
+	// Auto, the default, adds nothing, so every other key stays as it was.
+	if k := opts.TrackLimit.Key(); k != "" {
+		fields = append(fields, "l"+k)
 	}
 	return strings.Join(fields, "|")
 }

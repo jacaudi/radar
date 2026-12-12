@@ -71,12 +71,12 @@ func (t StormTracks) Load(ctx context.Context, m scan.Ref, names []string, dst *
 		Forecast: slices.Contains(names, scan.OverlayStormTracks), History: slices.Contains(names, scan.OverlayStormTrackHistory),
 	}
 	for i, c := range p.Cells {
-		st.Cells[i] = scan.StormCell{ID: c.ID, Current: lonLat(c.Current), Past: lonLats(c.Past), Forecast: lonLats(c.Forecast)}
+		st.Cells[i] = scan.StormCell{ID: c.ID, MaxDBZ: c.MaxDBZ, Current: lonLat(c.Current), Past: lonLats(c.Past), Forecast: lonLats(c.Forecast)}
 	}
 	dst.StormTracks = st
 	sts := make([]scan.OverlayStatus, len(names))
 	for i, n := range names {
-		sts[i] = scan.StormTracksStatus(n, st.VolumeTime, len(st.Cells))
+		sts[i] = scan.StormTracksStatus(n, st.VolumeTime, len(st.Cells), &st.Shown)
 	}
 	return sts, nil
 }

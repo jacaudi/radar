@@ -1,6 +1,9 @@
 package scan
 
-import "time"
+import (
+	"strconv"
+	"time"
+)
 
 // The overlay parameter's names for the storm tracks of Level III NST,
 // product 58 (issue #49). Both draw each cell's current position and ID;
@@ -26,6 +29,10 @@ type StormTracks struct {
 	Cells      []StormCell
 	Forecast   bool
 	History    bool
+	// Shown is how many cells the renderer drew, set by the renderer under
+	// RenderOptions.TrackLimit; the statuses StormTracksStatus made point at
+	// it, so the metadata reports what was drawn.
+	Shown int
 }
 
 // StormCell is one storm cell's track. Positions are [lon, lat] degrees. Past
@@ -33,7 +40,10 @@ type StormTracks struct {
 // order, as many as the radar forecast: a step it could not forecast is
 // absent, so there may be fewer than four. A NEW cell has neither.
 type StormCell struct {
-	ID       string
+	ID string
+	// MaxDBZ is the cell's maximum reflectivity, dBZ; 0 when unknown. It
+	// ranks cells for RenderOptions.TrackLimit.
+	MaxDBZ   int
 	Current  [2]float64
 	Past     [][2]float64
 	Forecast [][2]float64
@@ -50,11 +60,53 @@ type OverlayStatus struct {
 	Drawn      bool       `json:"drawn"`
 	VolumeTime *Timestamp `json:"volume_time,omitempty"`
 	Cells      *int       `json:"cells,omitempty"`
+	Shown      *int       `json:"shown,omitempty"`
 }
 
 // StormTracksStatus is the status of the drawn storm-track overlay name: the
-// volume its tracks are from and how many cells it has, zero included.
-func StormTracksStatus(name string, volume time.Time, cells int) OverlayStatus {
+// volume its tracks are from, how many cells it has and how many were drawn
+// (zero included). shown is read when the metadata is encoded, after the
+// render: StormTracks.Shown.
+func StormTracksStatus(name string, volume time.Time, cells int, shown *int) OverlayStatus {
 	vt := Timestamp(volume)
-	return OverlayStatus{Name: name, Drawn: true, VolumeTime: &vt, Cells: &cells}
+	return OverlayStatus{Name: name, Drawn: true, VolumeTime: &vt, Cells: &cells, Shown: shown}
+}
+
+// TrackLimit is how many storm cells a storm-track overlay draws: the zero
+// value is auto (the strongest few, spaced apart on a PNG; every cell in
+// GeoJSON), All every cell, N the N strongest (owner, issue #49).
+type TrackLimit struct {
+	All bool
+	N   int
+}
+
+// MaxTrackLimit is the largest N a request may ask for.
+const MaxTrackLimit = 50
+
+// ParseTrackLimit parses the track_limit parameter: auto, all, or a whole
+// number from 1 to MaxTrackLimit in its canonical form.
+func ParseTrackLimit(s string) (TrackLimit, bool) {
+	switch s {
+	case "auto":
+		return TrackLimit{}, true
+	case "all":
+		return TrackLimit{All: true}, true
+	}
+	n, err := strconv.Atoi(s)
+	if err != nil || n < 1 || n > MaxTrackLimit || strconv.Itoa(n) != s {
+		return TrackLimit{}, false
+	}
+	return TrackLimit{N: n}, true
+}
+
+// Key is the limit's cache-key form: empty for auto, the default, so a
+// request that leaves it out keeps its key.
+func (l TrackLimit) Key() string {
+	switch {
+	case l.All:
+		return "all"
+	case l.N > 0:
+		return strconv.Itoa(l.N)
+	}
+	return ""
 }

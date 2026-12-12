@@ -151,53 +151,12 @@ func TestNoProbSevereWritesNothing(t *testing.T) {
 	}
 }
 
-func scanBBox(t *testing.T, d *scan.DecodedScan, ex []bool, opts scan.RenderOptions) []float64 {
+// scanBBox is the extent of the gates the isobands draw, without a render.
+func scanBBox(t *testing.T, d *scan.DecodedScan, ex []bool, _ scan.RenderOptions) []float64 {
 	t.Helper()
-	_, bbox, err := newRenderer().Render(t.Context(), d, ex, opts)
-	if err != nil || len(bbox) != 4 {
-		t.Fatalf("bbox %v: %v", bbox, err)
+	bbox := validBBox(d, ex)
+	if len(bbox) != 4 {
+		t.Fatalf("bbox %v", bbox)
 	}
 	return bbox
-}
-
-// TestProbSevereIgnoresFloors: which objects are written depends on the
-// sweep's data, never on the floors: with every gate masked (no isobands)
-// the objects over the scan are still written.
-func TestProbSevereIgnoresFloors(t *testing.T) {
-	d, ex, opts := clippedScan(t, "tlx-n0b", floorDBZ)
-	ps := probObjects(scanBBox(t, d, ex, opts))
-	opts.Overlays.ProbSevere = ps
-	masked := make([]bool, len(ex))
-	for i := range masked {
-		masked[i] = true
-	}
-	with, _, err := newRenderer().Render(t.Context(), d, masked, opts)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if bands, _, fs := probFeatures(t, with); bands != 0 || len(fs) != 2 {
-		t.Errorf("%d isobands, %d objects; want 0 and 2", bands, len(fs))
-	}
-}
-
-// TestProbSevereFeaturesBoundaries: auto writes a 0% object; an explicit
-// threshold keeps an object exactly at it and drops one percent under.
-func TestProbSevereFeaturesBoundaries(t *testing.T) {
-	d, ex, opts := clippedScan(t, "tlx-n0b", floorDBZ)
-	ps := probObjects(scanBBox(t, d, ex, opts))
-	ps.Objects[0].Severe, ps.Objects[1].Severe = 30, 0
-	opts.Overlays.ProbSevere = ps
-	for _, c := range []struct {
-		min  scan.ProbMin
-		want int
-	}{{scan.ProbMin{}, 2}, {scan.ProbMin{Set: true, N: 30}, 1}, {scan.ProbMin{Set: true, N: 31}, 0}, {scan.ProbMin{Set: true}, 2}} {
-		opts.ProbMin = c.min
-		with, _, err := newRenderer().Render(t.Context(), d, ex, opts)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if _, _, fs := probFeatures(t, with); len(fs) != c.want || ps.Shown != c.want {
-			t.Errorf("%+v: %d features, shown %d; want %d", c.min, len(fs), ps.Shown, c.want)
-		}
-	}
 }

@@ -270,6 +270,7 @@ type envCfg struct {
 	opts           []Option
 	mods           []func(*config.Config)
 	realGeoJSON    bool // serve format=geojson with the real renderer, not the fake
+	pipelineOpts   []pipeline.Option
 }
 
 // env is a server over a real pipeline with fake sources and renderers.
@@ -327,7 +328,7 @@ func newEnv(t *testing.T, mods ...func(*envCfg)) *env {
 			"l3": {Products: []string{"N0B", "N0Q"}, DefaultProduct: "N0B", Fetcher: e.l3},
 		},
 		renderers,
-		c, q, m, pipeline.WithClock(func() time.Time { return when.Add(ec.age) }))
+		c, q, m, append([]pipeline.Option{pipeline.WithClock(func() time.Time { return when.Add(ec.age) })}, ec.pipelineOpts...)...)
 	opts := append([]Option{WithAccessHook(e.hook.hook)}, ec.opts...)
 	e.h = New(p, ec.ready, m, ec.version, opts...)
 	return e

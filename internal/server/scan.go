@@ -56,6 +56,7 @@ type scanInput struct {
 	Require   string  `query:"require" doc:"Serve only a full image: sweep (the newest image whose sweep spans 360°) or volume (the newest complete volume). Any other value, the empty value included, returns 400."`
 	At        string  `query:"at" doc:"Serve the newest scan whose volume started at or before this RFC 3339 time (within 20 minutes), e.g. 2026-11-30T16:20:00Z; encode + as %2B. Any other value, the empty value included, returns 400."`
 	Tilt      string  `query:"tilt" doc:"The tilt to serve: 1 is the lowest elevation angle (the default), 2 the next, and so on, counting distinct angles, so a repeated or split cut is one tilt. Level III reflectivity has tilts 1 to 6 (N0B, NAB, N1B, NBB, N2B, N3B: 0.5° to 3.1° in current VCPs); a Level II volume has its VCP's. Any value that is not a whole number of 1 or more, the empty value included, returns 400; a tilt the scan does not have returns 404 listing the tilts it has."`
+	Overlay   string  `query:"overlay" doc:"Draw overlays over the scan: a comma-separated list of names. storm_tracks draws the radar's storm-cell tracks (Level III NST): the newest whose volume started at or before the scan, at most 20 minutes earlier; the metadata's overlays member says whether they were drawn and from which volume. Any other value, the empty value included, returns 400."`
 	// IfNoneMatch is here for the OpenAPI document; Resolve reads every field
 	// line of it into ifNoneMatch.
 	IfNoneMatch string `header:"If-None-Match" doc:"Entity tags from earlier responses (weak comparison). A listed tag that matches answers 304 Not Modified without rendering; * answers 304 only when the request would get a 200."`
@@ -183,6 +184,16 @@ func (in *scanInput) tilt() (int, error) {
 		return 0, newAPIError(scan.Unsupported, "tilt must be a whole number of 1 or more, such as tilt=2")
 	}
 	return n, nil
+}
+
+// overlays is the overlay parameter split at its commas; unset is nil. The
+// names are checked by the pipeline, which knows the configured overlays; an
+// empty value is one empty name, so it is refused there too.
+func (in *scanInput) overlays() []string {
+	if !in.present["overlay"] {
+		return nil
+	}
+	return strings.Split(in.raw["overlay"], ",")
 }
 
 // supplied lists the PNG-only parameters the caller sent.
@@ -409,6 +420,7 @@ func (s *service) scan(ctx context.Context, in *scanInput) (*scanOutput, error) 
 		At:                at,
 		Tilt:              tilt,
 		Fresh:             fresh,
+		Overlays:          in.overlays(),
 	})
 	if err != nil {
 		return nil, s.fail(ctx, source, format, err)

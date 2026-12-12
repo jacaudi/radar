@@ -1,0 +1,293 @@
+package probsevere
+
+import (
+	"context"
+	"errors"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/jacaudi/radar/internal/s3"
+	"github.com/jacaudi/radar/internal/scan"
+	"github.com/jacaudi/radar/internal/sites"
+)
+
+// fakeBucket holds objects by key and counts what is asked of it.
+type fakeBucket struct {
+	mu      sync.Mutex
+	objects map[string][]byte
+	gets    map[string]int
+	lists   []string
+	listErr error
+	getErr  error
+	gate    chan struct{} // when set, Get waits for it
+}
+
+func newBucket() *fakeBucket {
+	return &fakeBucket{objects: map[string][]byte{}, gets: map[string]int{}}
+}
+
+func (b *fakeBucket) List(_ context.Context, prefix, _ string) ([]s3.Object, []string, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.lists = append(b.lists, prefix)
+	if b.listErr != nil {
+		return nil, nil, b.listErr
+	}
+	var out []s3.Object
+	for k := range b.objects {
+		if strings.HasPrefix(k, prefix) {
+			out = append(out, s3.Object{Key: k, LastModified: time.Unix(0, 0)})
+		}
+	}
+	slices.SortFunc(out, func(a, c s3.Object) int { return strings.Compare(a.Key, c.Key) })
+	return out, nil, nil
+}
+
+func (b *fakeBucket) Get(_ context.Context, key string) ([]byte, error) {
+	if b.gate != nil {
+		<-b.gate
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.gets[key]++
+	if b.getErr != nil {
+		return nil, b.getErr
+	}
+	body, ok := b.objects[key]
+	if !ok {
+		return nil, &scan.Error{Code: scan.Internal, Detail: "no such key"}
+	}
+	return body, nil
+}
+
+// put adds a valid file of one 40% object at t and returns its key.
+func (b *fakeBucket) put(t time.Time) string {
+	k := Key(t)
+	body := strings.Replace(doc(feature(`"PROB":"40"`, `"PROB":"5"`, `"PROB":"20"`, `"PROB":"30"`, `"ID":"7"`)),
+		"20261212_071436 UTC", t.UTC().Format("20060102_150405")+" UTC", 1)
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.objects[k] = []byte(body)
+	return k
+}
+
+func (b *fakeBucket) getsOf(k string) int {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.gets[k]
+}
+
+var (
+	ilx  = sites.Site{Code: "ILX", ICAO: "KILX"}
+	base = time.Date(2026, 6, 17, 22, 0, 40, 0, time.UTC)
+)
+
+func refAt(t time.Time) scan.Ref { return scan.Ref{Source: scan.SourceL2, Site: ilx, ScanTime: t} }
+
+// TestKey: the bucket's layout, one prefix per UTC day.
+func TestKey(t *testing.T) {
+	if got := Key(time.Date(2026, 12, 12, 7, 14, 36, 0, time.UTC)); got != "ProbSevere/20261212/MRMS_PROBSEVERE_20261212_071436.json" {
+		t.Errorf("Key = %q", got)
+	}
+}
+
+// TestMatchNewestAtOrBeforeTheScan: the newest file timed at or before the
+// scan start and at most Window earlier is matched; a later file never is.
+func TestMatchNewestAtOrBeforeTheScan(t *testing.T) {
+	b := newBucket()
+	b.put(base.Add(-4 * time.Minute))
+	want := b.put(base.Add(-2 * time.Minute))
+	b.put(base.Add(time.Second)) // after the scan
+	o := newOverlay(b)
+	m, err := o.Match(t.Context(), refAt(base))
+	if err != nil || m == nil {
+		t.Fatalf("Match = %v, %v", m, err)
+	}
+	if m.Identity != want || !m.ScanTime.Equal(base.Add(-2*time.Minute)) || !slices.Equal(m.Locator, []string{want}) || m.Site != ilx {
+		t.Errorf("matched %+v, want %s", m, want)
+	}
+	// A file timed exactly at the scan start is at or before it.
+	exact := b.put(base)
+	if m, _ := o.Match(t.Context(), refAt(base)); m == nil || m.Identity != exact {
+		t.Errorf("matched %+v, want %s", m, exact)
+	}
+}
+
+// TestMatchWindow: a file more than Window older than the scan, or none at
+// all, matches nothing; that is no error.
+func TestMatchWindow(t *testing.T) {
+	b := newBucket()
+	b.put(base.Add(-Window - time.Second))
+	o := newOverlay(b)
+	if m, err := o.Match(t.Context(), refAt(base)); m != nil || err != nil {
+		t.Errorf("Match = %+v, %v; want nil, nil", m, err)
+	}
+	edge := b.put(base.Add(-Window))
+	if m, _ := o.Match(t.Context(), refAt(base)); m == nil || m.Identity != edge {
+		t.Errorf("Match = %+v, want %s", m, edge)
+	}
+}
+
+// TestMatchAcrossHourAndDay: the window is listed one hour prefix at a time,
+// so a scan just past midnight finds the previous day's last file, and no
+// listing reads a whole day.
+func TestMatchAcrossHourAndDay(t *testing.T) {
+	b := newBucket()
+	midnight := time.Date(2026, 6, 18, 0, 3, 0, 0, time.UTC)
+	want := b.put(midnight.Add(-5 * time.Minute))
+	o := newOverlay(b)
+	m, err := o.Match(t.Context(), refAt(midnight))
+	if err != nil || m == nil || m.Identity != want {
+		t.Fatalf("Match = %+v, %v; want %s", m, err, want)
+	}
+	wantLists := []string{"ProbSevere/20260617/MRMS_PROBSEVERE_20260617_23", "ProbSevere/20260618/MRMS_PROBSEVERE_20260618_00"}
+	if !slices.Equal(b.lists, wantLists) {
+		t.Errorf("listed %q, want %q", b.lists, wantLists)
+	}
+}
+
+// TestMatchIgnoresForeignKeys: a key that is not a ProbSevere file name is
+// skipped, not misread.
+func TestMatchIgnoresForeignKeys(t *testing.T) {
+	b := newBucket()
+	b.objects["ProbSevere/20260617/MRMS_PROBSEVERE_20260617_22_readme.txt"] = []byte("x")
+	o := newOverlay(b)
+	if m, err := o.Match(t.Context(), refAt(base)); m != nil || err != nil {
+		t.Errorf("Match = %+v, %v", m, err)
+	}
+}
+
+// TestMatchListError fails the match: the request fails as for storm tracks.
+func TestMatchListError(t *testing.T) {
+	b := newBucket()
+	b.listErr = &scan.Error{Code: scan.Internal, Detail: "listing failed"}
+	if _, err := newOverlay(b).Match(t.Context(), refAt(base)); err == nil {
+		t.Fatal("no error")
+	}
+}
+
+// TestLoad sets the overlay member and one status per name, pointing at the
+// counts the renderer sets.
+func TestLoad(t *testing.T) {
+	b := newBucket()
+	k := b.put(base)
+	o := newOverlay(b)
+	var dst scan.Overlays
+	sts, err := o.Load(t.Context(), ref(k, base), []string{scan.OverlayProbSevere}, &dst)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ps := dst.ProbSevere
+	if ps == nil || !ps.ValidTime.Equal(base) || ps.Product != "ProbSevere 3.0" || len(ps.Objects) != 1 {
+		t.Fatalf("overlay %+v", ps)
+	}
+	if o := ps.Objects[0]; o.Severe != 40 || o.Tor != 5 || o.Hail != 20 || o.Wind != 30 || o.ID != "7" {
+		t.Errorf("object %+v", o)
+	}
+	if len(sts) != 1 || sts[0].Name != scan.OverlayProbSevere || !sts[0].Drawn || sts[0].Objects != &ps.InView || sts[0].Shown != &ps.Shown {
+		t.Errorf("statuses %+v", sts)
+	}
+}
+
+// TestLoadFetchesEachFileOnce: one file serves every site and request, also
+// when they arrive together; each Load gets its own counts.
+func TestLoadFetchesEachFileOnce(t *testing.T) {
+	b := newBucket()
+	k := b.put(base)
+	b.gate = make(chan struct{})
+	o := newOverlay(b)
+	var wg sync.WaitGroup
+	got := make([]*scan.ProbSevere, 8)
+	for i := range got {
+		wg.Go(func() {
+			var dst scan.Overlays
+			if _, err := o.Load(t.Context(), ref(k, base), []string{scan.OverlayProbSevere}, &dst); err != nil {
+				t.Error(err)
+			}
+			got[i] = dst.ProbSevere
+		})
+	}
+	time.Sleep(20 * time.Millisecond)
+	close(b.gate)
+	wg.Wait()
+	var dst scan.Overlays
+	if _, err := o.Load(t.Context(), ref(k, base), []string{scan.OverlayProbSevere}, &dst); err != nil {
+		t.Fatal(err)
+	}
+	if n := b.getsOf(k); n != 1 {
+		t.Errorf("%d downloads of one file", n)
+	}
+	got[0].Shown = 99
+	if dst.ProbSevere == got[0] || dst.ProbSevere.Shown != 0 {
+		t.Error("loads share their counts")
+	}
+}
+
+// TestLoadKeepsTheNewestFiles: the KeepFiles newest stay decoded; an older
+// file (an at= scan) is decoded for its request but never evicts them.
+func TestLoadKeepsTheNewestFiles(t *testing.T) {
+	b := newBucket()
+	var keys []string
+	for i := range KeepFiles + 1 {
+		keys = append(keys, b.put(base.Add(time.Duration(i)*2*time.Minute)))
+	}
+	o := newOverlay(b)
+	load := func(i int) {
+		t.Helper()
+		var dst scan.Overlays
+		if _, err := o.Load(t.Context(), ref(keys[i], base), []string{scan.OverlayProbSevere}, &dst); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for i := range keys {
+		load(i)
+	}
+	for i := 1; i < len(keys); i++ { // the KeepFiles newest: cached
+		load(i)
+		if n := b.getsOf(keys[i]); n != 1 {
+			t.Errorf("file %d downloaded %d times", i, n)
+		}
+	}
+	load(0) // the oldest was evicted, and is fetched again without evicting
+	load(0)
+	if n := b.getsOf(keys[0]); n != 3 {
+		t.Errorf("oldest file downloaded %d times, want 3", n)
+	}
+	for i := 1; i < len(keys); i++ {
+		load(i)
+		if n := b.getsOf(keys[i]); n != 1 {
+			t.Errorf("after the old file, file %d downloaded %d times", i, n)
+		}
+	}
+}
+
+// TestLoadErrors: a failed download fails the load; a corrupt file is
+// decode_failed and is not kept, so a fixed object is read next time.
+func TestLoadErrors(t *testing.T) {
+	b := newBucket()
+	k := b.put(base)
+	b.getErr = &scan.Error{Code: scan.Internal, Detail: "download failed"}
+	o := newOverlay(b)
+	var dst scan.Overlays
+	if _, err := o.Load(t.Context(), ref(k, base), []string{scan.OverlayProbSevere}, &dst); err == nil {
+		t.Fatal("no error")
+	}
+	b.getErr = nil
+	b.objects[k] = []byte(`{"type":`)
+	_, err := o.Load(t.Context(), ref(k, base), []string{scan.OverlayProbSevere}, &dst)
+	var se *scan.Error
+	if !errors.As(err, &se) || se.Code != scan.DecodeFailed {
+		t.Fatalf("err = %v, want decode_failed", err)
+	}
+	b.put(base)
+	if _, err := o.Load(t.Context(), ref(k, base), []string{scan.OverlayProbSevere}, &dst); err != nil || dst.ProbSevere == nil {
+		t.Fatalf("after the fix: %v", err)
+	}
+}
+
+func ref(k string, t time.Time) scan.Ref {
+	return scan.Ref{Source: sourceName, Site: ilx, Identity: k, ScanTime: t, Locator: []string{k}}
+}

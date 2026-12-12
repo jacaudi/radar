@@ -272,3 +272,39 @@ from sweep 1 (the Doppler cut), and differential reflectivity and correlation
 coefficient from sweep 0 (the surveillance cut).
 
 NOAA public-domain data.
+
+## probsevere_v3_20260617_220241_ilx.json
+
+NOAA/CIMSS ProbSevere v3 (MRMS), the national file of 2026-06-17 22:02:41
+UTC, cut to the 26 objects whose mean position (`MLAT`, `MLON`) lies between
+38.0 and 42.5 °N and 93 and 86 °W, around KILX (issue #50):
+
+    source: s3://noaa-mrms-pds/ProbSevere/20260617/MRMS_PROBSEVERE_20260617_220241.json
+    fetched: 2026-12-12T07:17Z
+    sha256 (whole file): 1d225fff8e3f67f3bba83bc6a3720396ac573fe642451471110e9f159e4171d9
+    cut: jq -c '.features |= map(select(((.properties.MLAT|tonumber) > 38.0) and ((.properties.MLAT|tonumber) < 42.5) and ((.properties.MLON|tonumber) > -93) and ((.properties.MLON|tonumber) < -86)))'
+
+Values are unchanged; jq only re-serialises the JSON. Object 502517 near
+Decatur is ProbSevere 94, ProbHail 89, ProbWind 86, ProbTor 59. 75 KiB.
+
+## probsevere_v3_20261212_071436.json
+
+ProbSevere v3, the whole live national file of 2026-12-12 07:14:36 UTC: 11
+objects, every probability 0–1% (a quiet December night):
+
+    source: s3://noaa-mrms-pds/ProbSevere/20261212/MRMS_PROBSEVERE_20261212_071436.json
+    fetched: 2026-12-12T07:17Z
+    sha256 (as fetched): 15e451371e009291970d93ae5e90b67f16c1d109fe79c8edcfc962fe65106d68
+    cut: jq -c . (re-serialised only)
+
+## probsevere_v2_20250516_000040.json
+
+ProbSevere v2 (before v3 became operational in August 2025), the national
+file of 2025-05-16 00:00:40 UTC, cut to its first 3 objects. Its `product` is
+`ProbSevere` and its properties have no `ProbSevere` member; the `models`
+member is the same as v3's:
+
+    source: s3://noaa-mrms-pds/ProbSevere/20250516/MRMS_PROBSEVERE_20250516_000040.json
+    fetched: 2026-12-12T08:13Z
+    sha256 (whole file): 29c3ea64536d7bf906ca05253acf9c974d7b1d2b4f010ecda55f3ac04b645aea
+    cut: jq -c '.features |= .[0:3]'

@@ -36,8 +36,11 @@ func testProbSevere(d *scan.DecodedScan) *scan.ProbSevere {
 	}
 }
 
+// withProbSevere renders ps at 400×440: a render costs its pixel area (2.6 s
+// at the default 1000×1100 under -race, 0.8 s here), and no ProbSevere test
+// depends on the size.
 func withProbSevere(ps *scan.ProbSevere, m scan.ProbMin) scan.RenderOptions {
-	opts := scan.DefaultRenderOptions()
+	opts := smallOptions()
 	opts.Overlays.ProbSevere = ps
 	opts.ProbMin = m
 	return opts
@@ -50,6 +53,7 @@ func withProbSevere(ps *scan.ProbSevere, m scan.ProbMin) scan.RenderOptions {
 func TestProbSevereLabelsTheObjectsAtOrAboveTheThreshold(t *testing.T) {
 	d := loadScan(t, "l2-storm")
 	r := mustRenderer(t, fullStyle())
+	mask := maskFor(t, d)
 	for _, c := range []struct {
 		min    scan.ProbMin
 		labels []string
@@ -60,7 +64,7 @@ func TestProbSevereLabelsTheObjectsAtOrAboveTheThreshold(t *testing.T) {
 		{scan.ProbMin{Set: true, N: 100}, nil},
 	} {
 		ps := testProbSevere(d)
-		_, rep := renderReport(t, r, d, maskFor(t, d), withProbSevere(ps, c.min))
+		_, rep := renderReport(t, r, d, mask, withProbSevere(ps, c.min))
 		if got := labelTexts(rep, kindProbSevere); !slices.Equal(got, c.labels) {
 			t.Errorf("%+v: labels %v, want %v", c.min, got, c.labels)
 		}
@@ -90,8 +94,9 @@ func TestProbSevereOutlines(t *testing.T) {
 		t.Fatal(err)
 	}
 	v := newView(l, opts, d.RadarLat, d.RadarLon)
-	plain, _ := renderReport(t, r, d, maskFor(t, d), scan.DefaultRenderOptions())
-	drawn, _ := renderReport(t, r, d, maskFor(t, d), opts)
+	mask := maskFor(t, d)
+	plain, _ := renderReport(t, r, d, mask, smallOptions())
+	drawn, _ := renderReport(t, r, d, mask, opts)
 	for _, pt := range ps.Objects[0].Ring {
 		if !changedNear(l, v, plain, drawn, pt) {
 			t.Errorf("94%% object: nothing drawn at %v", pt)
@@ -115,6 +120,13 @@ func TestProbSevereOutlines(t *testing.T) {
 	if p := [2]int{l.ax.Min.X + int(cx), l.ax.Min.Y + int(cy)}; plain.RGBAAt(p[0], p[1]) != drawn.RGBAAt(p[0], p[1]) {
 		t.Error("the object's inside changed: it is filled")
 	}
+}
+
+// smallOptions are the default options at 400×440.
+func smallOptions() scan.RenderOptions {
+	opts := scan.DefaultRenderOptions()
+	opts.Width, opts.Height = 400, 440
+	return opts
 }
 
 func near(a, b color.RGBA, tol int) bool {
@@ -159,7 +171,8 @@ func TestProbColorFollowsTheAWIPSOrder(t *testing.T) {
 func TestNoProbSevereDrawsNothing(t *testing.T) {
 	d := loadScan(t, "tlx-n0b")
 	r := mustRenderer(t, fullStyle())
-	want, _, err := r.Render(t.Context(), d, maskFor(t, d), scan.DefaultRenderOptions())
+	mask := maskFor(t, d)
+	want, _, err := r.Render(t.Context(), d, mask, smallOptions())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -168,7 +181,7 @@ func TestNoProbSevereDrawsNothing(t *testing.T) {
 		withProbSevere(&scan.ProbSevere{}, scan.ProbMin{}),
 		withProbSevere(testProbSevere(d), scan.ProbMin{Set: true, N: 100}),
 	} {
-		got, _, err := r.Render(t.Context(), d, maskFor(t, d), opts)
+		got, _, err := r.Render(t.Context(), d, mask, opts)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -199,6 +212,7 @@ func TestProbSevereWithStormTracks(t *testing.T) {
 func TestProbSevereThresholdIsInclusive(t *testing.T) {
 	d := loadScan(t, "l2-storm")
 	r := mustRenderer(t, fullStyle())
+	mask := maskFor(t, d)
 	objects := func() *scan.ProbSevere {
 		return &scan.ProbSevere{Objects: []scan.ProbSevereObject{
 			{ID: "a", Ring: square(d, 200, 60, 8), Severe: 30},
@@ -213,7 +227,7 @@ func TestProbSevereThresholdIsInclusive(t *testing.T) {
 		{scan.ProbMin{Set: true, N: 29}, []string{"29", "30"}},
 		{scan.ProbMin{Set: true, N: 31}, nil},
 	} {
-		_, rep := renderReport(t, r, d, maskFor(t, d), withProbSevere(objects(), c.min))
+		_, rep := renderReport(t, r, d, mask, withProbSevere(objects(), c.min))
 		if got := labelTexts(rep, kindProbSevere); !slices.Equal(got, c.labels) {
 			t.Errorf("%+v: labels %v, want %v", c.min, got, c.labels)
 		}

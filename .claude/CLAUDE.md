@@ -154,7 +154,7 @@ packaged artifact works against real data.
 
 `task go:test` runs `CGO_ENABLED=1 go test -race -timeout 20m` over `GO_PKGS`
 (the 10m default is too close for the three heavy packages on a slow CI
-runner; `.taskfiles/go.yml` gives the measurements): 955 `Test`
+runner; `.taskfiles/go.yml` gives the measurements): 957 `Test`
 functions, 1 example and 8 benchmarks (counted by `^func Test|Example|Benchmark`
 in `*_test.go`). Write the failing test first.
 

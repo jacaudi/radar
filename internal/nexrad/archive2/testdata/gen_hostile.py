@@ -1,5 +1,11 @@
-"""Writes the hostile LDM record: 1000 identical Message 31s whose REF, VEL and
-RHO blocks overlap one 60000-byte gate run (180000 gates from 60000 bytes)."""
+"""Writes the hostile LDM record: identical Message 31s whose REF, VEL and RHO
+blocks overlap one 60000-byte gate run (180000 gates from 60000 bytes).
+
+usage: gen_hostile.py OUT [MESSAGES]   (MESSAGES defaults to 1000)
+  hostile_record.bz2        1000 messages: ~60 MB, 180 M gates, past the
+                            default budgets
+  hostile_record_small.bz2  8 messages: ~480 KB, 1.44 M gates, for tests
+                            that set their own small budgets"""
 import bz2, struct, sys
 
 GATES = 60000
@@ -24,4 +30,5 @@ struct.pack_into(">H", hdr, 0, (16 + len(body)) // 2)
 hdr[3] = 31
 msg = bytes(12) + bytes(hdr) + bytes(body)
 assert (16 + len(body)) // 2 * 2 == 16 + len(body)
-open(sys.argv[1], "wb").write(bz2.compress(msg * 1000, 9))
+count = int(sys.argv[2]) if len(sys.argv) > 2 else 1000
+open(sys.argv[1], "wb").write(bz2.compress(msg * count, 9))

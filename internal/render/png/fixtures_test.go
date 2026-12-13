@@ -120,6 +120,30 @@ func maskFor(tb testing.TB, d *scan.DecodedScan) []bool {
 	return m
 }
 
+// fullSizeEnv, set to 1, makes smallOptions return the real default size:
+// `task test TEST_FULL_SIZE=true` (or `task ci TEST_FULL_SIZE=true`) sets it,
+// to run the size-reduced tests at 1000×1100 (owner, 2026-12-13).
+const fullSizeEnv = "RADAR_TEST_FULL_SIZE"
+
+// smallOptions are the default render options at 400×440, the default's
+// aspect ratio, so the map covers the same ground at 0.4 of the width and
+// height. A render costs its pixel area under -race (2.6 s at 1000×1100,
+// 0.8 s here). It is for tests whose assertions do not depend on the image
+// size: what they check holds at any size, and the code under test is the
+// same. With fullSizeEnv=1 it is the default options, 1000×1100. It logs the
+// size it gives. A test of anything sized in pixels (goldens, label layout,
+// pixel positions, the furniture, the track limit's map-area scaling)
+// renders at its real size. docs/testing.md has the rule.
+func smallOptions(tb testing.TB) scan.RenderOptions {
+	tb.Helper()
+	opts := scan.DefaultRenderOptions()
+	if os.Getenv(fullSizeEnv) != "1" {
+		opts.Width, opts.Height = 400, 440
+	}
+	tb.Logf("render size %d×%d (%s=%q)", opts.Width, opts.Height, fullSizeEnv, os.Getenv(fullSizeEnv))
+	return opts
+}
+
 func defaultStyle() config.Style {
 	return config.Style{
 		DPI: 100, BorderPX: 15, VMin: 5, VMax: 75, CMap: "NWSRef",
@@ -139,4 +163,18 @@ func renderImage(tb testing.TB, style config.Style, d *scan.DecodedScan, exclude
 		tb.Fatal(err)
 	}
 	return img
+}
+
+// TestSmallOptionsSwitch: smallOptions renders at 400×440 by default and at
+// the real default size when RADAR_TEST_FULL_SIZE=1 (task test
+// TEST_FULL_SIZE=true), with the default's range and centre either way.
+func TestSmallOptionsSwitch(t *testing.T) {
+	t.Setenv(fullSizeEnv, "")
+	if o := smallOptions(t); o.Width != 400 || o.Height != 440 || o.RangeKM != scan.DefaultRenderOptions().RangeKM {
+		t.Errorf("default: %+v, want 400×440", o)
+	}
+	t.Setenv(fullSizeEnv, "1")
+	if o := smallOptions(t); o != scan.DefaultRenderOptions() {
+		t.Errorf("%s=1: %+v, want the default options", fullSizeEnv, o)
+	}
 }

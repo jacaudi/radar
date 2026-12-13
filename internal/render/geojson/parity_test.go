@@ -142,8 +142,7 @@ func TestBandAreasVersusPython(t *testing.T) {
 			if err := json.Unmarshal(readRef(t, id+"/bands.json"), &want); err != nil {
 				t.Fatal(err)
 			}
-			d, ex, opts := clippedScan(t, id, floorDBZ)
-			doc, _, _ := renderDoc(t, newRenderer(), d, ex, opts)
+			d, doc, _, _ := defaultRender(t, id)
 			got := map[int]float64{}
 			for _, f := range doc.Features {
 				var rings [][][]float64

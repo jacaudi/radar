@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -158,6 +159,44 @@ func renderDoc(tb testing.TB, r *Renderer, d *scan.DecodedScan, ex []bool, opts 
 	return doc, payload, bbox
 }
 
+// defaultRenders memoises defaultRender, one entry per reference scan.
+var defaultRenders struct {
+	mu sync.Mutex
+	m  map[string]*defaultRendered
+}
+
+type defaultRendered struct {
+	d       *scan.DecodedScan
+	doc     collection
+	payload []byte
+	bbox    []float64
+}
+
+// defaultRender is clippedScan(id, floorDBZ) rendered by newRenderer() with
+// its options, as renderDoc returns it, and the scan: one render per id,
+// shared by the tests that only read it. Under -race the l2-storm scan
+// takes about 3 s to load and mask, 3 s to render and 2 s to parse, and
+// nine tests read the same one. The code under test and each test's
+// assertions are unchanged; a test that changes the scan or the document,
+// or checks the render itself (determinism, inputs left alone), renders its
+// own. docs/testing.md has the rule.
+func defaultRender(tb testing.TB, id string) (*scan.DecodedScan, collection, []byte, []float64) {
+	tb.Helper()
+	defaultRenders.mu.Lock()
+	defer defaultRenders.mu.Unlock()
+	r, ok := defaultRenders.m[id]
+	if !ok {
+		d, ex, opts := clippedScan(tb, id, floorDBZ)
+		doc, payload, bbox := renderDoc(tb, newRenderer(), d, ex, opts)
+		r = &defaultRendered{d: d, doc: doc, payload: payload, bbox: bbox}
+		if defaultRenders.m == nil {
+			defaultRenders.m = map[string]*defaultRendered{}
+		}
+		defaultRenders.m[id] = r
+	}
+	return r.d, r.doc, r.payload, r.bbox
+}
+
 // collection is a decoded FeatureCollection.
 type collection struct {
 	Type     string `json:"type"`
@@ -242,8 +281,7 @@ func TestBBoxIsLonLatOrdered(t *testing.T) {
 func TestBBoxMatchesPython(t *testing.T) {
 	for _, id := range []string{"ktlx-smoke", "l2-storm", "l2-progress", "tlx-n0b", "n0q-2022"} {
 		t.Run(id, func(t *testing.T) {
-			d, ex, opts := clippedScan(t, id, floorDBZ)
-			_, _, got := renderDoc(t, newRenderer(), d, ex, opts)
+			_, _, _, got := defaultRender(t, id)
 			var py struct {
 				BBox []float64 `json:"bbox"`
 			}
@@ -286,8 +324,7 @@ func TestDecimateShrinksThePayloadAndKeepsTheBBox(t *testing.T) {
 
 func TestNothingBelowTheFloorSurvives(t *testing.T) {
 	for _, id := range []string{"ktlx-smoke", "l2-storm", "tlx-n0b", "n0q-2022"} {
-		d, ex, opts := clippedScan(t, id, floorDBZ)
-		doc, _, _ := renderDoc(t, newRenderer(), d, ex, opts)
+		_, doc, _, _ := defaultRender(t, id)
 		for _, f := range doc.Features {
 			if f.Properties.DBZMax <= floorDBZ {
 				t.Errorf("%s: band %q is under the floor", id, f.Properties.Title)
@@ -426,8 +463,7 @@ func TestNegativeDBZBandsRoundTrip(t *testing.T) {
 func TestPropertiesMatchPython(t *testing.T) {
 	for _, id := range []string{"ktlx-smoke", "l2-storm", "l2-progress", "tlx-n0b", "n0q-2022"} {
 		t.Run(id, func(t *testing.T) {
-			d, ex, opts := clippedScan(t, id, floorDBZ)
-			_, payload, _ := renderDoc(t, newRenderer(), d, ex, opts)
+			_, _, payload, _ := defaultRender(t, id)
 			var got pyDoc
 			if err := json.Unmarshal(payload, &got); err != nil {
 				t.Fatal(err)
@@ -495,8 +531,7 @@ func TestBandColorsComeFromThePNGColormap(t *testing.T) {
 	if err := json.Unmarshal(readRef(t, "nwsref_hex.json"), &hexes); err != nil {
 		t.Fatal(err)
 	}
-	d, ex, opts := clippedScan(t, "l2-storm", floorDBZ)
-	doc, _, _ := renderDoc(t, newRenderer(), d, ex, opts)
+	_, doc, _, _ := defaultRender(t, "l2-storm")
 	if len(doc.Features) < 4 {
 		t.Fatalf("%d features", len(doc.Features))
 	}
@@ -528,8 +563,7 @@ func geoSigned(r [][]float64) float64 {
 func TestWindingRFC7946(t *testing.T) {
 	for _, id := range []string{"l2-storm", "l2-progress", "tlx-n0b"} {
 		t.Run(id, func(t *testing.T) {
-			d, ex, opts := clippedScan(t, id, floorDBZ)
-			doc, _, _ := renderDoc(t, newRenderer(), d, ex, opts)
+			_, doc, _, _ := defaultRender(t, id)
 			var rings, holes int
 			for _, f := range doc.Features {
 				if f.Geometry.Type != "MultiPolygon" {
@@ -587,8 +621,7 @@ func TestEdgesStayWithinACell(t *testing.T) {
 	// spans more than a cell of the grid, so no edge is tens of kilometres
 	// long. Python's budget is 3 x max(range x 0.5 deg, 250 m) with 1.5 slack.
 	const azimuthRad, gateKM, factor = 0.00873, 0.25, 3.0
-	d, ex, opts := clippedScan(t, "l2-storm", floorDBZ)
-	doc, _, _ := renderDoc(t, newRenderer(), d, ex, opts)
+	d, doc, _, _ := defaultRender(t, "l2-storm")
 	coslat := math.Cos(d.RadarLat * math.Pi / 180)
 	worst := 0.0
 	var over [][2]float64
@@ -624,8 +657,7 @@ func TestEdgesStayWithinACell(t *testing.T) {
 func TestMetadataSubset(t *testing.T) {
 	for _, id := range []string{"tlx-n0b", "l2-storm", "katx"} {
 		t.Run(id, func(t *testing.T) {
-			d, ex, opts := clippedScan(t, id, floorDBZ)
-			_, payload, bbox := renderDoc(t, newRenderer(), d, ex, opts)
+			d, _, payload, bbox := defaultRender(t, id)
 			var embedded map[string]json.RawMessage
 			var whole struct {
 				Metadata json.RawMessage `json:"metadata"`
@@ -706,8 +738,7 @@ func orderedKeys(t *testing.T, raw json.RawMessage) []string {
 
 func TestMetadataMatchesPython(t *testing.T) {
 	for _, id := range []string{"ktlx-smoke", "l2-storm", "tlx-n0b", "n0q-2022", "katx"} {
-		d, ex, opts := clippedScan(t, id, floorDBZ)
-		_, payload, _ := renderDoc(t, newRenderer(), d, ex, opts)
+		_, _, payload, _ := defaultRender(t, id)
 		var got struct {
 			Metadata map[string]any `json:"metadata"`
 		}

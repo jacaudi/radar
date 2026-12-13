@@ -154,7 +154,7 @@ packaged artifact works against real data.
 
 `task go:test` runs `CGO_ENABLED=1 go test -race -timeout 20m` over `GO_PKGS`
 (the 10m default is too close for the three heavy packages on a slow CI
-runner; `.taskfiles/go.yml` gives the measurements): 957 `Test`
+runner; `.taskfiles/go.yml` gives the measurements): 958 `Test`
 functions, 1 example and 8 benchmarks (counted by `^func Test|Example|Benchmark`
 in `*_test.go`). Write the failing test first.
 
@@ -165,6 +165,11 @@ in `*_test.go`). Write the failing test first.
   (sets `RADAR_TEST_FULL_SIZE=1`, read only in `smallOptions`; plain `task
   test`, `task ci` and CI keep 400×440; only the image size switches, not the
   shared renders and decodes below);
+  `internal/render/png` `sharedReport(tb, style, id, masked, opts)` draws
+  one `renderReport` per style, scan, mask and options and shares it
+  read-only, at the size `opts` gives (no overlays, no counter reads, never
+  for `Render`'s encoded PNG); every png test but `TestSmallOptionsSwitch`
+  (`t.Setenv`) calls `t.Parallel()`;
   `internal/render/geojson` `defaultRender(tb, id)` shares one default render
   per reference scan; `internal/nexrad/archive2` `decoded(tb, name)` shares
   one decode per fixture and `smallHostileArchive` is an 8-message hostile
@@ -173,7 +178,8 @@ in `*_test.go`). Write the failing test first.
   to it. Anything sized in pixels keeps its real size: goldens, label layout
   and crowding, pixel positions, colour bar and footer, the track limit's
   map-area scaling. New size-independent render tests use `smallOptions(tb)` /
-  `defaultRender`. `go test` runs with `-timeout 20m` (`.taskfiles/go.yml`):
+  `defaultRender`; a new test repeating another's PNG render uses
+  `sharedReport`. `go test` runs with `-timeout 20m` (`.taskfiles/go.yml`):
   the three heavy -race packages share CI's 4 vCPUs at 382-573 s each and
   runner speed varies 1.5-1.9x, so the 10m default fails on slow runners.
 - **Golden PNGs**: `internal/render/png/layers_test.go` `TestGolden` compares

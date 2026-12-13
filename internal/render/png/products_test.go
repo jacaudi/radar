@@ -73,6 +73,7 @@ var goldenProducts = []struct {
 // compares it with the committed image, as TestGolden does for reflectivity.
 // RADAR_UPDATE_GOLDEN=1 rewrites the images.
 func TestGoldenProducts(t *testing.T) {
+	t.Parallel()
 	update := os.Getenv("RADAR_UPDATE_GOLDEN") == "1"
 	for _, g := range goldenProducts {
 		t.Run(g.id, func(t *testing.T) {

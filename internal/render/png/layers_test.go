@@ -90,10 +90,8 @@ func TestNoOverlappingLabels(t *testing.T) {
 	for _, id := range []string{"katx", "tlx-n0b", "l2-storm"} {
 		t.Run(id, func(t *testing.T) {
 			t.Parallel()
-			d := loadScan(t, id)
 			opts := scan.DefaultRenderOptions()
-			r := mustRenderer(t, fullStyle())
-			_, rep := renderReport(t, r, d, maskFor(t, d), opts)
+			_, rep := sharedReport(t, fullStyle(), id, true, opts)
 			l, _ := newLayout(opts, fullStyle())
 			mapBox := rect{0, 0, float64(l.ax.Dx()), float64(l.ax.Dy())}
 			if len(rep.labels) == 0 {
@@ -123,8 +121,7 @@ func TestEveryKATXCityAndPeakGetsALabel(t *testing.T) {
 	d := loadScan(t, "katx")
 	opts := scan.DefaultRenderOptions()
 	style := fullStyle()
-	r := mustRenderer(t, style)
-	_, rep := renderReport(t, r, d, maskFor(t, d), opts)
+	_, rep := sharedReport(t, style, "katx", true, opts)
 
 	data, err := basemap.Load()
 	if err != nil {
@@ -271,7 +268,6 @@ func setLayer(s *config.Style, l layer, on bool) {
 
 func TestToggles(t *testing.T) {
 	t.Parallel()
-	d := loadScan(t, "katx")
 	opts := scan.DefaultRenderOptions()
 	l, err := newLayout(opts, bareStyle())
 	if err != nil {
@@ -317,8 +313,8 @@ func TestToggles(t *testing.T) {
 			on, off := bareStyle(), bareStyle()
 			setLayer(&on, tc.layer, true)
 			setLayer(&off, tc.layer, false)
-			imgOn, _ := renderReport(t, mustRenderer(t, on), d, nil, opts)
-			imgOff, _ := renderReport(t, mustRenderer(t, off), d, nil, opts)
+			imgOn, _ := sharedReport(t, on, "katx", false, opts)
+			imgOff, _ := sharedReport(t, off, "katx", false, opts)
 			if bytes.Equal(mapPix(imgOn).Pix, mapPix(imgOff).Pix) {
 				t.Fatal("the toggle changes nothing in the map")
 			}
@@ -352,8 +348,8 @@ func TestToggles(t *testing.T) {
 			on, off := bareStyle(), bareStyle()
 			setLayer(&on, tc.layer, true)
 			setLayer(&off, tc.layer, false)
-			imgOn, repOn := renderReport(t, mustRenderer(t, on), d, nil, opts)
-			imgOff, repOff := renderReport(t, mustRenderer(t, off), d, nil, opts)
+			imgOn, repOn := sharedReport(t, on, "katx", false, opts)
+			imgOff, repOff := sharedReport(t, off, "katx", false, opts)
 			nl, nm := count(repOn, tc.kind)
 			if nl+nm == 0 {
 				t.Fatalf("toggle on places no %s label or marker", tc.kind)
@@ -374,8 +370,8 @@ func TestToggles(t *testing.T) {
 		t.Parallel()
 		lo, hi := fullStyle(), fullStyle()
 		lo.CitiesMaxScaleRank, hi.CitiesMaxScaleRank = 2, 8
-		_, repLo := renderReport(t, mustRenderer(t, lo), d, nil, opts)
-		_, repHi := renderReport(t, mustRenderer(t, hi), d, nil, opts)
+		_, repLo := sharedReport(t, lo, "katx", false, opts)
+		_, repHi := sharedReport(t, hi, "katx", false, opts)
 		a, _ := count(repLo, kindCity)
 		b, _ := count(repHi, kindCity)
 		if a >= b {
@@ -412,9 +408,8 @@ func TestPeaksAreKeyedOnTheICAONotTheCode(t *testing.T) {
 
 func TestScaleBarLabelHasAWhiteHalo(t *testing.T) {
 	t.Parallel()
-	d := loadScan(t, "katx")
 	opts := scan.DefaultRenderOptions()
-	img, rep := renderReport(t, mustRenderer(t, fullStyle()), d, nil, opts)
+	img, rep := sharedReport(t, fullStyle(), "katx", false, opts)
 	l, _ := newLayout(opts, fullStyle())
 	var box rect
 	for _, lb := range rep.labels {
@@ -600,6 +595,7 @@ func insideAny(polys []basemap.Polygon, lon, lat float64) bool {
 }
 
 func TestGolden(t *testing.T) {
+	t.Parallel()
 	update := os.Getenv("RADAR_UPDATE_GOLDEN") == "1"
 	for _, id := range []string{"katx", "tlx-n0b", "l2-storm"} {
 		t.Run(id, func(t *testing.T) {

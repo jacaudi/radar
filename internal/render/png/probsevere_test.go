@@ -50,6 +50,7 @@ func withProbSevere(ps *scan.ProbSevere, m scan.ProbMin) scan.RenderOptions {
 // explicit threshold replaces 30; InView counts every object on the map,
 // Shown those drawn (owner, issue #50).
 func TestProbSevereLabelsTheObjectsAtOrAboveTheThreshold(t *testing.T) {
+	t.Parallel()
 	d := loadScan(t, "l2-storm")
 	r := mustRenderer(t, fullStyle())
 	mask := maskFor(t, d)
@@ -84,6 +85,7 @@ func TestProbSevereLabelsTheObjectsAtOrAboveTheThreshold(t *testing.T) {
 // it, coloured by its ProbSevere on a dark edge; a hidden object's leaves
 // them as they were; nothing is filled.
 func TestProbSevereOutlines(t *testing.T) {
+	t.Parallel()
 	d := loadScan(t, "l2-storm")
 	r := mustRenderer(t, bareStyle())
 	ps := testProbSevere(d)
@@ -94,7 +96,7 @@ func TestProbSevereOutlines(t *testing.T) {
 	}
 	v := newView(l, opts, d.RadarLat, d.RadarLon)
 	mask := maskFor(t, d)
-	plain, _ := renderReport(t, r, d, mask, scan.DefaultRenderOptions())
+	plain, _ := sharedReport(t, bareStyle(), "l2-storm", true, scan.DefaultRenderOptions())
 	drawn, _ := renderReport(t, r, d, mask, opts)
 	for _, pt := range ps.Objects[0].Ring {
 		if !changedNear(l, v, plain, drawn, pt) {
@@ -130,6 +132,7 @@ func near(a, b color.RGBA, tol int) bool {
 // light blue by 40, pale at 50, pink at 60, magenta from 70 (the CIMSS Quick
 // Guide's AWIPS colour bar), and each step of 10 a different colour.
 func TestProbColorFollowsTheAWIPSOrder(t *testing.T) {
+	t.Parallel()
 	grey := probColor(0)
 	if grey.R != grey.G || grey.G != grey.B {
 		t.Errorf("0%% = %v, not grey", grey)
@@ -161,6 +164,7 @@ func TestProbColorFollowsTheAWIPSOrder(t *testing.T) {
 // TestNoProbSevereDrawsNothing: a nil overlay, a file without objects and a
 // threshold no object meets all leave the render as it is without overlays.
 func TestNoProbSevereDrawsNothing(t *testing.T) {
+	t.Parallel()
 	d := loadScan(t, "tlx-n0b")
 	r := mustRenderer(t, fullStyle())
 	mask := maskFor(t, d)
@@ -190,6 +194,7 @@ func TestNoProbSevereDrawsNothing(t *testing.T) {
 // TestProbSevereWithStormTracks: both overlays draw on one map, the storm
 // IDs and the probabilities each through the label placer.
 func TestProbSevereWithStormTracks(t *testing.T) {
+	t.Parallel()
 	d := loadScan(t, "l2-storm")
 	r := mustRenderer(t, fullStyle())
 	opts := withProbSevere(testProbSevere(d), scan.ProbMin{})
@@ -206,6 +211,7 @@ func TestProbSevereWithStormTracks(t *testing.T) {
 // TestProbSevereThresholdIsInclusive: an object at exactly the threshold is
 // drawn, one percent under it is not; auto's threshold is 30.
 func TestProbSevereThresholdIsInclusive(t *testing.T) {
+	t.Parallel()
 	d := loadScan(t, "l2-storm")
 	r := mustRenderer(t, fullStyle())
 	mask := maskFor(t, d)

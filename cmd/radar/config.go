@@ -17,6 +17,7 @@ type envValues struct {
 	S3BucketL2                 string `mapstructure:"S3_BUCKET_L2"`
 	S3BucketL3                 string `mapstructure:"S3_BUCKET_L3"`
 	S3BucketL2Archive          string `mapstructure:"S3_BUCKET_L2_ARCHIVE"`
+	S3BucketMRMS               string `mapstructure:"S3_BUCKET_MRMS"`
 	AwsRegion                  string `mapstructure:"AWS_REGION"`
 	DiscoveryTTLSeconds        string `mapstructure:"DISCOVERY_TTL_SECONDS"`
 	MaxPayloadBytes            string `mapstructure:"MAX_PAYLOAD_BYTES"`

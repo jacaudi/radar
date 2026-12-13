@@ -212,7 +212,7 @@ type annotator struct {
 // order) and returns what it drew.
 // The cities and peaks are those inside Python's lon/lat window
 // (png.py:135-164) that also fall inside the map.
-func (r *Renderer) annotate(dc *gg.Context, v view, d *scan.DecodedScan, centerLat, centerLon float64, ov scan.Overlays, limit scan.TrackLimit) *report {
+func (r *Renderer) annotate(dc *gg.Context, v view, d *scan.DecodedScan, centerLat, centerLon float64, opts scan.RenderOptions) *report {
 	dpi := float64(r.style.DPI)
 	a := &annotator{dc: dc, v: v, style: r.style, faces: newFaceCache(r.fonts, dpi), ppt: dpi / pointsPerInch, rep: &report{}}
 	cities, peaks := r.selectSpots(v, d, centerLat, centerLon)
@@ -230,10 +230,14 @@ func (r *Renderer) annotate(dc *gg.Context, v view, d *scan.DecodedScan, centerL
 	site, hasSite := a.siteMarker(d, ringR)
 	scaleLabel, hasScale := a.scaleBar()
 	a.northArrow()
-	storms := a.stormTracks(ov.StormTracks, limit)
+	// Overlays over the basemap's markers: the ProbSevere outlines, then
+	// the storm tracks, thinner, on top of them.
+	probs := a.probSevere(opts.Overlays.ProbSevere, opts.ProbMin.PNG())
+	storms := a.stormTracks(opts.Overlays.StormTracks, opts.TrackLimit)
 
-	// Labels, in placement order: radar marker, scale bar, storm IDs, peaks,
-	// cities. Storm IDs go before the basemap's names: a caller asked for them.
+	// Labels, in placement order: radar marker, scale bar, storm IDs,
+	// ProbSevere probabilities, peaks, cities. The overlays' labels go before
+	// the basemap's names: a caller asked for them.
 	obstacles := make([]rect, 0, len(a.rep.markers))
 	for _, m := range a.rep.markers {
 		obstacles = append(obstacles, m.box)
@@ -256,6 +260,9 @@ func (r *Renderer) annotate(dc *gg.Context, v view, d *scan.DecodedScan, centerL
 	}
 	for _, s := range storms {
 		try(a.stormLabel(s))
+	}
+	for _, spec := range probs {
+		try(spec)
 	}
 	for _, pk := range peaks {
 		spec := a.faces.newSpec(kindPeak, pk.name, true, peakLabelPt, cityHaloPt)

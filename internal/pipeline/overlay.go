@@ -70,21 +70,27 @@ func (p *Pipeline) overlayNames(names []string) ([]string, error) {
 }
 
 // overlayRequest validates r's overlay names, sorting them and dropping
-// repeats, and its track limit, which needs a storm-track overlay and moves
-// into the render options.
+// repeats, and the options of its overlays, which move into the render
+// options: the track limit needs a storm-track overlay, the ProbSevere
+// threshold the ProbSevere overlay.
 func (p *Pipeline) overlayRequest(r *Request) error {
 	names, err := p.overlayNames(r.Overlays)
 	if err != nil {
 		return err
 	}
 	r.Overlays = names
-	if r.TrackLimit == nil {
-		return nil
+	if r.TrackLimit != nil {
+		if !slices.Contains(names, scan.OverlayStormTracks) && !slices.Contains(names, scan.OverlayStormTrackHistory) {
+			return &scan.Error{Code: scan.Unsupported, Detail: "[track_limit] needs overlay=storm_tracks or storm_track_history"}
+		}
+		r.Opts.TrackLimit = *r.TrackLimit
 	}
-	if !slices.Contains(names, scan.OverlayStormTracks) && !slices.Contains(names, scan.OverlayStormTrackHistory) {
-		return &scan.Error{Code: scan.Unsupported, Detail: "[track_limit] needs overlay=storm_tracks or storm_track_history"}
+	if r.ProbMin != nil {
+		if !slices.Contains(names, scan.OverlayProbSevere) {
+			return &scan.Error{Code: scan.Unsupported, Detail: "[prob_min] needs overlay=prob_severe"}
+		}
+		r.Opts.ProbMin = *r.ProbMin
 	}
-	r.Opts.TrackLimit = *r.TrackLimit
 	return nil
 }
 
@@ -249,15 +255,21 @@ func overlaysDrawn(r Request, resp Response) bool {
 	return true
 }
 
-// settledStatuses copies out what the statuses point at in the render's overlays
-// (StormTracks.Shown, which the renderer sets), once the render is done, so
-// the cached metadata holds values, not pointers into the render's input.
+// settledStatuses copies out what the statuses point at in the render's
+// overlays (StormTracks.Shown, ProbSevere.InView and ProbSevere.Shown, which
+// the renderer sets), once the render is done, so the cached metadata holds
+// values, not pointers into the render's input.
 func settledStatuses(sts []scan.OverlayStatus) []scan.OverlayStatus {
-	for i, s := range sts {
-		if s.Shown != nil {
-			n := *s.Shown
-			sts[i].Shown = &n
+	settle := func(p *int) *int {
+		if p == nil {
+			return nil
 		}
+		n := *p
+		return &n
+	}
+	for i, s := range sts {
+		sts[i].Shown = settle(s.Shown)
+		sts[i].Objects = settle(s.Objects)
 	}
 	return sts
 }

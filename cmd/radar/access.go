@@ -47,18 +47,19 @@ func accessLevel(rec server.AccessRecord) slog.Level {
 	}
 }
 
-// accessAttrs are the line's attributes in the documented order.
+// accessAttrs are the line's attributes in the documented order. Blank
+// strings are left out; numbers and booleans always stay (issue #67).
 func accessAttrs(rec server.AccessRecord) []any {
-	attrs := []any{
-		"method", clip(rec.Method), "path", clip(rec.Path), "status", rec.Status, "error", string(rec.Code),
-		"duration_ms", rec.Duration.Milliseconds(), "bytes", rec.Bytes,
-	}
+	attrs := appendStrings(nil, "method", clip(rec.Method), "path", clip(rec.Path))
+	attrs = append(attrs, "status", rec.Status)
+	attrs = appendStrings(attrs, "error", string(rec.Code))
+	attrs = append(attrs, "duration_ms", rec.Duration.Milliseconds(), "bytes", rec.Bytes)
 	if sc := rec.Scan; sc != nil {
 		product := sc.Product
 		if sc.Served != nil {
 			product = sc.Served.Product
 		}
-		attrs = append(attrs, "site", clip(sc.Site), "source", clip(sc.Source), "format", clip(sc.Format),
+		attrs = appendStrings(attrs, "site", clip(sc.Site), "source", clip(sc.Source), "format", clip(sc.Format),
 			"product", clip(product), "require", clip(sc.Require))
 		if m := sc.Served; m != nil {
 			attrs = append(attrs, "scan_time", m.ScanTime.String(), "data_age_seconds", m.DataAgeSeconds, "complete", m.Complete)
@@ -70,6 +71,18 @@ func accessAttrs(rec server.AccessRecord) []any {
 	if rec.Cause != nil {
 		attrs = append(attrs, "cause", rec.Cause)
 		attrs = append(attrs, s3Attrs(rec.Cause)...)
+	}
+	return attrs
+}
+
+// appendStrings appends each key/value pair of kv to attrs, skipping a pair
+// whose value is "": a blank string says nothing a missing key does not, and
+// VictoriaLogs drops it on ingest anyway (issue #67).
+func appendStrings(attrs []any, kv ...string) []any {
+	for i := 0; i+1 < len(kv); i += 2 {
+		if kv[i+1] != "" {
+			attrs = append(attrs, kv[i], kv[i+1])
+		}
 	}
 	return attrs
 }

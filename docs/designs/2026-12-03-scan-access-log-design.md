@@ -224,6 +224,26 @@ Example, unknown site:
 {"time":"…","level":"INFO","msg":"scan","method":"GET","path":"/v1/scan/NOPE","status":400,"error":"unknown_site","duration_ms":0,"bytes":55,"site":"NOPE","source":"l2","format":"png","product":"","require":""}
 ```
 
+**Amendment 2026-12-13 (issue #67): blank strings are left out.** Owner
+decision: "Omit blank strings, keep 0/false". Every string attribute above
+(`method`, `path`, `error`, `site`, `source`, `format`, `product`, `require`,
+`s3_code`) is written only when it is not `""`, so `error` is absent on
+success, not `""`. Numbers and booleans (`status`, `duration_ms`, `bytes`,
+`data_age_seconds`, `complete`, `s3_status`) are always written, `0` and
+`false` included. The same rule covers `s3_code` and `code` on the readiness
+and prewarm `WARN` lines, which share `s3Attrs`/`errAttrs`. Order of the keys
+that are present is unchanged. It is done with `if` checks where the
+attributes are built (`appendStrings` in `cmd/radar/access.go`), not a
+handler-wide `ReplaceAttr`, which would touch every line and, on Go 1.27,
+writes invalid JSON after a group it empties (golang/go#81970, fixed in
+Go 1.28). VictoriaLogs already treats an empty value as missing, so stored
+rows and queries do not change. The two examples above now read:
+
+```json
+{"time":"…","level":"INFO","msg":"scan","method":"GET","path":"/v1/scan/KATX","status":200,"duration_ms":1853,"bytes":518364,"site":"KATX","source":"l2","format":"png","product":"N0B","scan_time":"…","data_age_seconds":50.7,"complete":true}
+{"time":"…","level":"INFO","msg":"scan","method":"GET","path":"/v1/scan/NOPE","status":400,"error":"unknown_site","duration_ms":0,"bytes":55,"site":"NOPE","source":"l2","format":"png"}
+```
+
 ### 5.3 Behaviour changes an operator will see
 
 - New: one `INFO msg=scan` line per scan request.

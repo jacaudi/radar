@@ -65,8 +65,8 @@ func TestAccessLogServed(t *testing.T) {
 	l := oneLine(t, slog.LevelInfo, servedRecord())
 	want := map[string]any{
 		"level": "INFO", "msg": "scan", "method": "GET", "path": "/v1/scan/KATX",
-		"status": 200.0, "error": "", "duration_ms": 1853.0, "bytes": 518364.0,
-		"site": "KATX", "source": "l2", "format": "png", "product": "N0B", "require": "",
+		"status": 200.0, "duration_ms": 1853.0, "bytes": 518364.0,
+		"site": "KATX", "source": "l2", "format": "png", "product": "N0B",
 		"scan_time": "2026-12-03T20:01:02Z", "data_age_seconds": 50.7, "complete": true,
 	}
 	for k, v := range want {
@@ -74,11 +74,76 @@ func TestAccessLogServed(t *testing.T) {
 			t.Errorf("%s = %#v, want %#v", k, l[k], v)
 		}
 	}
-	for _, k := range []string{"client_gone", "cause", "s3_code", "s3_status", "code"} {
+	for _, k := range []string{"error", "require", "client_gone", "cause", "s3_code", "s3_status", "code"} {
 		if _, ok := l[k]; ok {
 			t.Errorf("unexpected key %s", k)
 		}
 	}
+}
+
+// absent fails t for each of keys that l carries.
+func absent(t *testing.T, l map[string]any, keys ...string) {
+	t.Helper()
+	for _, k := range keys {
+		if v, ok := l[k]; ok {
+			t.Errorf("key %s = %#v, want it left out", k, v)
+		}
+	}
+}
+
+// Owner decision 2026-12-13: a blank string is left out of the line, while a
+// zero number or false is a value and stays.
+func TestAccessLogSuccessKeepsZerosOmitsBlankStrings(t *testing.T) {
+	rec := servedRecord()
+	rec.Bytes, rec.Duration = 0, 0
+	rec.Scan.Served.DataAgeSeconds, rec.Scan.Served.Complete = 0, false
+	l := oneLine(t, slog.LevelInfo, rec)
+	absent(t, l, "error", "require")
+	want := map[string]any{"status": 200.0, "duration_ms": 0.0, "bytes": 0.0, "data_age_seconds": 0.0, "complete": false}
+	for k, v := range want {
+		if got, ok := l[k]; !ok || got != v {
+			t.Errorf("%s = %#v (present %v), want %#v", k, got, ok, v)
+		}
+	}
+}
+
+func TestAccessLogErrorOmitsBlankStrings(t *testing.T) {
+	l := oneLine(t, slog.LevelInfo, server.AccessRecord{
+		Method: http.MethodGet, Path: "/v1/scan/NOPE", Status: http.StatusBadRequest, Code: scan.Unsupported,
+		Scan: &server.ScanRecord{Site: "NOPE"},
+	})
+	if l["error"] != "unsupported" || l["status"] != 400.0 || l["bytes"] != 0.0 || l["site"] != "NOPE" {
+		t.Errorf("line = %v", l)
+	}
+	absent(t, l, "source", "format", "product", "require", "scan_time")
+}
+
+// An S3 error without a <Code> logs s3_status alone.
+func TestAccessLogOmitsBlankS3Code(t *testing.T) {
+	cause := &scan.Error{Code: scan.Internal, Detail: "internal error", Err: &s3.ResponseError{Status: 503}}
+	l := oneLine(t, slog.LevelDebug, server.AccessRecord{
+		Method: http.MethodGet, Path: "/v1/scan/KATX", Status: http.StatusInternalServerError, Code: scan.Internal, Cause: cause,
+		Scan: &server.ScanRecord{Site: "KATX", Source: "l2", Format: "png"},
+	})
+	if l["s3_status"] != 503.0 {
+		t.Errorf("s3_status = %v", l["s3_status"])
+	}
+	absent(t, l, "s3_code")
+}
+
+// The readiness and prewarm WARN lines follow the same rule through errAttrs.
+func TestErrAttrsOmitBlankStrings(t *testing.T) {
+	var buf bytes.Buffer
+	err := &scan.Error{Detail: "boom", Err: &s3.ResponseError{Status: 503}}
+	slog.New(slog.NewJSONHandler(&buf, nil)).Warn("readiness check failed", errAttrs(err)...)
+	var l map[string]any
+	if e := json.Unmarshal(buf.Bytes(), &l); e != nil {
+		t.Fatalf("line %q: %v", buf.String(), e)
+	}
+	if l["error"] != err.Error() || l["s3_status"] != 503.0 {
+		t.Errorf("line = %v", l)
+	}
+	absent(t, l, "s3_code", "code")
 }
 
 func TestAccessLogUnknownSite(t *testing.T) {
@@ -228,16 +293,31 @@ func TestBuildLogsScanRequests(t *testing.T) {
 	}
 }
 
-// The scan line's keys come in the documented order.
+// The scan line's keys come in the documented order. error and the served
+// fields never appear together, so a failed and a served line each check
+// their own keys.
 func TestAccessLogKeyOrder(t *testing.T) {
-	var buf bytes.Buffer
-	accessLog(slog.New(slog.NewJSONHandler(&buf, nil)))(t.Context(), servedRecord())
-	order := []string{"method", "path", "status", "error", "duration_ms", "bytes", "site", "source", "format", "product", "require", "scan_time", "data_age_seconds", "complete"}
-	var pos []int
-	for _, k := range order {
-		pos = append(pos, strings.Index(buf.String(), `"`+k+`":`))
+	served := servedRecord()
+	served.Scan.Require = "sweep"
+	failed := server.AccessRecord{
+		Method: http.MethodGet, Path: "/v1/scan/NOPE", Status: http.StatusBadRequest, Code: scan.UnknownSite, Bytes: 55,
+		Scan: &server.ScanRecord{Site: "NOPE", Source: "l2", Format: "png", Product: "velocity", Require: "sweep"},
 	}
-	if slices.Contains(pos, -1) || !slices.IsSorted(pos) {
-		t.Errorf("key positions %v in %s", pos, buf.String())
+	for name, tc := range map[string]struct {
+		rec   server.AccessRecord
+		order []string
+	}{
+		"served": {served, []string{"method", "path", "status", "duration_ms", "bytes", "site", "source", "format", "product", "require", "scan_time", "data_age_seconds", "complete"}},
+		"failed": {failed, []string{"method", "path", "status", "error", "duration_ms", "bytes", "site", "source", "format", "product", "require"}},
+	} {
+		var buf bytes.Buffer
+		accessLog(slog.New(slog.NewJSONHandler(&buf, nil)))(t.Context(), tc.rec)
+		var pos []int
+		for _, k := range tc.order {
+			pos = append(pos, strings.Index(buf.String(), `"`+k+`":`))
+		}
+		if slices.Contains(pos, -1) || !slices.IsSorted(pos) {
+			t.Errorf("%s: key positions %v in %s", name, pos, buf.String())
+		}
 	}
 }

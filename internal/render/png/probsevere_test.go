@@ -36,11 +36,10 @@ func testProbSevere(d *scan.DecodedScan) *scan.ProbSevere {
 	}
 }
 
-// withProbSevere renders ps at 400×440: a render costs its pixel area (2.6 s
-// at the default 1000×1100 under -race, 0.8 s here), and no ProbSevere test
-// depends on the size.
+// withProbSevere is the default options, at the default size, drawing ps
+// with threshold m.
 func withProbSevere(ps *scan.ProbSevere, m scan.ProbMin) scan.RenderOptions {
-	opts := smallOptions()
+	opts := scan.DefaultRenderOptions()
 	opts.Overlays.ProbSevere = ps
 	opts.ProbMin = m
 	return opts
@@ -95,7 +94,7 @@ func TestProbSevereOutlines(t *testing.T) {
 	}
 	v := newView(l, opts, d.RadarLat, d.RadarLon)
 	mask := maskFor(t, d)
-	plain, _ := renderReport(t, r, d, mask, smallOptions())
+	plain, _ := renderReport(t, r, d, mask, scan.DefaultRenderOptions())
 	drawn, _ := renderReport(t, r, d, mask, opts)
 	for _, pt := range ps.Objects[0].Ring {
 		if !changedNear(l, v, plain, drawn, pt) {
@@ -120,13 +119,6 @@ func TestProbSevereOutlines(t *testing.T) {
 	if p := [2]int{l.ax.Min.X + int(cx), l.ax.Min.Y + int(cy)}; plain.RGBAAt(p[0], p[1]) != drawn.RGBAAt(p[0], p[1]) {
 		t.Error("the object's inside changed: it is filled")
 	}
-}
-
-// smallOptions are the default options at 400×440.
-func smallOptions() scan.RenderOptions {
-	opts := scan.DefaultRenderOptions()
-	opts.Width, opts.Height = 400, 440
-	return opts
 }
 
 func near(a, b color.RGBA, tol int) bool {
@@ -172,7 +164,10 @@ func TestNoProbSevereDrawsNothing(t *testing.T) {
 	d := loadScan(t, "tlx-n0b")
 	r := mustRenderer(t, fullStyle())
 	mask := maskFor(t, d)
-	want, _, err := r.Render(t.Context(), d, mask, smallOptions())
+	// Byte equality holds at any size, so this test renders small
+	// (docs/testing.md).
+	small := smallOptions(t)
+	want, _, err := r.Render(t.Context(), d, mask, small)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -181,6 +176,7 @@ func TestNoProbSevereDrawsNothing(t *testing.T) {
 		withProbSevere(&scan.ProbSevere{}, scan.ProbMin{}),
 		withProbSevere(testProbSevere(d), scan.ProbMin{Set: true, N: 100}),
 	} {
+		opts.Width, opts.Height = small.Width, small.Height
 		got, _, err := r.Render(t.Context(), d, mask, opts)
 		if err != nil {
 			t.Fatal(err)

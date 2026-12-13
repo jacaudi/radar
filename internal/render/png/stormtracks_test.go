@@ -58,6 +58,7 @@ func labelTexts(rep *report, kind string) []string {
 // current position is on the map gets a marker and its storm-ID label, a NEW
 // cell included; a cell off the map gets neither (issue #49).
 func TestStormTracksDrawAMarkerAndALabelPerCellOnTheMap(t *testing.T) {
+	t.Parallel()
 	d := loadScan(t, "l2-storm")
 	r := mustRenderer(t, fullStyle())
 	_, rep := renderReport(t, r, d, maskFor(t, d), withTracks(testTracks(d)))
@@ -81,6 +82,7 @@ func TestStormTracksDrawAMarkerAndALabelPerCellOnTheMap(t *testing.T) {
 // at the current position and at each forecast position change; far from
 // every cell nothing does.
 func TestStormTracksAreDrawnAlongTheTrack(t *testing.T) {
+	t.Parallel()
 	d := loadScan(t, "l2-storm")
 	r := mustRenderer(t, bareStyle())
 	opts := withTracks(testTracks(d))
@@ -89,7 +91,7 @@ func TestStormTracksAreDrawnAlongTheTrack(t *testing.T) {
 		t.Fatal(err)
 	}
 	v := newView(l, opts, d.RadarLat, d.RadarLon)
-	plain, _ := renderReport(t, r, d, maskFor(t, d), scan.DefaultRenderOptions())
+	plain, _ := sharedReport(t, bareStyle(), "l2-storm", true, scan.DefaultRenderOptions())
 	drawn, _ := renderReport(t, r, d, maskFor(t, d), opts)
 	changed := func(pt [2]float64) bool {
 		x, y, _ := v.project(pt[0], pt[1])
@@ -118,6 +120,7 @@ func TestStormTracksAreDrawnAlongTheTrack(t *testing.T) {
 // TestNoStormTracksDrawNothing: a nil overlay and a volume with no cells
 // both leave the render exactly as it is without overlays.
 func TestNoStormTracksDrawNothing(t *testing.T) {
+	t.Parallel()
 	d := loadScan(t, "tlx-n0b")
 	r := mustRenderer(t, fullStyle())
 	small := smallOptions(t)
@@ -155,9 +158,10 @@ func changedNear(l layout, v view, plain, drawn *image.RGBA, pt [2]float64) bool
 // and no past track, storm_track_history the past track and no forecast;
 // both draw the current position (owner, issue #49, 2026-12-12).
 func TestStormTracksDrawOnlyTheNamedTracks(t *testing.T) {
+	t.Parallel()
 	d := loadScan(t, "l2-storm")
 	r := mustRenderer(t, bareStyle())
-	plain, _ := renderReport(t, r, d, maskFor(t, d), scan.DefaultRenderOptions())
+	plain, _ := sharedReport(t, bareStyle(), "l2-storm", true, scan.DefaultRenderOptions())
 	for _, c := range []struct{ forecast, history bool }{{true, false}, {false, true}} {
 		st := testTracks(d)
 		st.Forecast, st.History = c.forecast, c.history
@@ -205,6 +209,7 @@ func inkAlong(l layout, v view, img *image.RGBA, a, b [2]float64) float64 {
 // TestStormTrackLineStyles: the past track is dashed and the forecast track
 // solid (owner, issue #49, 2026-12-12): along a dashed line the ink breaks.
 func TestStormTrackLineStyles(t *testing.T) {
+	t.Parallel()
 	d := loadScan(t, "l2-storm")
 	r := mustRenderer(t, bareStyle())
 	// One cell north of the radar: its past track runs 40 km east, its
@@ -262,6 +267,7 @@ func renderLimited(t *testing.T, d *scan.DecodedScan, cells []scan.StormCell, li
 // TestTrackLimitAutoKeepsTheTwelveStrongest: at the default size auto keeps
 // the 12 strongest cells on the map (owner, issue #49).
 func TestTrackLimitAutoKeepsTheTwelveStrongest(t *testing.T) {
+	t.Parallel()
 	d := loadScan(t, "l2-storm")
 	cells := gridCells(d, 20)
 	got, shown := renderLimited(t, d, cells, scan.TrackLimit{}, 1000, 1100)
@@ -278,6 +284,7 @@ func TestTrackLimitAutoKeepsTheTwelveStrongest(t *testing.T) {
 // TestTrackLimitAutoScalesWithTheMap: the cap is 12 at the default map,
 // scaled by map area, never below 3.
 func TestTrackLimitAutoScalesWithTheMap(t *testing.T) {
+	t.Parallel()
 	d := loadScan(t, "l2-storm")
 	cells := gridCells(d, 25)
 	for _, c := range []struct{ w, h, want int }{{400, 400, 3}, {1400, 1540, 24}} {
@@ -290,6 +297,7 @@ func TestTrackLimitAutoScalesWithTheMap(t *testing.T) {
 // TestTrackLimitAutoSpacesCellsApart: a weaker cell within 50 px of a
 // stronger kept one is dropped; off-map cells never count.
 func TestTrackLimitAutoSpacesCellsApart(t *testing.T) {
+	t.Parallel()
 	d := loadScan(t, "l2-storm")
 	near := func(c scan.StormCell, az, km float64, id string, dbz int) scan.StormCell {
 		lat, lon := geo.Direct(c.Current[1], c.Current[0], az*math.Pi/180, km*1000)
@@ -310,6 +318,7 @@ func TestTrackLimitAutoSpacesCellsApart(t *testing.T) {
 // TestTrackLimitAllAndN: all draws every cell; n the n strongest on the
 // map, however close.
 func TestTrackLimitAllAndN(t *testing.T) {
+	t.Parallel()
 	d := loadScan(t, "l2-storm")
 	cells := gridCells(d, 20)
 	cells = append(cells, scan.StormCell{ID: "Z9", MaxDBZ: 80, Current: offset(d, 0, 400)})
@@ -324,6 +333,7 @@ func TestTrackLimitAllAndN(t *testing.T) {
 // TestTrackLimitTieKeepsTheListOrder: of two cells as strong, the one the
 // product lists first is kept.
 func TestTrackLimitTieKeepsTheListOrder(t *testing.T) {
+	t.Parallel()
 	d := loadScan(t, "l2-storm")
 	cells := gridCells(d, 2)
 	cells[0].MaxDBZ, cells[1].MaxDBZ = 55, 55

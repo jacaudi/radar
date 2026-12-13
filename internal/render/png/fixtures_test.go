@@ -9,6 +9,8 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"reflect"
+	"sync"
 	"testing"
 	"time"
 
@@ -144,6 +146,55 @@ func smallOptions(tb testing.TB) scan.RenderOptions {
 	return opts
 }
 
+// sharedKey names one render: the renderer's style, the reference scan,
+// whether the service's clutter mask (maskFor) applies or nothing is
+// excluded, and the options.
+type sharedKey struct {
+	style  config.Style
+	id     string
+	masked bool
+	opts   scan.RenderOptions
+}
+
+// sharedRender is one render's image and report, drawn once.
+type sharedRender struct {
+	once sync.Once
+	img  *image.RGBA
+	rep  *report
+}
+
+// shared holds the renders sharedReport has drawn, by key.
+var shared sync.Map // sharedKey -> *sharedRender
+
+// sharedReport is renderReport(tb, mustRenderer(tb, style), loadScan(tb, id),
+// mask, opts), with mask maskFor's when masked and nil otherwise, drawn once
+// per key and shared read-only by every test that asks for the same key. The
+// code under test is the same; tests that draw the same render simply do not
+// draw it again. A test must never write to the image or the report, read a
+// renderer's counters from it, or ask for options with an overlay (the
+// renderer writes the overlay's counts); those render their own.
+// docs/testing.md has the rule.
+func sharedReport(tb testing.TB, style config.Style, id string, masked bool, opts scan.RenderOptions) (*image.RGBA, *report) {
+	tb.Helper()
+	if opts.Overlays != (scan.Overlays{}) {
+		tb.Fatal("sharedReport: an overlay is written by the render; render it in the test")
+	}
+	v, _ := shared.LoadOrStore(sharedKey{style, id, masked, opts}, new(sharedRender))
+	s, _ := v.(*sharedRender)
+	s.once.Do(func() {
+		d := loadScan(tb, id)
+		var mask []bool
+		if masked {
+			mask = maskFor(tb, d)
+		}
+		s.img, s.rep = renderReport(tb, mustRenderer(tb, style), d, mask, opts)
+	})
+	if s.img == nil {
+		tb.Fatalf("sharedReport %s %+v: the render failed in the test that drew it", id, opts)
+	}
+	return s.img, s.rep
+}
+
 func defaultStyle() config.Style {
 	return config.Style{
 		DPI: 100, BorderPX: 15, VMin: 5, VMax: 75, CMap: "NWSRef",
@@ -163,6 +214,30 @@ func renderImage(tb testing.TB, style config.Style, d *scan.DecodedScan, exclude
 		tb.Fatal(err)
 	}
 	return img
+}
+
+// TestSharedReportIsTheRenderItStandsFor: sharedReport gives the image and
+// report a fresh renderReport of the same style, scan, mask and options
+// gives, draws a key once however often it is asked for, and keeps keys that
+// differ apart.
+func TestSharedReportIsTheRenderItStandsFor(t *testing.T) {
+	t.Parallel()
+	opts := smallOptions(t)
+	d := loadScan(t, "katx")
+	freshImg, freshRep := renderReport(t, mustRenderer(t, fullStyle()), d, maskFor(t, d), opts)
+	img, rep := sharedReport(t, fullStyle(), "katx", true, opts)
+	if !bytes.Equal(img.Pix, freshImg.Pix) || img.Rect != freshImg.Rect {
+		t.Error("the shared image differs from a fresh render")
+	}
+	if !reflect.DeepEqual(rep, freshRep) {
+		t.Errorf("the shared report differs from a fresh render: %+v, want %+v", rep, freshRep)
+	}
+	if again, againRep := sharedReport(t, fullStyle(), "katx", true, opts); again != img || againRep != rep {
+		t.Error("a second call drew the render again")
+	}
+	if unmasked, _ := sharedReport(t, fullStyle(), "katx", false, opts); unmasked == img {
+		t.Error("the masked and unmasked renders share an entry")
+	}
 }
 
 // TestSmallOptionsSwitch: smallOptions renders at 400×440 by default and at

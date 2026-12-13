@@ -331,9 +331,8 @@ func TestRenderHonoursCancelledContext(t *testing.T) {
 func TestWaterReachesTheBottomEdgeOfTheMap(t *testing.T) {
 	t.Parallel()
 	// KATX's default view has open Pacific in its bottom-left corner.
-	d := loadScan(t, "katx")
 	opts := scan.DefaultRenderOptions()
-	img := renderImage(t, defaultStyle(), d, maskFor(t, d), opts)
+	img, _ := sharedReport(t, defaultStyle(), "katx", true, opts)
 	l, err := newLayout(opts, defaultStyle())
 	if err != nil {
 		t.Fatal(err)
@@ -408,9 +407,8 @@ func TestMapIsClippedToTheFrame(t *testing.T) {
 
 func TestFrameIsDrawnOnTheAxesEdge(t *testing.T) {
 	t.Parallel()
-	d := loadScan(t, "katx")
 	opts := scan.DefaultRenderOptions()
-	img := renderImage(t, defaultStyle(), d, maskFor(t, d), opts)
+	img, _ := sharedReport(t, defaultStyle(), "katx", true, opts)
 	l, _ := newLayout(opts, defaultStyle())
 	black := color.RGBA{0, 0, 0, 255}
 	// png.py frame: one black pixel on each edge (reference l2-storm.png:
@@ -425,10 +423,9 @@ func TestFrameIsDrawnOnTheAxesEdge(t *testing.T) {
 
 func TestColourBarSpansTheFrame(t *testing.T) {
 	t.Parallel()
-	d := loadScan(t, "katx")
 	opts := scan.DefaultRenderOptions()
 	style := defaultStyle()
-	img := renderImage(t, style, d, maskFor(t, d), opts)
+	img, _ := sharedReport(t, style, "katx", true, opts)
 	l, _ := newLayout(opts, style)
 	top := l.title + opts.Height
 	barTop, barBottom := top+2, top+2+26 // furniture.py:29-30 at 100 dpi
@@ -478,9 +475,8 @@ func darkIn(img *image.RGBA, r image.Rectangle) (image.Rectangle, bool) {
 
 func TestUnitLabelIsWholeAndRightAligned(t *testing.T) {
 	t.Parallel()
-	d := loadScan(t, "katx")
 	opts := scan.DefaultRenderOptions()
-	img := renderImage(t, defaultStyle(), d, maskFor(t, d), opts)
+	img, _ := sharedReport(t, defaultStyle(), "katx", true, opts)
 	l, _ := newLayout(opts, defaultStyle())
 	top := l.title + opts.Height
 	// reference l2-storm.png: "dBZ" spans x 957..984, y 1135..1144.
@@ -671,6 +667,7 @@ func TestBBoxIsNilWithoutFiniteGates(t *testing.T) {
 }
 
 func TestConcurrentRenders(t *testing.T) {
+	t.Parallel()
 	d := loadScan(t, "tlx-n0b")
 	mask := maskFor(t, d)
 	r, opts := newRenderer(t, func(o *scan.RenderOptions) { o.Width, o.Height = 400, 400 })

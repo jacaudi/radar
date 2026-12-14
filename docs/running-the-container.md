@@ -70,14 +70,17 @@ Every `GET` (or `HEAD`) `/v1/scan/{site}` request writes one line,
 `"msg":"scan"`, after its response:
 
 ```json
-{"time":"…","level":"INFO","msg":"scan","method":"GET","path":"/v1/scan/KATX","status":200,"error":"","duration_ms":1853,"bytes":518364,"site":"KATX","source":"l2","format":"png","product":"N0B","require":"","scan_time":"2026-12-03T20:01:02Z","data_age_seconds":50.7,"complete":true}
+{"time":"…","level":"INFO","msg":"scan","method":"GET","path":"/v1/scan/KATX","status":200,"duration_ms":1853,"bytes":518364,"site":"KATX","source":"l2","format":"png","product":"N0B","scan_time":"2026-12-03T20:01:02Z","data_age_seconds":50.7,"complete":true}
 ```
 
-- `error` is the envelope's code (`unknown_site`, `queue_full`, …), empty on
+- A string field with no value is left out, not written as `""`. Numbers and
+  booleans are always written, so `0` and `false` are real values.
+- `error` is the envelope's code (`unknown_site`, `queue_full`, …), absent on
   success. `scan_time`, `data_age_seconds` and `complete` appear only when a
   scan was served.
 - `product` is the served product on success and the requested one on failure
-  (empty means the source's default).
+  (absent means the source's default). `require` is absent when not sent;
+  `source` and `format` are absent only when sent empty.
 - `method`, `path`, `site` and the other request strings are logged as sent,
   cut to 128 bytes.
 - `bytes` is the body the handler wrote; a `HEAD` request logs it too, though
@@ -85,7 +88,8 @@ Every `GET` (or `HEAD`) `/v1/scan/{site}` request writes one line,
 - `status` is the first status the response carried. It is `0` only when the
   handler aborted without writing anything.
 - The level is `WARN` when the service failed (the line then carries `cause`,
-  and `s3_code`/`s3_status` for an S3 error) or a scan answered any other 5xx
+  and `s3_code`/`s3_status` for an S3 error; `s3_code` is absent when S3 sent
+  none) or a scan answered any other 5xx
   (`decode_failed`, `queue_full`). A client that hung up mid-render is `INFO`
   with `client_gone: true`. Every other scan is `INFO`.
 - `/health`, `/ready`, `/docs`, `/openapi.json`, unknown routes and

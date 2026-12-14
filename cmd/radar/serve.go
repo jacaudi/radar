@@ -286,15 +286,16 @@ func build(ctx context.Context, cfg config.Config, logger *slog.Logger) (servePa
 func errAttrs(err error) []any {
 	attrs := append([]any{"error", err}, s3Attrs(err)...)
 	if se, ok := errors.AsType[*scan.Error](err); ok {
-		attrs = append(attrs, "code", string(se.Code))
+		attrs = appendStrings(attrs, "code", string(se.Code))
 	}
 	return attrs
 }
 
-// s3Attrs are the S3 code and status when an S3 response is in err's chain.
+// s3Attrs are the S3 code and status when an S3 response is in err's chain;
+// the code is left out when the response carried none.
 func s3Attrs(err error) []any {
 	if re, ok := errors.AsType[*s3.ResponseError](err); ok {
-		return []any{"s3_code", re.Code, "s3_status", re.Status}
+		return append(appendStrings(nil, "s3_code", re.Code), "s3_status", re.Status)
 	}
 	return nil
 }

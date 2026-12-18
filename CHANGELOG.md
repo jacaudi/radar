@@ -1,5 +1,17 @@
 # Changelog
 
+## [1.3.0](https://github.com/jacaudi/radar/compare/v1.2.0...v1.3.0) (2026-12-18)
+
+
+### Features
+
+* **log:** omit blank string fields from the scan access line ([#68](https://github.com/jacaudi/radar/issues/68)) ([1685b08](https://github.com/jacaudi/radar/commit/1685b08ec6b283b9146bc5100f590e817632e995)), refs [#67](https://github.com/jacaudi/radar/issues/67)
+
+
+### Dependencies
+
+* **renovate:** upgrading googleapis/release-please-action from v5.0.2 to v5.0.3 ([#72](https://github.com/jacaudi/radar/issues/72)) ([f277a25](https://github.com/jacaudi/radar/commit/f277a25d90f644bd15b6d5cc064e5e70ac75b632))
+
 ## [1.2.0](https://github.com/jacaudi/radar/compare/v1.1.0...v1.2.0) (2026-12-13)
 
 
